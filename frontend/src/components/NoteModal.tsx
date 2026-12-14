@@ -4,13 +4,14 @@ import {
   Trash2, Type, Tag, Bold, Italic, Underline, Baseline, Eraser,
   List, ListOrdered, ListTodo, Sparkles, CalendarDays, X,
   Mail, FileText, Copy, Check, Send, ChevronDown, ChevronUp, FolderKanban,
-  RotateCw, Loader2, AlertCircle, Clock, Eye, CheckCircle2
+  RotateCw, Loader2, AlertCircle, Clock, Eye, CheckCircle2, Building2, ExternalLink
 } from "lucide-react";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { NoteAIChatModal } from "./NoteAIChatModal";
 import { HandoffModal } from "./HandoffModal";
+import { AgentOSExportModal } from "./AgentOSExportModal";
 import { useAuth } from "../context/AuthContext";
-import { sendNoteEmail } from "../services/api";
+import { resolveAgentOSPropertyUrl, sendNoteEmail } from "../services/api";
 import type { Note, Project } from "../services/api";
 
 const API_URL = import.meta.env.VITE_API_URL || "";
@@ -70,7 +71,10 @@ export const NoteModal: React.FC<NoteModalProps> = ({
   const [editContent, setEditContent] = useState(note.content);
   const [dismissedEvents, setDismissedEvents] = useState<number[]>([]);
   const [isHandoffOpen, setIsHandoffOpen] = useState(false);
+  const [isAgentOSModalOpen, setIsAgentOSModalOpen] = useState(false);
   const [handoffPrefillName, setHandoffPrefillName] = useState("");
+  const isRealEstate = Boolean(note.is_real_estate || note.agentos_property_id);
+  const isSyncedToAgentOS = Boolean(note.agentos_property_url);
   const [selectedDelegationId, setSelectedDelegationId] = useState<string | null>(null);
   const selectedDelegation = note.delegations?.find(d => d.id === selectedDelegationId);
 
@@ -329,6 +333,64 @@ export const NoteModal: React.FC<NoteModalProps> = ({
 
         {/* Content Area */}
         <div className="flex-1 overflow-y-auto p-6 text-slate-800 dark:text-slate-100 relative" ref={editorContainerRef}>
+          {/* Baner integracji Pośrednictwo Nieruchomości -> AgentOS */}
+          <div
+            className={`mb-4 rounded-xl px-4 py-3 border flex flex-wrap items-center justify-between gap-3 ${
+              isSyncedToAgentOS
+                ? "bg-gradient-to-r from-blue-50 via-sky-50 to-emerald-50 dark:from-blue-950/40 dark:to-emerald-950/30 border-blue-200 dark:border-blue-800/60"
+                : isRealEstate
+                  ? "bg-blue-50/90 dark:bg-blue-950/40 border-blue-300 dark:border-blue-700"
+                  : "bg-white/70 dark:bg-slate-800/50 border-slate-200/80 dark:border-slate-700/70"
+            }`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div
+                className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                  isRealEstate || isSyncedToAgentOS
+                    ? "bg-blue-600 text-white shadow-sm"
+                    : "bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400"
+                }`}
+              >
+                <Building2 className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-slate-900 dark:text-white">
+                  {isSyncedToAgentOS
+                    ? "Nieruchomość przeniesiona do AgentOS"
+                    : isRealEstate
+                      ? "Pośrednictwo Nieruchomości — czeka na zatwierdzenie"
+                      : "Pośrednictwo Nieruchomości (AgentOS)"}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {isSyncedToAgentOS
+                    ? "Transkrypcja, wideo i zdjęcia są już w kartotece AgentOS."
+                    : "Prześlij transkrypcję, wideo i zdjęcia jako nową nieruchomość."}
+                </p>
+              </div>
+            </div>
+
+            {isSyncedToAgentOS ? (
+              <a
+                href={resolveAgentOSPropertyUrl(note.agentos_property_id, note.agentos_property_url)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm transition-colors"
+              >
+                <span>Kontynuuj w AgentOS</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setIsAgentOSModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white text-xs font-bold shadow-sm transition-all cursor-pointer"
+              >
+                <Building2 className="w-3.5 h-3.5" />
+                <span>{isRealEstate ? "Zatwierdź i wyślij" : "Oznacz i wyślij do AgentOS"}</span>
+              </button>
+            )}
+          </div>
+
           <div className="flex justify-between items-start mb-4">
             <div className="flex items-center space-x-3">
               <span className="text-xs font-bold uppercase tracking-wider px-2 py-1 bg-[#D0D6B3] text-[#143109] rounded-md">
@@ -1076,6 +1138,15 @@ export const NoteModal: React.FC<NoteModalProps> = ({
         noteId={note.id}
         prefilledName={handoffPrefillName}
         onSuccess={() => {
+          if (onHandoffSuccess) onHandoffSuccess();
+        }}
+      />
+
+      <AgentOSExportModal
+        note={{ ...note, content: editContent }}
+        isOpen={isAgentOSModalOpen}
+        onClose={() => setIsAgentOSModalOpen(false)}
+        onSynced={() => {
           if (onHandoffSuccess) onHandoffSuccess();
         }}
       />

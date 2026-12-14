@@ -48,7 +48,8 @@ if os.path.exists("firebase-adminsdk.json"):
     with open("firebase-adminsdk.json", "rb") as cf:
         env_dict["FIREBASE_CREDENTIALS_B64"] = base64.b64encode(cf.read()).decode("utf-8")
 env_dict["FIREBASE_STORAGE_BUCKET"] = "ai-buddy-app-471817.firebasestorage.app"
-env_dict["ALLOWED_ORIGINS"] = "https://keepgoals.przemokoduje.com,http://keepgoals.przemokoduje.com,https://przemokoduje.com,https://www.przemokoduje.com,https://speakling-live-temp.web.app,https://speakling-live-temp.firebaseapp.com,https://ai-buddy-app-471817.web.app,https://ai-buddy-app-471817.firebaseapp.com"
+env_dict["AGENTOS_API_URL"] = "https://agent.przemokoduje.com"
+env_dict["ALLOWED_ORIGINS"] = "https://keepgoals.przemokoduje.com,http://keepgoals.przemokoduje.com,https://agent.przemokoduje.com,https://przemokoduje.com,https://www.przemokoduje.com,https://speakling-live-temp.web.app,https://speakling-live-temp.firebaseapp.com,https://ai-buddy-app-471817.web.app,https://ai-buddy-app-471817.firebaseapp.com"
 with open(".env.yaml", "w") as f:
     for k, v in env_dict.items():
         escaped_v = v.replace("\"", "\\\"")

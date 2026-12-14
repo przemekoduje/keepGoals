@@ -1,16 +1,29 @@
 import os
+import re
+import json
 import uuid
 import base64
 import urllib.request
+import urllib.error
 from datetime import datetime, timezone
 from typing import List
-from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Form, BackgroundTasks
 from src.auth import verify_token
+from src.config import settings
 from src.database import get_db
 from src.schemas import NoteCreate, NoteUpdate, NoteResponse, NoteReorderRequest, AIChatRequest, SendEmailRequest, LiveInspectRequest, LiveInspectResponse
 from src.crud import create_note, get_notes, get_note, update_note, delete_note, reorder_notes, get_trash_notes, restore_note, hard_delete_note, get_user_settings, get_notes_ref
 from src.services.ai_service import analyze_audio_note, analyze_video_note, chat_with_ai_about_note, generate_handoff_summary, analyze_live_inspection
-from src.services.storage_service import save_media_file_local, sync_media_to_cloud_bg, process_media_and_cloud_sync_bg
+from src.services.storage_service import (
+    save_media_file_local,
+    upload_media_to_cloud_sync,
+    upload_photo_to_cloud_sync,
+    format_captured_photos_markdown,
+    generate_signed_upload_url,
+    finalize_cloud_upload,
+    sync_media_to_cloud_bg,
+    process_media_and_cloud_sync_bg,
+)
 from src.services.email_service import send_transcription_email
 from pydantic import BaseModel, Field
 from typing import Optional
@@ -30,6 +43,7 @@ def create_new_note(
 async def upload_audio_note(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
+    is_real_estate: bool = Form(False),
     user: dict = Depends(verify_token),
     db = Depends(get_db)
 ):
@@ -42,11 +56,15 @@ async def upload_audio_note(
     media_type = file.content_type or "audio/webm"
     
     filepath, local_media_url = save_media_file_local(file_bytes, filename)
-    clean_mime = media_type.split(";")[0].strip() or "audio/webm"
+    cloud_url, clean_mime = upload_media_to_cloud_sync(filepath, filename, media_type)
+    clean_mime = clean_mime or "audio/webm"
     initial_media_url = (
-        f"data:{clean_mime};base64,{base64.b64encode(file_bytes).decode('utf-8')}"
-        if len(file_bytes) <= 720 * 1024
-        else local_media_url
+        cloud_url
+        or (
+            f"data:{clean_mime};base64,{base64.b64encode(file_bytes).decode('utf-8')}"
+            if len(file_bytes) <= 720 * 1024
+            else local_media_url
+        )
     )
     
     note_in = NoteCreate(
@@ -55,7 +73,8 @@ async def upload_audio_note(
         note_type="daily_morning",
         media_url=initial_media_url,
         media_type=clean_mime,
-        processing_status="pending"
+        processing_status="pending",
+        is_real_estate=is_real_estate,
     )
     created_note = create_note(db, uid, note_in)
     
@@ -72,7 +91,93 @@ async def upload_audio_note(
         media_type,
         False,
         db,
-        user_tz
+        user_tz,
+        cloud_url,
+    )
+    return created_note
+
+class SignedVideoUploadRequest(BaseModel):
+    filename: str = "video.mp4"
+    content_type: str = "video/mp4"
+
+class VideoFromUrlRequest(BaseModel):
+    blob_path: str
+    filename: str = "video.mp4"
+    content_type: str = "video/mp4"
+    is_real_estate: bool = False
+
+@router.post("/video/upload-url")
+async def request_video_upload_url(
+    req: SignedVideoUploadRequest,
+    user: dict = Depends(verify_token),
+):
+    ext = req.filename.rsplit(".", 1)[-1].lower() if "." in req.filename else "mp4"
+    if ext not in ("mp4", "mov", "webm", "m4v", "avi", "mkv"):
+        ext = "mp4"
+    filename = f"{uuid.uuid4()}.{ext}"
+    clean_mime = (req.content_type or "video/mp4").split(";")[0].strip() or "video/mp4"
+    try:
+        signed_url, public_url, blob_path = generate_signed_upload_url(filename, clean_mime)
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={"message": f"Nie udało się wygenerować adresu uploadu wideo: {str(e)}"},
+        )
+    return {
+        "upload_url": signed_url,
+        "public_url": public_url,
+        "blob_path": blob_path,
+        "filename": filename,
+        "content_type": clean_mime,
+    }
+
+@router.post("/video/from-url", response_model=NoteResponse, status_code=status.HTTP_201_CREATED)
+async def create_video_note_from_cloud(
+    req: VideoFromUrlRequest,
+    background_tasks: BackgroundTasks,
+    user: dict = Depends(verify_token),
+    db = Depends(get_db),
+):
+    uid = user["uid"]
+    if not req.blob_path.startswith("uploads/"):
+        raise HTTPException(status_code=400, detail={"message": "Nieprawidłowa ścieżka pliku w chmurze."})
+
+    safe_name = os.path.basename(req.blob_path)
+    clean_mime = (req.content_type or "video/mp4").split(";")[0].strip() or "video/mp4"
+    try:
+        public_url, filepath, file_bytes = finalize_cloud_upload(req.blob_path, safe_name)
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"message": f"Nie udało się sfinalizować zapisu wideo w chmurze: {str(e)}"},
+        )
+
+    note_in = NoteCreate(
+        title="Nagranie Wideo",
+        content="Przetwarzanie transkrypcji AI w tle...",
+        note_type="daily_morning",
+        media_url=public_url,
+        media_type=clean_mime,
+        processing_status="pending",
+        is_real_estate=req.is_real_estate,
+    )
+    created_note = create_note(db, uid, note_in)
+
+    user_settings = get_user_settings(db, uid)
+    user_tz = user_settings.get("timezone", "Europe/Warsaw")
+
+    background_tasks.add_task(
+        process_media_and_cloud_sync_bg,
+        created_note["id"],
+        uid,
+        filepath,
+        safe_name,
+        file_bytes,
+        clean_mime,
+        True,
+        db,
+        user_tz,
+        public_url,
     )
     return created_note
 
@@ -80,6 +185,7 @@ async def upload_audio_note(
 async def upload_video_note(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
+    is_real_estate: bool = Form(False),
     user: dict = Depends(verify_token),
     db = Depends(get_db)
 ):
@@ -92,11 +198,15 @@ async def upload_video_note(
     media_type = file.content_type or "video/webm"
     
     filepath, local_media_url = save_media_file_local(file_bytes, filename)
-    clean_mime = media_type.split(";")[0].strip() or "video/webm"
+    cloud_url, clean_mime = upload_media_to_cloud_sync(filepath, filename, media_type)
+    clean_mime = clean_mime or "video/webm"
     initial_media_url = (
-        f"data:{clean_mime};base64,{base64.b64encode(file_bytes).decode('utf-8')}"
-        if len(file_bytes) <= 720 * 1024
-        else local_media_url
+        cloud_url
+        or (
+            f"data:{clean_mime};base64,{base64.b64encode(file_bytes).decode('utf-8')}"
+            if len(file_bytes) <= 720 * 1024
+            else local_media_url
+        )
     )
     
     note_in = NoteCreate(
@@ -105,7 +215,8 @@ async def upload_video_note(
         note_type="daily_morning",
         media_url=initial_media_url,
         media_type=clean_mime,
-        processing_status="pending"
+        processing_status="pending",
+        is_real_estate=is_real_estate,
     )
     created_note = create_note(db, uid, note_in)
     
@@ -122,9 +233,100 @@ async def upload_video_note(
         media_type,
         True,
         db,
-        user_tz
+        user_tz,
+        cloud_url,
     )
     return created_note
+
+@router.post("/{note_id}/photos", response_model=NoteResponse)
+async def upload_note_photos(
+    note_id: str,
+    files: List[UploadFile] = File(...),
+    timestamps: Optional[str] = Form(None),
+    user: dict = Depends(verify_token),
+    db = Depends(get_db),
+):
+    """
+    Zapisuje zdjęcia wykonane podczas nagrywania wideo w Firebase Storage
+    i dopina je zarówno do pola `captured_photos`, jak i treści Markdown notatki.
+    """
+    uid = user["uid"]
+    note = get_note(db, uid, note_id)
+    if not note:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"message": f"Notatka o ID {note_id} nie została znaleziona."},
+        )
+
+    parsed_timestamps: list = []
+    if timestamps:
+        try:
+            raw_ts = json.loads(timestamps)
+            if isinstance(raw_ts, list):
+                parsed_timestamps = raw_ts
+        except Exception:
+            parsed_timestamps = []
+
+    existing_photos = list(note.get("captured_photos") or [])
+    new_entries = []
+
+    for idx, upload in enumerate(files):
+        file_bytes = await upload.read()
+        if not file_bytes:
+            continue
+        mime = (upload.content_type or "image/jpeg").split(";")[0].strip() or "image/jpeg"
+        ext = "png" if "png" in mime else "webp" if "webp" in mime else "jpg"
+        filename = f"{note_id}_{uuid.uuid4().hex[:8]}.{ext}"
+        cloud_url, clean_mime = upload_photo_to_cloud_sync(file_bytes, filename, mime)
+        if not cloud_url:
+            # Fallback Data URL tylko dla małych zdjęć
+            if len(file_bytes) <= 450 * 1024:
+                cloud_url = f"data:{clean_mime};base64,{base64.b64encode(file_bytes).decode('utf-8')}"
+            else:
+                continue
+
+        ts_sec = parsed_timestamps[idx] if idx < len(parsed_timestamps) else None
+        photo_num = len(existing_photos) + len(new_entries) + 1
+        if isinstance(ts_sec, (int, float)) and ts_sec >= 0:
+            mins = int(ts_sec) // 60
+            secs = int(ts_sec) % 60
+            caption = f"Zdjęcie {photo_num} ({mins}:{secs:02d})"
+        else:
+            caption = f"Zdjęcie {photo_num}"
+
+        new_entries.append({
+            "url": cloud_url,
+            "caption": caption,
+            "timestamp_sec": int(ts_sec) if isinstance(ts_sec, (int, float)) else None,
+        })
+
+    if not new_entries:
+        return note
+
+    all_photos = existing_photos + new_entries
+    doc_ref = get_notes_ref(db, uid).document(note_id)
+    fresh_snap = doc_ref.get()
+    fresh_data = fresh_snap.to_dict() if getattr(fresh_snap, "exists", False) else note
+    current_content = (fresh_data.get("content") or "").rstrip()
+
+    missing_in_content = [p for p in new_entries if p["url"] not in current_content]
+    if missing_in_content:
+        if "### Zdjęcia z nagrania" in current_content:
+            extra_lines = "\n\n".join(f"![{p['caption']}]({p['url']})" for p in missing_in_content)
+            updated_content = f"{current_content}\n\n{extra_lines}"
+        else:
+            photos_md = format_captured_photos_markdown(missing_in_content)
+            updated_content = f"{current_content}\n\n{photos_md}" if current_content else photos_md
+    else:
+        updated_content = current_content
+
+    doc_ref.update({
+        "captured_photos": all_photos,
+        "content": updated_content,
+        "updated_at": datetime.now(timezone.utc),
+    })
+
+    return get_note(db, uid, note_id)
 
 @router.post("/{note_id}/reanalyze", response_model=NoteResponse)
 async def reanalyze_note_endpoint(
@@ -628,6 +830,138 @@ def live_inspect_endpoint(
         inspection_type=req.inspection_type
     )
     return res
+
+@router.post("/{note_id}/send-to-agentos", response_model=NoteResponse)
+def send_note_to_agentos(
+    note_id: str,
+    user: dict = Depends(verify_token),
+    db = Depends(get_db)
+):
+    """
+    Przekazuje zatwierdzoną notatkę z kategorii Pośrednictwo Nieruchomości
+    (treść, pełna transkrypcja, wideo/audio oraz wszystkie zdjęcia) do AgentOS,
+    gdzie tworzona jest nowa kartoteka nieruchomości do dalszej edycji.
+    """
+    uid = user["uid"]
+    note = get_note(db, uid, note_id)
+    if not note:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"message": f"Notatka o ID {note_id} nie została znaleziona."}
+        )
+
+    if not settings.INTEGRATION_API_KEY:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={"message": "Brak INTEGRATION_API_KEY w konfiguracji serwera KeepGoals."}
+        )
+
+    raw_content = note.get("content") or ""
+    images = []
+
+    def _extract_image(match):
+        alt_text = (match.group(1) or f"zdjecie_{len(images) + 1}").strip()
+        src = (match.group(2) or "").strip()
+        if src.startswith("data:image/"):
+            images.append({"name": alt_text, "data_url": src})
+            return ""
+        if src.startswith("http://") or src.startswith("https://"):
+            images.append({"name": alt_text, "url": src})
+            return ""
+        if src.startswith("/uploads/"):
+            rel_path = src.lstrip("/")
+            if os.path.exists(rel_path):
+                with open(rel_path, "rb") as f:
+                    b64 = base64.b64encode(f.read()).decode("utf-8")
+                ext = rel_path.rsplit(".", 1)[-1].lower() if "." in rel_path else "jpeg"
+                mime = "image/jpeg" if ext in ("jpg", "jpeg") else f"image/{ext}"
+                images.append({"name": alt_text, "data_url": f"data:{mime};base64,{b64}"})
+            return ""
+        return match.group(0)
+
+    clean_content = re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", _extract_image, raw_content).strip()
+
+    # Dołącz również zdjęcia wykonane podczas nagrywania wideo (captured_photos), jeśli nie było ich jeszcze w treści
+    seen_urls = {img.get("url") for img in images if img.get("url")}
+    for idx, photo in enumerate(note.get("captured_photos") or [], start=1):
+        p_url = (photo.get("url") or "").strip()
+        if not p_url or p_url in seen_urls:
+            continue
+        p_name = (photo.get("caption") or f"zdjecie_wideo_{idx}").strip()
+        if p_url.startswith("data:image/"):
+            images.append({"name": p_name, "data_url": p_url})
+        elif p_url.startswith("http://") or p_url.startswith("https://"):
+            images.append({"name": p_name, "url": p_url})
+        seen_urls.add(p_url)
+
+    # Rozwiązanie głównego medium (wideo lub audio)
+    media_url = note.get("media_url") or None
+    media_type = note.get("media_type") or None
+    media_data_url = None
+
+    if media_url:
+        if media_url.startswith("data:"):
+            media_data_url = media_url
+            media_url = None
+        elif media_url.startswith("/uploads/"):
+            rel_path = media_url.lstrip("/")
+            if os.path.exists(rel_path):
+                with open(rel_path, "rb") as f:
+                    b64 = base64.b64encode(f.read()).decode("utf-8")
+                clean_mime = (media_type or "video/mp4").split(";")[0].strip()
+                media_data_url = f"data:{clean_mime};base64,{b64}"
+                media_url = None
+
+    payload = {
+        "keepgoals_note_id": note_id,
+        "title": note.get("title") or "",
+        "content": clean_content,
+        "raw_transcript": note.get("raw_transcript") or "",
+        "media_url": media_url,
+        "media_data_url": media_data_url,
+        "media_type": media_type,
+        "images": images,
+        "user_email": user.get("email") or "",
+    }
+
+    target_url = f"{settings.AGENTOS_API_URL}/api/integrations/keepgoals/import"
+    req_data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(target_url, data=req_data, method="POST")
+    req.add_header("Content-Type", "application/json")
+    req.add_header("X-Integration-Key", settings.INTEGRATION_API_KEY)
+
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            resp_json = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="ignore")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail={"message": f"AgentOS zwrócił błąd ({e.code}): {err_body[:300]}"}
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail={"message": f"Nie udało się połączyć z AgentOS ({target_url}): {str(e)}"}
+        )
+
+    property_id = resp_json.get("property_id")
+    property_url = resp_json.get("property_url")
+    synced_at = datetime.now(timezone.utc).isoformat()
+
+    updated = update_note(
+        db,
+        uid,
+        note_id,
+        NoteUpdate(
+            is_real_estate=True,
+            agentos_property_id=property_id,
+            agentos_property_url=property_url,
+            agentos_synced_at=synced_at,
+        )
+    )
+    return updated
+
 
 @public_router.post("/{share_token}/complete")
 def complete_public_note(share_token: str, db = Depends(get_db)):

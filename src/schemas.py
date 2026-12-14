@@ -93,6 +93,10 @@ class NoteBase(BaseModel):
     delegation_status: Optional[str] = Field(default=None, description="Status delegacji: sent, viewed, done")
     share_token: Optional[str] = Field(default=None, description="Token dostępu do publicznej strony")
     ai_summary_for_delegate: Optional[str] = Field(default=None, description="Strukturyzowane podsumowanie zadań przygotowane przez AI dla odbiorcy")
+    is_real_estate: bool = Field(default=False, description="Oznaczenie notatki jako Pośrednictwo Nieruchomości (AgentOS)")
+    agentos_property_id: Optional[str] = Field(default=None, description="ID utworzonej nieruchomości w AgentOS")
+    agentos_property_url: Optional[str] = Field(default=None, description="Bezpośredni link do kartoteki w AgentOS")
+    agentos_synced_at: Optional[str] = Field(default=None, description="Data przekazania notatki do AgentOS")
 
 class NoteCreate(NoteBase):
     pass
@@ -115,6 +119,10 @@ class NoteUpdate(BaseModel):
     delegation_status: Optional[str] = Field(default=None, description="Opcjonalna zmiana statusu delegacji")
     share_token: Optional[str] = Field(default=None, description="Opcjonalna zmiana tokenu")
     ai_summary_for_delegate: Optional[str] = Field(default=None, description="Opcjonalna zmiana podsumowania AI")
+    is_real_estate: Optional[bool] = Field(default=None, description="Opcjonalne oznaczenie jako Pośrednictwo Nieruchomości")
+    agentos_property_id: Optional[str] = Field(default=None, description="ID nieruchomości w AgentOS")
+    agentos_property_url: Optional[str] = Field(default=None, description="Link do nieruchomości w AgentOS")
+    agentos_synced_at: Optional[str] = Field(default=None, description="Data przekazania do AgentOS")
 
 class NoteOrderUpdate(BaseModel):
     id: str

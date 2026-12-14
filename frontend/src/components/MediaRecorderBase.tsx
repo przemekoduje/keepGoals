@@ -1,10 +1,17 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { uploadAudio, uploadVideo } from '../services/api';
-import { Loader2, Video, Eye } from 'lucide-react';
+import { uploadAudio, uploadVideo, uploadNotePhotos } from '../services/api';
+import { Loader2, Video, Eye, Camera, X } from 'lucide-react';
 import { GeminiLiveInspector } from './GeminiLiveInspector';
 
 type MediaType = 'audio' | 'video';
 type RecordState = 'inactive' | 'recording' | 'paused' | 'uploading';
+
+interface LocalCapturedPhoto {
+  id: string;
+  blob: Blob;
+  previewUrl: string;
+  timestampSec: number;
+}
 
 interface MediaRecorderBaseProps {
   onUploadSuccess?: () => void;
@@ -44,12 +51,17 @@ export const MediaRecorderBase: React.FC<MediaRecorderBaseProps> = ({
   const [isVideoExpanded, setIsVideoExpanded] = useState(false);
   const [isWarmingUp, setIsWarmingUp]     = useState(false);
   const [audioLevel, setAudioLevel]       = useState(0);
+  const [capturedPhotos, setCapturedPhotos] = useState<LocalCapturedPhoto[]>([]);
+  const [isShutterFlash, setIsShutterFlash] = useState(false);
+  const [uploadStatusText, setUploadStatusText] = useState('Wysyłanie...');
 
   // ─── Video refs ───────────────────────────────────────────────────────────
   const videoRecorderRef  = useRef<MediaRecorder | null>(null);
   const videoChunksRef    = useRef<Blob[]>([]);
   const videoStreamRef    = useRef<MediaStream | null>(null);
   const videoRef          = useRef<HTMLVideoElement>(null);
+  const capturedPhotosRef = useRef<LocalCapturedPhoto[]>([]);
+  const recordingTimeRef  = useRef<number>(0);
 
   // ─── Audio recorder refs ──────────────────────────────────────────────────
   const audioRecorderRef      = useRef<MediaRecorder | null>(null);
@@ -199,6 +211,76 @@ export const MediaRecorderBase: React.FC<MediaRecorderBaseProps> = ({
     }
   };
 
+  const clearCapturedPhotos = () => {
+    capturedPhotosRef.current.forEach((p) => {
+      try { URL.revokeObjectURL(p.previewUrl); } catch {}
+    });
+    capturedPhotosRef.current = [];
+    setCapturedPhotos([]);
+  };
+
+  const removeCapturedPhoto = (id: string) => {
+    const target = capturedPhotosRef.current.find((p) => p.id === id);
+    if (target) {
+      try { URL.revokeObjectURL(target.previewUrl); } catch {}
+    }
+    const next = capturedPhotosRef.current.filter((p) => p.id !== id);
+    capturedPhotosRef.current = next;
+    setCapturedPhotos(next);
+  };
+
+  const capturePhotoDuringVideo = async () => {
+    const videoEl = videoRef.current;
+    if (!videoEl || videoEl.readyState < 2 || videoEl.videoWidth === 0 || videoEl.videoHeight === 0) {
+      return;
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = videoEl.videoWidth;
+    canvas.height = videoEl.videoHeight;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+
+    // Natychmiastowy efekt migawki + delikatna wibracja (bez przerywania nagrania wideo!)
+    setIsShutterFlash(true);
+    window.setTimeout(() => setIsShutterFlash(false), 160);
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try { navigator.vibrate(35); } catch {}
+    }
+
+    const blob = await new Promise<Blob | null>((resolve) => {
+      canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.9);
+    });
+
+    let finalBlob = blob;
+    if (!finalBlob) {
+      // Fallback dla starszych przeglądarek mobilnych
+      try {
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+        const res = await fetch(dataUrl);
+        finalBlob = await res.blob();
+      } catch {
+        return;
+      }
+    }
+
+    if (!finalBlob || finalBlob.size === 0) return;
+
+    const previewUrl = URL.createObjectURL(finalBlob);
+    const entry: LocalCapturedPhoto = {
+      id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      blob: finalBlob,
+      previewUrl,
+      timestampSec: recordingTimeRef.current,
+    };
+
+    const next = [...capturedPhotosRef.current, entry];
+    capturedPhotosRef.current = next;
+    setCapturedPhotos(next);
+  };
+
   // ═══════════════════════════════════════════════════════════════════════════
   // START RECORDING
   // ═══════════════════════════════════════════════════════════════════════════
@@ -318,11 +400,18 @@ export const MediaRecorderBase: React.FC<MediaRecorderBaseProps> = ({
         };
 
         videoChunksRef.current = [];
+        clearCapturedPhotos();
         mr.start(1000);
 
+        // Na urządzeniach mobilnych automatycznie otwieramy wygodny pełnoekranowy podgląd kamery z przyciskiem aparatu
+        setIsVideoExpanded(true);
         setRecordState('recording');
         setRecordingTime(0);
-        timerRef.current = window.setInterval(() => setRecordingTime(prev => prev + 1), 1000);
+        recordingTimeRef.current = 0;
+        timerRef.current = window.setInterval(() => {
+          recordingTimeRef.current += 1;
+          setRecordingTime(recordingTimeRef.current);
+        }, 1000);
 
       } catch (err: any) {
         if (!window.isSecureContext && window.location.hostname !== 'localhost') {
@@ -403,7 +492,9 @@ export const MediaRecorderBase: React.FC<MediaRecorderBaseProps> = ({
     setRecordState('inactive');
     setIsOpen(false);
     videoChunksRef.current = [];
+    clearCapturedPhotos();
     setRecordingTime(0);
+    recordingTimeRef.current = 0;
     setIsVideoExpanded(false);
     if (onCloseExternal) onCloseExternal();
   };
@@ -414,16 +505,31 @@ export const MediaRecorderBase: React.FC<MediaRecorderBaseProps> = ({
 
   const performUpload = async (blob: Blob, uploadMode: MediaType) => {
     setRecordState('uploading');
+    setUploadStatusText(uploadMode === 'video' ? 'Wysyłanie wideo...' : 'Wysyłanie audio...');
     try {
       if (uploadMode === 'audio') {
         await uploadAudio(blob);
       } else {
-        await uploadVideo(blob);
+        const createdNote = await uploadVideo(blob);
+        const photosToUpload = [...capturedPhotosRef.current];
+        if (photosToUpload.length > 0 && createdNote?.id) {
+          setUploadStatusText(`Zapisywanie zdjęć (${photosToUpload.length})...`);
+          try {
+            await uploadNotePhotos(
+              createdNote.id,
+              photosToUpload.map((p) => ({ blob: p.blob, timestampSec: p.timestampSec }))
+            );
+          } catch (photoErr) {
+            console.error('Błąd zapisu zdjęć z nagrania wideo:', photoErr);
+          }
+        }
       }
       setRecordState('inactive');
       setIsOpen(false);
       setRecordingTime(0);
+      recordingTimeRef.current = 0;
       videoChunksRef.current = [];
+      clearCapturedPhotos();
       setIsVideoExpanded(false);
       if (onCloseExternal) onCloseExternal();
       if (onUploadSuccess) onUploadSuccess();
@@ -483,14 +589,33 @@ export const MediaRecorderBase: React.FC<MediaRecorderBaseProps> = ({
                       el.play().catch(() => {});
                     }
                   }}
-                  className={`absolute inset-0 w-full h-full ${isVideoExpanded ? 'object-contain' : 'object-cover'}`}
+                  className={`absolute inset-0 w-full h-full ${isVideoExpanded ? 'object-cover' : 'object-cover'}`}
                   muted
                   playsInline
                   autoPlay
                 />
+                {/* Błysk migawki przy wykonaniu zdjęcia */}
+                {isShutterFlash && (
+                  <div className="absolute inset-0 bg-white/85 z-30 pointer-events-none transition-opacity duration-150" />
+                )}
+                {/* Wskaźnik REC + licznik zrobionych zdjęć */}
+                {recordState === 'recording' && (
+                  <div className={`absolute ${isVideoExpanded ? 'top-4 left-4' : 'top-2 left-2'} z-20 flex items-center gap-2`}>
+                    <span className="bg-black/60 backdrop-blur-sm text-white text-xs px-2.5 py-1 rounded-full font-mono font-bold flex items-center gap-1.5">
+                      <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
+                      {formatTime(recordingTime)}
+                    </span>
+                    {capturedPhotos.length > 0 && (
+                      <span className="bg-blue-600/90 backdrop-blur-sm text-white text-xs px-2.5 py-1 rounded-full font-bold flex items-center gap-1 shadow">
+                        <Camera className="w-3.5 h-3.5" />
+                        {capturedPhotos.length}
+                      </span>
+                    )}
+                  </div>
+                )}
                 <button
                   onClick={() => setIsVideoExpanded(!isVideoExpanded)}
-                  className={`absolute ${isVideoExpanded ? 'top-6 right-6' : 'top-2 right-2'} z-20 bg-black/50 p-2 rounded-full text-white hover:bg-black/70 transition-colors`}
+                  className={`absolute ${isVideoExpanded ? 'top-4 right-4' : 'top-2 right-2'} z-20 bg-black/50 p-2 rounded-full text-white hover:bg-black/70 transition-colors`}
                 >
                   {isVideoExpanded ? (
                     <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5">
@@ -502,6 +627,37 @@ export const MediaRecorderBase: React.FC<MediaRecorderBaseProps> = ({
                     </svg>
                   )}
                 </button>
+                {/* Pasek miniaturek zrobionych zdjęć na dole podglądu */}
+                {recordState === 'recording' && capturedPhotos.length > 0 && (
+                  <div className="absolute bottom-3 left-3 right-3 z-20 flex items-center gap-2 overflow-x-auto pb-0.5">
+                    {capturedPhotos.map((photo) => (
+                      <div
+                        key={photo.id}
+                        className="relative shrink-0 w-14 h-14 rounded-xl overflow-hidden border-2 border-white/90 shadow-lg bg-black"
+                      >
+                        <img
+                          src={photo.previewUrl}
+                          alt={`Zdjęcie ${formatTime(photo.timestampSec)}`}
+                          className="w-full h-full object-cover"
+                        />
+                        <span className="absolute bottom-0 inset-x-0 bg-black/65 text-white text-[9px] text-center font-mono leading-tight py-0.5">
+                          {formatTime(photo.timestampSec)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            removeCapturedPhoto(photo.id);
+                          }}
+                          className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-black/75 text-white flex items-center justify-center"
+                          title="Usuń zdjęcie"
+                        >
+                          <X className="w-2.5 h-2.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </>
             )}
 
@@ -543,13 +699,13 @@ export const MediaRecorderBase: React.FC<MediaRecorderBaseProps> = ({
             )}
 
             {recordState === 'uploading' && (
-              <div className="absolute inset-0 bg-white/80 dark:bg-slate-900/80 backdrop-blur-sm flex flex-col items-center justify-center z-10">
+              <div className="absolute inset-0 bg-white/85 dark:bg-slate-900/85 backdrop-blur-sm flex flex-col items-center justify-center z-30">
                 <div className="animate-spin rounded-full h-8 w-8 border-2 border-[#143109] border-t-transparent"></div>
-                <span className="text-xs font-bold mt-2 text-[#143109]">Wysyłanie...</span>
+                <span className="text-xs font-bold mt-2 text-[#143109] dark:text-slate-100">{uploadStatusText}</span>
               </div>
             )}
 
-            {(recordState === 'recording' || recordState === 'uploading') && (
+            {mode === 'audio' && (recordState === 'recording' || recordState === 'uploading') && (
               <div className="absolute bottom-2 right-2 bg-black/50 text-white text-[10px] px-2 py-1 rounded-full font-mono font-bold z-10">
                 {formatTime(recordingTime)}
               </div>
@@ -601,7 +757,37 @@ export const MediaRecorderBase: React.FC<MediaRecorderBaseProps> = ({
             </div>
           )}
 
-          {recordState === 'recording' && (
+          {recordState === 'recording' && mode === 'video' ? (
+            <div className="flex items-center gap-3 pb-[env(safe-area-inset-bottom)]">
+              <button
+                type="button"
+                onClick={capturePhotoDuringVideo}
+                className="flex-shrink-0 flex items-center justify-center gap-2 px-4 py-3 bg-white dark:bg-slate-700 text-slate-900 dark:text-white border-2 border-[#143109]/25 dark:border-slate-500 rounded-2xl text-sm font-bold shadow-md active:scale-95 transition-transform"
+                title="Zrób zdjęcie bez przerywania nagrywania wideo"
+              >
+                <Camera className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+                <span>Zdjęcie</span>
+                {capturedPhotos.length > 0 && (
+                  <span className="ml-0.5 px-1.5 py-0.5 rounded-full bg-blue-600 text-white text-[11px] font-extrabold leading-none">
+                    {capturedPhotos.length}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={stopRecording}
+                className="flex-1 py-3 bg-[#143109] text-[#F7F7F7] rounded-2xl text-sm font-bold flex justify-center items-center space-x-2 shadow-md hover:bg-[#143109]/90 active:scale-95 transition-transform"
+              >
+                <div className="w-3 h-3 bg-rose-500 rounded-sm"></div>
+                <span>
+                  {capturedPhotos.length > 0
+                    ? `Zakończ (+${capturedPhotos.length} zdj.)`
+                    : 'Zakończ i Wyślij'}
+                </span>
+              </button>
+            </div>
+          ) : recordState === 'recording' ? (
             <button
               onClick={stopRecording}
               className="w-full py-3 bg-[#143109] text-[#F7F7F7] rounded-xl text-sm font-bold flex justify-center items-center space-x-2 shadow-sm hover:bg-[#143109]/90"
@@ -609,7 +795,7 @@ export const MediaRecorderBase: React.FC<MediaRecorderBaseProps> = ({
               <div className="w-3 h-3 bg-rose-500 rounded-sm"></div>
               <span>Zakończ i Wyślij</span>
             </button>
-          )}
+          ) : null}
         </div>
       )}
 

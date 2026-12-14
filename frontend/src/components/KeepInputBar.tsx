@@ -1,6 +1,16 @@
 import React, { useState, useRef, useEffect } from "react";
-import { createNote, uploadAudio, uploadVideo } from "../services/api";
+import { Building2, Camera, X } from "lucide-react";
+import { createNote, uploadAudio, uploadVideo, uploadNotePhotos } from "../services/api";
+import type { Note } from "../services/api";
 import { GeminiLiveInspector } from "./GeminiLiveInspector";
+import { AgentOSExportModal } from "./AgentOSExportModal";
+
+interface LocalCapturedPhoto {
+  id: string;
+  blob: Blob;
+  previewUrl: string;
+  timestampSec: number;
+}
 
 interface KeepInputBarProps {
   onSuccess: () => void;
@@ -23,6 +33,8 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
   const [inputMode, setInputMode] = useState<InputMode>("text");
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
+  const [isRealEstate, setIsRealEstate] = useState(false);
+  const [pendingAgentOSNote, setPendingAgentOSNote] = useState<Note | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -40,6 +52,10 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
   const [recordStatus, setRecordStatus] = useState<RecordStatus>("inactive");
   const [recordingTime, setRecordingTime] = useState(0);
   const [isVideoExpanded, setIsVideoExpanded] = useState(false);
+  const [capturedPhotos, setCapturedPhotos] = useState<LocalCapturedPhoto[]>([]);
+  const [isShutterFlash, setIsShutterFlash] = useState(false);
+  const capturedPhotosRef = useRef<LocalCapturedPhoto[]>([]);
+  const recordingTimeRef = useRef<number>(0);
   
   // Failed recording recovery state
   const [failedBlob, setFailedBlob] = useState<Blob | null>(null);
@@ -106,6 +122,7 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
     setInputMode("text");
     setTitle("");
     setContent("");
+    setIsRealEstate(false);
     setListItems([{ id: "1", text: "", completed: false }]);
     if (imagePreviewUrl) {
       URL.revokeObjectURL(imagePreviewUrl);
@@ -140,9 +157,9 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
     setError(null);
     try {
       if (failedBlobType === "audio") {
-        await uploadAudio(failedBlob);
+        await uploadAudio(failedBlob, isRealEstate);
       } else {
-        await uploadVideo(failedBlob);
+        await uploadVideo(failedBlob, isRealEstate);
       }
       setFailedBlob(null);
       setFailedBlobType(null);
@@ -197,15 +214,20 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
         return;
       }
 
-      await createNote({
+      const createdNote = await createNote({
         title: title.trim(),
         content: finalContent || "Pusta notatka",
         note_type: "generic",
         project_id: projectId,
+        is_real_estate: isRealEstate,
       });
 
+      const shouldOpenConfirm = isRealEstate;
       resetAll();
       onSuccess();
+      if (shouldOpenConfirm && createdNote) {
+        setPendingAgentOSNote(createdNote);
+      }
     } catch (err: any) {
       setError("Nie udało się zapisać notatki.");
     } finally {
@@ -327,6 +349,69 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
     ctx.clearRect(0, 0, canvas.width, canvas.height);
   };
 
+  const clearCapturedPhotos = () => {
+    capturedPhotosRef.current.forEach((p) => {
+      try { URL.revokeObjectURL(p.previewUrl); } catch {}
+    });
+    capturedPhotosRef.current = [];
+    setCapturedPhotos([]);
+  };
+
+  const removeCapturedPhoto = (id: string) => {
+    const target = capturedPhotosRef.current.find((p) => p.id === id);
+    if (target) {
+      try { URL.revokeObjectURL(target.previewUrl); } catch {}
+    }
+    const next = capturedPhotosRef.current.filter((p) => p.id !== id);
+    capturedPhotosRef.current = next;
+    setCapturedPhotos(next);
+  };
+
+  const capturePhotoDuringVideo = async () => {
+    const videoEl = videoPreviewRef.current;
+    if (!videoEl || videoEl.readyState < 2 || videoEl.videoWidth === 0 || videoEl.videoHeight === 0) {
+      return;
+    }
+
+    const canvas = document.createElement("canvas");
+    canvas.width = videoEl.videoWidth;
+    canvas.height = videoEl.videoHeight;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+
+    setIsShutterFlash(true);
+    window.setTimeout(() => setIsShutterFlash(false), 160);
+    if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+      try { navigator.vibrate(35); } catch {}
+    }
+
+    let finalBlob = await new Promise<Blob | null>((resolve) => {
+      canvas.toBlob((b) => resolve(b), "image/jpeg", 0.9);
+    });
+    if (!finalBlob) {
+      try {
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.9);
+        const res = await fetch(dataUrl);
+        finalBlob = await res.blob();
+      } catch {
+        return;
+      }
+    }
+    if (!finalBlob || finalBlob.size === 0) return;
+
+    const entry: LocalCapturedPhoto = {
+      id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      blob: finalBlob,
+      previewUrl: URL.createObjectURL(finalBlob),
+      timestampSec: recordingTimeRef.current,
+    };
+    const next = [...capturedPhotosRef.current, entry];
+    capturedPhotosRef.current = next;
+    setCapturedPhotos(next);
+  };
+
   // Recording methods
   const startRecording = async (mode: RecordMode) => {
     setIsExpanded(true);
@@ -420,15 +505,28 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
         setRecordStatus("uploading");
         try {
           if (mode === "audio") {
-            await uploadAudio(blob);
+            await uploadAudio(blob, isRealEstate);
           } else {
-            await uploadVideo(blob);
+            const createdNote = await uploadVideo(blob, isRealEstate);
+            const photosToUpload = [...capturedPhotosRef.current];
+            if (photosToUpload.length > 0 && createdNote?.id) {
+              try {
+                await uploadNotePhotos(
+                  createdNote.id,
+                  photosToUpload.map((p) => ({ blob: p.blob, timestampSec: p.timestampSec }))
+                );
+              } catch (photoErr) {
+                console.error("Błąd zapisu zdjęć z nagrania wideo:", photoErr);
+              }
+            }
           }
           setFailedBlob(null);
           setFailedBlobType(null);
           setRecordStatus("inactive");
           setRecordingTime(0);
+          recordingTimeRef.current = 0;
           chunksRef.current = [];
+          clearCapturedPhotos();
           resetAll();
           onSuccess();
         } catch (uploadErr: any) {
@@ -445,14 +543,17 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
       };
 
       chunksRef.current = [];
+      clearCapturedPhotos();
       // Używamy timeslice 1000ms, aby dane spływały na bieżąco, co zapobiega utracie danych na iOS Safari
       mediaRecorder.start(1000);
       mediaRecorderRef.current = mediaRecorder;
 
       setRecordStatus("recording");
       setRecordingTime(0);
+      recordingTimeRef.current = 0;
       timerRef.current = window.setInterval(() => {
-        setRecordingTime((prev) => prev + 1);
+        recordingTimeRef.current += 1;
+        setRecordingTime(recordingTimeRef.current);
       }, 1000);
     } catch (err: any) {
       setError(err.name === "NotSupportedError" ? "Format nagrywania nie jest wspierany na Twoim urządzeniu." : "Brak dostępu do kamery/mikrofonu.");
@@ -485,7 +586,9 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
     stopTracks();
     setRecordStatus("inactive");
     setRecordingTime(0);
+    recordingTimeRef.current = 0;
     chunksRef.current = [];
+    clearCapturedPhotos();
   };
 
   const formatTime = (seconds: number) => {
@@ -801,6 +904,9 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
                     playsInline
                     autoPlay
                   />
+                  {isShutterFlash && (
+                    <div className="absolute inset-0 bg-white/85 z-30 pointer-events-none transition-opacity duration-150" />
+                  )}
                   <button 
                     onClick={() => setIsVideoExpanded(!isVideoExpanded)}
                     className={`absolute ${isVideoExpanded ? 'top-6 right-6' : 'top-4 right-4'} z-20 bg-black/50 p-2 rounded-full text-white hover:bg-black/70 transition-colors`}
@@ -815,6 +921,49 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
                       </svg>
                     )}
                   </button>
+                  {recordStatus === "recording" && capturedPhotos.length > 0 && (
+                    <div className={`absolute ${isVideoExpanded ? 'bottom-24 left-4 right-4' : 'bottom-14 left-3 right-3'} z-20 flex items-center gap-2 overflow-x-auto pb-0.5`}>
+                      {capturedPhotos.map((photo) => (
+                        <div
+                          key={photo.id}
+                          className="relative shrink-0 w-12 h-12 rounded-lg overflow-hidden border-2 border-white/90 shadow-md bg-black"
+                        >
+                          <img src={photo.previewUrl} alt="Zdjęcie" className="w-full h-full object-cover" />
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              removeCapturedPhoto(photo.id);
+                            }}
+                            className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-black/75 text-white flex items-center justify-center"
+                            title="Usuń zdjęcie"
+                          >
+                            <X className="w-2.5 h-2.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {isVideoExpanded && recordStatus === "recording" && (
+                    <div className="absolute bottom-6 inset-x-4 z-20 flex items-center justify-center gap-3">
+                      <button
+                        type="button"
+                        onClick={capturePhotoDuringVideo}
+                        className="px-4 py-2.5 bg-white text-slate-900 rounded-full text-xs font-bold shadow-lg flex items-center gap-2 active:scale-95 transition-transform"
+                      >
+                        <Camera className="w-4 h-4 text-blue-600" />
+                        <span>Zdjęcie{capturedPhotos.length > 0 ? ` (${capturedPhotos.length})` : ""}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={stopRecording}
+                        className="px-5 py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-full text-xs font-bold shadow-lg flex items-center gap-2 active:scale-95 transition-transform"
+                      >
+                        <div className="w-2.5 h-2.5 bg-white rounded-sm" />
+                        <span>Zakończ i analizuj</span>
+                      </button>
+                    </div>
+                  )}
                 </>
               )}
 
@@ -888,6 +1037,21 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
                     </svg>
                   </button>
 
+                  {/* Przełącznik kategorii Pośrednictwo Nieruchomości -> AgentOS */}
+                  <button
+                    type="button"
+                    onClick={() => setIsRealEstate((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer border ${
+                      isRealEstate
+                        ? "bg-gradient-to-r from-blue-600 to-indigo-600 text-white border-blue-600 shadow-sm shadow-blue-500/30"
+                        : "bg-blue-50/70 dark:bg-slate-800 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800/60 hover:bg-blue-100"
+                    }`}
+                    title="Oznacz notatkę jako Pośrednictwo Nieruchomości (po zapisaniu zatwierdzisz transfer do AgentOS)"
+                  >
+                    <Building2 className="w-3.5 h-3.5" />
+                    <span>{isRealEstate ? "Nieruchomość ✓" : "Nieruchomość"}</span>
+                  </button>
+
                   {/* Audio/Video recorders (mobile only shortcut) */}
                   <button
                     onClick={() => startRecording("audio")}
@@ -911,13 +1075,30 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
 
             <div className="flex space-x-2">
               {recordStatus === "recording" ? (
-                <button
-                  onClick={stopRecording}
-                  className="px-4 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold transition-all flex items-center space-x-2 shadow-sm"
-                >
-                  <div className="w-2.5 h-2.5 bg-white rounded-sm" />
-                  <span>Zakończ i analizuj</span>
-                </button>
+                <>
+                  {recordMode === "video" && (
+                    <button
+                      type="button"
+                      onClick={capturePhotoDuringVideo}
+                      className="px-3 py-1.5 bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 text-slate-800 dark:text-white rounded-xl text-xs font-bold transition-all flex items-center space-x-1.5 shadow-sm active:scale-95"
+                      title="Zrób zdjęcie bez przerywania nagrywania wideo"
+                    >
+                      <Camera className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                      <span>Zdjęcie{capturedPhotos.length > 0 ? ` (${capturedPhotos.length})` : ""}</span>
+                    </button>
+                  )}
+                  <button
+                    onClick={stopRecording}
+                    className="px-4 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold transition-all flex items-center space-x-2 shadow-sm"
+                  >
+                    <div className="w-2.5 h-2.5 bg-white rounded-sm" />
+                    <span>
+                      {capturedPhotos.length > 0
+                        ? `Zakończ (+${capturedPhotos.length} zdj.)`
+                        : "Zakończ i analizuj"}
+                    </span>
+                  </button>
+                </>
               ) : (
                 <>
                   <button
@@ -946,6 +1127,18 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
         onClose={() => setIsLiveInspectorOpen(false)}
         onReportCreated={onSuccess}
       />
+
+      {/* Potwierdzenie wysyłki nowo utworzonej notatki nieruchomościowej do AgentOS */}
+      {pendingAgentOSNote && (
+        <AgentOSExportModal
+          note={pendingAgentOSNote}
+          isOpen={true}
+          onClose={() => setPendingAgentOSNote(null)}
+          onSynced={() => {
+            onSuccess();
+          }}
+        />
+      )}
     </div>
   );
 };

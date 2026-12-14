@@ -1,9 +1,22 @@
+from __future__ import annotations
+
 import os
 import base64
 import subprocess
+from datetime import timedelta
 import firebase_admin
 from firebase_admin import storage
 from src.config import settings
+
+DEFAULT_STORAGE_BUCKET = "ai-buddy-app-471817.firebasestorage.app"
+
+
+def _get_bucket():
+    bucket_name = settings.FIREBASE_STORAGE_BUCKET or DEFAULT_STORAGE_BUCKET
+    if not bucket_name or not firebase_admin._apps:
+        return None
+    return storage.bucket(bucket_name)
+
 
 def save_media_file_local(file_bytes: bytes, filename: str) -> tuple[str, str]:
     """
@@ -16,12 +29,131 @@ def save_media_file_local(file_bytes: bytes, filename: str) -> tuple[str, str]:
         f.write(file_bytes)
     return filepath, f"/uploads/{filename}"
 
-def sync_media_to_cloud_bg(note_id: str, uid: str, filepath: str, filename: str, content_type: str, db):
+
+def upload_photo_to_cloud_sync(file_bytes: bytes, filename: str, content_type: str = "image/jpeg") -> tuple[str | None, str]:
+    """
+    Synchroniczny zapis zdjęcia wykonanego podczas nagrywania wideo do Firebase Storage.
+    Zwraca (public_url, clean_mime).
+    """
+    clean_mime = (content_type or "image/jpeg").split(";")[0].strip() or "image/jpeg"
+    try:
+        bucket = _get_bucket()
+        if not bucket:
+            print("[Storage Sync] Brak zainicjalizowanego bucketu Firebase Storage dla zdjęcia.")
+            return None, clean_mime
+
+        blob_path = f"uploads/photos/{filename}"
+        blob = bucket.blob(blob_path)
+        blob.upload_from_string(file_bytes, content_type=clean_mime)
+        blob.make_public()
+        cloud_url = blob.public_url
+        print(f"[Storage Sync] Zapisano zdjęcie z nagrania w Firebase Storage: {cloud_url}")
+        return cloud_url, clean_mime
+    except Exception as e:
+        print(f"[Storage Sync] Błąd uploadu zdjęcia do Firebase Storage ({e}).")
+        return None, clean_mime
+
+
+def format_captured_photos_markdown(captured_photos: list) -> str:
+    """Buduje sekcję Markdown ze zdjęciami wykonanymi podczas nagrywania wideo."""
+    if not captured_photos:
+        return ""
+    lines = ["### Zdjęcia z nagrania"]
+    for idx, item in enumerate(captured_photos, start=1):
+        url = (item.get("url") or "").strip()
+        if not url:
+            continue
+        caption = (item.get("caption") or f"Zdjęcie {idx}").strip()
+        lines.append(f"![{caption}]({url})")
+    return "\n\n".join(lines) if len(lines) > 1 else ""
+
+
+def upload_media_to_cloud_sync(filepath: str, filename: str, content_type: str) -> tuple[str | None, str]:
+    """
+    Synchroniczny zapis pliku (wideo/audio) do Firebase Storage PRZED zwróceniem odpowiedzi HTTP 201.
+    Eliminuje utratę nagrań wideo na Cloud Run (gdzie dysk kontenera jest ulotny, a zadania w tle mogą zostać zamrożone).
+    """
+    clean_mime = (content_type or "video/mp4").split(";")[0].strip()
+    if not os.path.exists(filepath):
+        return None, clean_mime
+
+    try:
+        bucket = _get_bucket()
+        if not bucket:
+            print("[Storage Sync] Brak zainicjalizowanego bucketu Firebase Storage.")
+            return None, clean_mime
+
+        blob_path = f"uploads/{filename}"
+        blob = bucket.blob(blob_path)
+        blob.upload_from_filename(filepath, content_type=clean_mime)
+        blob.make_public()
+        cloud_url = blob.public_url
+        print(f"[Storage Sync] Synchronicznie zapisano {filename} w Firebase Storage: {cloud_url}")
+        return cloud_url, clean_mime
+    except Exception as e:
+        print(f"[Storage Sync] Błąd synchronicznego uploadu do Firebase Storage ({e}).")
+        return None, clean_mime
+
+
+def generate_signed_upload_url(filename: str, content_type: str) -> tuple[str, str, str]:
+    """
+    Generuje podpisany adres PUT (v4) do bezpośredniego uploadu dużych plików wideo (>20 MB)
+    z przeglądarki prosto do Firebase Storage (omija limit 32 MiB Cloud Run HTTP/1.1).
+    Zwraca (signed_put_url, public_url, blob_path).
+    """
+    bucket = _get_bucket()
+    if not bucket:
+        raise RuntimeError("Firebase Storage bucket nie jest skonfigurowany.")
+
+    clean_mime = (content_type or "video/mp4").split(";")[0].strip()
+    blob_path = f"uploads/{filename}"
+    blob = bucket.blob(blob_path)
+    signed_url = blob.generate_signed_url(
+        version="v4",
+        expiration=timedelta(minutes=20),
+        method="PUT",
+        content_type=clean_mime,
+    )
+    public_url = f"https://storage.googleapis.com/{bucket.name}/{blob_path}"
+    return signed_url, public_url, blob_path
+
+
+def finalize_cloud_upload(blob_path: str, local_filename: str) -> tuple[str, str, bytes]:
+    """
+    Upublicznia plik wrzucony bezpośrednio przez Signed URL i pobiera go lokalnie do analizy AI.
+    Zwraca (public_url, filepath, file_bytes).
+    """
+    bucket = _get_bucket()
+    if not bucket:
+        raise RuntimeError("Firebase Storage bucket nie jest skonfigurowany.")
+
+    blob = bucket.blob(blob_path)
+    if not blob.exists():
+        raise FileNotFoundError(f"Plik {blob_path} nie został jeszcze przesłany do Firebase Storage.")
+
+    blob.make_public()
+    os.makedirs("uploads", exist_ok=True)
+    filepath = os.path.join("uploads", local_filename)
+    blob.download_to_filename(filepath)
+    with open(filepath, "rb") as f:
+        file_bytes = f.read()
+    return blob.public_url, filepath, file_bytes
+
+
+def sync_media_to_cloud_bg(
+    note_id: str,
+    uid: str,
+    filepath: str,
+    filename: str,
+    content_type: str,
+    db,
+    already_cloud_url: str | None = None,
+):
     """
     Zadanie wykonywane w tle (BackgroundTasks):
-    1. Wysyła plik multimedialny z dysku serwera do Firebase Storage Bucket (jeśli skonfigurowany).
-    2. W przypadku braku bucketu chmurowego konwertuje plik na Data URL Base64 (z automatyczną kompresją ffmpeg dla większych plików).
-    3. Aktualizuje pole `media_url` notatki w chmurze Firestore.
+    1. Jeśli plik nie ma jeszcze trwałego URL-a w chmurze, wysyła go do Firebase Storage.
+    2. Jeśli plik nie jest w uniwersalnym formacie (.mp4 dla wideo / .mp3 dla audio), konwertuje go przez ffmpeg
+       dla pełnej zgodności z iOS Safari/Chrome i podmienia URL w Firestore.
     """
     if not os.path.exists(filepath):
         return
@@ -29,6 +161,14 @@ def sync_media_to_cloud_bg(note_id: str, uid: str, filepath: str, filename: str,
     cloud_url = None
     updated_media_type = None
     clean_mime = (content_type or "audio/webm").split(";")[0].strip()
+
+    needs_audio_conv = clean_mime.startswith("audio") and not filename.lower().endswith(".mp3")
+    needs_video_conv = clean_mime.startswith("video") and not filename.lower().endswith(".mp4")
+
+    # Jeśli plik jest już w trwałym Firebase Storage i w uniwersalnym formacie, nie trzeba go wysyłać ponownie
+    if already_cloud_url and already_cloud_url.startswith("http") and not needs_audio_conv and not needs_video_conv:
+        print(f"[Storage Sync BG] Plik {filename} jest już trwale zapisany w chmurze ({already_cloud_url}). Pomijam ponowny upload.")
+        return
 
     # 0. Konwersja do uniwersalnego formatu (MP3 dla audio, MP4 dla wideo) kompatybilnego z Safari/iOS/Chrome
     upload_path = filepath
@@ -38,7 +178,7 @@ def sync_media_to_cloud_bg(note_id: str, uid: str, filepath: str, filename: str,
     converted_tmp = None
 
     try:
-        if clean_mime.startswith("audio") and not filename.endswith(".mp3"):
+        if needs_audio_conv:
             converted_tmp = filepath + ".universal.mp3"
             subprocess.run(
                 ["ffmpeg", "-y", "-i", filepath, "-vn", "-ac", "1", "-ar", "24000", "-acodec", "libmp3lame", "-ab", "64k", converted_tmp],
@@ -49,7 +189,7 @@ def sync_media_to_cloud_bg(note_id: str, uid: str, filepath: str, filename: str,
                 upload_filename = f"{base_name}.mp3"
                 upload_mime = "audio/mp3"
                 updated_media_type = "audio/mp3"
-        elif clean_mime.startswith("video") and not filename.endswith(".mp4"):
+        elif needs_video_conv:
             converted_tmp = filepath + ".universal.mp4"
             subprocess.run(
                 [
@@ -66,15 +206,16 @@ def sync_media_to_cloud_bg(note_id: str, uid: str, filepath: str, filename: str,
                 upload_mime = "video/mp4"
                 updated_media_type = "video/mp4"
     except Exception as conv_err:
-        print(f"[Storage Sync BG] Ostrzeżenie konwersji uniwersalnej ({conv_err}), użycie oryginalnego pliku.")
+        print(f"[Storage Sync BG] Ostrzeżenie konwersji uniwersalnej ({conv_err}), pozostawiono oryginał.")
         converted_tmp = None
+        if already_cloud_url and already_cloud_url.startswith("http"):
+            return
 
     try:
         # 1. Wrzucenie do Firebase Storage Bucket
-        bucket_name = settings.FIREBASE_STORAGE_BUCKET or "ai-buddy-app-471817.firebasestorage.app"
-        if bucket_name and firebase_admin._apps:
+        bucket = _get_bucket()
+        if bucket:
             try:
-                bucket = storage.bucket(bucket_name)
                 blob_path = f"uploads/{upload_filename}"
                 blob = bucket.blob(blob_path)
                 blob.upload_from_filename(upload_path, content_type=upload_mime)
@@ -86,7 +227,7 @@ def sync_media_to_cloud_bg(note_id: str, uid: str, filepath: str, filename: str,
 
         # 2. Fallback do Data URL (gdyby Storage był niedostępny)
         max_raw_bytes = 720 * 1024
-        if not cloud_url:
+        if not cloud_url and not already_cloud_url:
             if os.path.exists(upload_path) and os.path.getsize(upload_path) <= max_raw_bytes:
                 with open(upload_path, "rb") as f:
                     file_bytes = f.read()
@@ -109,6 +250,7 @@ def sync_media_to_cloud_bg(note_id: str, uid: str, filepath: str, filename: str,
         except Exception as e:
             print(f"[Storage Sync BG] Błąd aktualizacji notatki w bazie: {e}")
 
+
 def process_media_and_cloud_sync_bg(
     note_id: str,
     uid: str,
@@ -118,13 +260,14 @@ def process_media_and_cloud_sync_bg(
     content_type: str,
     is_video: bool,
     db,
-    user_timezone: str = "Europe/Warsaw"
+    user_timezone: str = "Europe/Warsaw",
+    already_cloud_url: str | None = None,
 ):
     """
     Pełne przetwarzanie w tle (BackgroundTasks):
     1. Przeprowadza transkrypcję i analizę AI z uwzględnieniem strefy czasowej użytkownika.
     2. Aktualizuje tytuł i treść notatki w chmurze Firestore.
-    3. Wysyła plik multimedialny do Firebase Storage i aktualizuje `media_url`.
+    3. Jeśli wymagane, konwertuje i aktualizuje plik w Firebase Storage (oryginał jest już w chmurze).
     """
     from src.services.ai_service import analyze_audio_note, analyze_video_note
     from src.crud import get_user_teams
@@ -141,7 +284,6 @@ def process_media_and_cloud_sync_bg(
                     members_set.add(owner)
                 for member in t.get("member_ids", []):
                     members_set.add(member)
-            # Upewniamy się, że nie zwracamy samego siebie, chociaż AI poradzi sobie z tym.
             team_members = list(members_set)
         except Exception as e:
             print(f"[BG Process] Błąd pobierania członków zespołu: {e}")
@@ -152,13 +294,23 @@ def process_media_and_cloud_sync_bg(
             ai_result = analyze_video_note(file_bytes, content_type, user_timezone=user_timezone, team_members=team_members)
         else:
             ai_result = analyze_audio_note(file_bytes, content_type, user_timezone=user_timezone, team_members=team_members)
-            
+
         title = ai_result.get("title") or "Notatka z nagrania"
         content = ai_result.get("content") or "Brak przetworzonej treści."
-        
+
         if db:
             try:
                 doc_ref = db.collection("users").document(uid).collection("notes").document(note_id)
+                # Zachowaj zdjęcia wykonane podczas nagrywania wideo (jeśli użytkownik zrobił je równolegle)
+                existing_snap = doc_ref.get()
+                existing_data = existing_snap.to_dict() if getattr(existing_snap, "exists", False) else {}
+                captured_photos = existing_data.get("captured_photos") or []
+                if captured_photos:
+                    missing_photos = [p for p in captured_photos if (p.get("url") or "") and p["url"] not in content]
+                    photos_md = format_captured_photos_markdown(missing_photos)
+                    if photos_md:
+                        content = f"{content.rstrip()}\n\n{photos_md}"
+
                 update_data = {
                     "title": title,
                     "content": content,
@@ -170,7 +322,7 @@ def process_media_and_cloud_sync_bg(
                     update_data["raw_transcript"] = ai_result["raw_transcript"]
                 if "suggested_assignees" in ai_result and ai_result["suggested_assignees"]:
                     update_data["suggested_assignees"] = ai_result["suggested_assignees"]
-                
+
                 doc_ref.update(update_data)
                 print(f"[BG Process] Notatka {note_id} pomyślnie zaktualizowana o treść AI: '{title}'")
             except Exception as e:
@@ -180,12 +332,27 @@ def process_media_and_cloud_sync_bg(
         if db:
             try:
                 doc_ref = db.collection("users").document(uid).collection("notes").document(note_id)
+                existing_snap = doc_ref.get()
+                existing_data = existing_snap.to_dict() if getattr(existing_snap, "exists", False) else {}
+                captured_photos = existing_data.get("captured_photos") or []
+                err_content = f"Błąd syntezy AI ({str(e)}). Surowe nagranie zostało zapisane. Kliknij 'Ponów analizę', aby spróbować ponownie."
+                photos_md = format_captured_photos_markdown(captured_photos)
+                if photos_md:
+                    err_content = f"{err_content}\n\n{photos_md}"
                 doc_ref.update({
                     "processing_status": "error_ai",
-                    "content": f"Błąd syntezy AI ({str(e)}). Surowe nagranie zostało zapisane. Kliknij 'Ponów analizę', aby spróbować ponownie."
+                    "content": err_content
                 })
             except Exception as update_err:
                 print(f"[BG Process Error] Błąd zapisu statusu awarii dla notatki {note_id}: {update_err}")
 
-    # 2. Synchronizacja pliku z Firebase Storage
-    sync_media_to_cloud_bg(note_id, uid, filepath, filename, content_type, db)
+    # 2. Ewentualna konwersja do uniwersalnego formatu i aktualizacja Firebase Storage
+    sync_media_to_cloud_bg(
+        note_id,
+        uid,
+        filepath,
+        filename,
+        content_type,
+        db,
+        already_cloud_url=already_cloud_url,
+    )

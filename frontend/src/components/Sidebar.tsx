@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { NavLink } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { Menu, FolderKanban, Share2, Globe, Target } from 'lucide-react';
+import { Menu, FolderKanban, Globe, Target } from 'lucide-react';
 
 interface SidebarProps {
   onNavigate?: () => void;
@@ -98,23 +98,27 @@ export const Sidebar: React.FC<SidebarProps> = ({ onNavigate, isCollapsed = fals
             </NavLink>
           </li>
           <li>
-            <NavLink to="/goals" className={navItemClass} onClick={onNavigate}>
-              <Target className="w-5 h-5 flex-shrink-0" />
-              {showFull && <span className="whitespace-nowrap overflow-hidden">goals</span>}
-            </NavLink>
-          </li>
-
-          <li>
             <NavLink to="/projects" className={navItemClass} onClick={onNavigate}>
               <FolderKanban className="w-5 h-5 flex-shrink-0" />
               {showFull && <span className="whitespace-nowrap overflow-hidden">projects</span>}
             </NavLink>
           </li>
           <li>
-            <NavLink to="/delegated" className={navItemClass} onClick={onNavigate}>
-              <Share2 className="w-5 h-5 flex-shrink-0" />
-              {showFull && <span className="whitespace-nowrap overflow-hidden">u innych</span>}
-            </NavLink>
+            <div
+              aria-disabled="true"
+              title="Moduł goals jest tymczasowo nieaktywny"
+              className={`flex items-center py-3 font-semibold text-sm text-[#143109]/35 cursor-not-allowed select-none ${showFull ? 'px-4 space-x-3 rounded-r-full' : 'justify-center mx-2 rounded-full'}`}
+            >
+              <Target className="w-5 h-5 flex-shrink-0 opacity-60" />
+              {showFull && (
+                <span className="whitespace-nowrap overflow-hidden flex items-center gap-2">
+                  <span>goals</span>
+                  <span className="text-[10px] font-medium uppercase tracking-wide px-1.5 py-0.5 rounded-full bg-slate-200/80 text-slate-500">
+                    wkrótce
+                  </span>
+                </span>
+              )}
+            </div>
           </li>
           <li>
             <NavLink to="/trash" className={navItemClass} onClick={onNavigate}>

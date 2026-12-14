@@ -1,9 +1,11 @@
 import React, { useState, useRef, useEffect } from "react";
-import { Palette, Bell, Share2, Image, Archive, MoreVertical, Pin, Check, Trash2, Type, Tag, GripHorizontal, Play, Headphones, CalendarDays, FolderKanban, X, RotateCw, Loader2, AlertCircle, Clock, Eye, CheckCircle2 } from "lucide-react";
+import { Palette, Bell, Share2, Image, Archive, MoreVertical, Pin, Check, Trash2, Type, Tag, GripHorizontal, Play, Headphones, CalendarDays, FolderKanban, X, RotateCw, Loader2, AlertCircle, Clock, Eye, CheckCircle2, Building2, ExternalLink } from "lucide-react";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { HandoffModal } from "./HandoffModal";
+import { AgentOSExportModal } from "./AgentOSExportModal";
+import { resolveAgentOSPropertyUrl } from "../services/api";
 import type { Note, Project } from "../services/api";
 import { useAuth } from "../context/AuthContext";
 
@@ -47,7 +49,10 @@ export const NoteCard: React.FC<NoteCardProps> = ({
   const [isProjectModalOpen, setIsProjectModalOpen] = useState(false);
   const [dismissedEvents, setDismissedEvents] = useState<number[]>([]);
   const [isHandoffOpen, setIsHandoffOpen] = useState(false);
+  const [isAgentOSModalOpen, setIsAgentOSModalOpen] = useState(false);
   const [handoffPrefillName, setHandoffPrefillName] = useState("");
+  const isRealEstate = Boolean(note.is_real_estate || note.agentos_property_id);
+  const isSyncedToAgentOS = Boolean(note.agentos_property_url);
   const [selectedDelegationId, setSelectedDelegationId] = useState<string | null>(null);
   const selectedDelegation = note.delegations?.find(d => d.id === selectedDelegationId);
 
@@ -86,8 +91,16 @@ export const NoteCard: React.FC<NoteCardProps> = ({
       ref={setNodeRef}
       style={style}
       onClick={() => onClick?.(note.id)}
-      className={`group relative bg-[#EFEFEF] dark:bg-[#202124] rounded-2xl border ${isDragging ? 'border-[#AAAE7F] shadow-xl' : 'border-[#AAAE7F]/30 hover:border-[#AAAE7F] hover:shadow-md'} transition-colors transition-shadow duration-200 p-4 sm:p-5 text-[#143109] dark:text-slate-100 flex flex-col justify-between h-fit w-full break-inside-avoid mb-4 ${onClick ? 'cursor-pointer' : ''}`}
+      className={`group relative rounded-2xl border overflow-hidden ${
+        isRealEstate
+          ? "bg-gradient-to-br from-blue-50/90 via-[#F4F7FC] to-indigo-50/60 dark:from-blue-950/40 dark:via-[#1e222a] dark:to-indigo-950/30 border-blue-400/70 hover:border-blue-500 shadow-sm hover:shadow-md hover:shadow-blue-500/10"
+          : `bg-[#EFEFEF] dark:bg-[#202124] ${isDragging ? "border-[#AAAE7F] shadow-xl" : "border-[#AAAE7F]/30 hover:border-[#AAAE7F] hover:shadow-md"}`
+      } transition-colors transition-shadow duration-200 p-4 sm:p-5 text-[#143109] dark:text-slate-100 flex flex-col justify-between h-fit w-full break-inside-avoid mb-4 ${onClick ? 'cursor-pointer' : ''}`}
     >
+      {/* Architektoniczna wstążka dla notatek Pośrednictwa Nieruchomości */}
+      {isRealEstate && (
+        <div className="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-blue-600 via-sky-500 to-indigo-600" />
+      )}
       {/* Drag Handle */}
       <div 
         {...attributes}
@@ -167,6 +180,39 @@ export const NoteCard: React.FC<NoteCardProps> = ({
       </button>
 
       <div className="w-full">
+        {/* Wyróżniająca odznaka Pośrednictwa Nieruchomości / AgentOS */}
+        {isRealEstate && (
+          <div className="mb-2.5 flex items-center justify-between gap-2 pt-0.5 pr-8">
+            {isSyncedToAgentOS ? (
+              <a
+                href={resolveAgentOSPropertyUrl(note.agentos_property_id, note.agentos_property_url)}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(e) => e.stopPropagation()}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-sm hover:from-blue-700 hover:to-indigo-700 transition-all"
+                title="Kontynuuj edycję tej nieruchomości w AgentOS"
+              >
+                <Building2 className="w-3.5 h-3.5" />
+                <span>AgentOS · Otwórz ofertę</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            ) : (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setIsAgentOSModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-blue-100 dark:bg-blue-900/50 text-blue-800 dark:text-blue-200 border border-blue-300 dark:border-blue-700 hover:bg-blue-200 transition-colors cursor-pointer"
+                title="Kliknij, aby zatwierdzić i przesłać całą notatkę do AgentOS"
+              >
+                <Building2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-300" />
+                <span>Pośrednictwo · Zatwierdź → AgentOS</span>
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Status Indicators */}
         {isPending && (
           <div className="mb-2 inline-flex items-center space-x-1.5 text-[11px] font-semibold text-[#143109] bg-[#D0D6B3]/70 px-2.5 py-1 rounded-lg border border-[#AAAE7F]/50">
@@ -391,6 +437,25 @@ export const NoteCard: React.FC<NoteCardProps> = ({
           >
             <Share2 className="w-3.5 h-3.5" />
           </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setIsAgentOSModalOpen(true);
+            }}
+            className={`rounded-full p-1.5 transition-colors cursor-pointer ${
+              isRealEstate
+                ? "bg-blue-100 text-blue-700 hover:bg-blue-200 dark:bg-blue-900/50 dark:text-blue-300"
+                : "hover:bg-blue-50 text-slate-500 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400"
+            }`}
+            title={
+              isSyncedToAgentOS
+                ? "Zsynchronizowano z AgentOS (kliknij, aby otworzyć)"
+                : "Pośrednictwo Nieruchomości → Wyślij do AgentOS"
+            }
+          >
+            <Building2 className="w-3.5 h-3.5" />
+          </button>
           <button type="button" className="hover:bg-slate-100 dark:hover:bg-slate-800 rounded-full p-1.5 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer" title="Dodaj obraz">
             <Image className="w-3.5 h-3.5" />
           </button>
@@ -558,6 +623,14 @@ export const NoteCard: React.FC<NoteCardProps> = ({
         noteId={note.id}
         prefilledName={handoffPrefillName}
         onSuccess={() => {
+          if (onHandoffSuccess) onHandoffSuccess();
+        }}
+      />
+      <AgentOSExportModal
+        note={note}
+        isOpen={isAgentOSModalOpen}
+        onClose={() => setIsAgentOSModalOpen(false)}
+        onSynced={() => {
           if (onHandoffSuccess) onHandoffSuccess();
         }}
       />

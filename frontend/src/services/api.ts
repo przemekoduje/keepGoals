@@ -41,6 +41,7 @@ export interface Note {
   order?: number;
   is_deleted?: boolean;
   deleted_at?: string;
+  updated_at?: string;
   events?: NoteEvent[];
   delegated_to_name?: string;
   delegated_to_email?: string;
@@ -48,6 +49,10 @@ export interface Note {
   share_token?: string;
   ai_summary_for_delegate?: string;
   delegations?: Delegation[];
+  is_real_estate?: boolean;
+  agentos_property_id?: string;
+  agentos_property_url?: string;
+  agentos_synced_at?: string;
 }
 
 export interface Project {
@@ -122,7 +127,7 @@ export async function fetchNotes(projectId?: string): Promise<Note[]> {
   return response.json();
 }
 
-export async function createNote(noteData: { title?: string; content: string; note_type: string; is_pinned?: boolean; project_id?: string; project_ids?: string[] }): Promise<Note> {
+export async function createNote(noteData: { title?: string; content: string; note_type: string; is_pinned?: boolean; project_id?: string; project_ids?: string[]; is_real_estate?: boolean }): Promise<Note> {
   const headers = await getAuthHeaders();
   const response = await fetch(`${API_URL}/api/v1/notes`, {
     method: "POST",
@@ -137,7 +142,7 @@ export async function createNote(noteData: { title?: string; content: string; no
   return response.json();
 }
 
-export async function updateNote(noteId: string, noteData: { title?: string; content?: string; note_type?: string; is_pinned?: boolean; project_id?: string | null; project_ids?: string[]; assigned_user_ids?: string[] }): Promise<Note> {
+export async function updateNote(noteId: string, noteData: { title?: string; content?: string; note_type?: string; is_pinned?: boolean; project_id?: string | null; project_ids?: string[]; assigned_user_ids?: string[]; is_real_estate?: boolean }): Promise<Note> {
   const headers = await getAuthHeaders();
   const response = await fetch(`${API_URL}/api/v1/notes/${noteId}`, {
     method: "PUT",
@@ -187,7 +192,7 @@ export async function generateEveningReflection(reflectionData: {
   return response.json();
 }
 
-export async function uploadAudio(file: Blob | File): Promise<Note> {
+export async function uploadAudio(file: Blob | File, isRealEstate: boolean = false): Promise<Note> {
   if (!file || file.size === 0) {
     throw new Error("Plik nagrania audio jest pusty (0 B). Nagraj ponownie.");
   }
@@ -199,6 +204,9 @@ export async function uploadAudio(file: Blob | File): Promise<Note> {
   else if (file.type.includes('wav')) ext = 'wav';
   const fileName = (file as File).name || `recording.${ext}`;
   formData.append("file", file, fileName);
+  if (isRealEstate) {
+    formData.append("is_real_estate", "true");
+  }
 
   let response: Response;
   try {
@@ -228,15 +236,64 @@ export async function uploadAudio(file: Blob | File): Promise<Note> {
   return response.json();
 }
 
-export async function uploadVideo(file: Blob | File): Promise<Note> {
+export async function uploadVideo(file: Blob | File, isRealEstate: boolean = false): Promise<Note> {
   if (!file || file.size === 0) {
     throw new Error("Plik nagrania wideo jest pusty (0 B). Nagraj ponownie.");
   }
+  const cleanMime = (file.type || "video/mp4").split(";")[0].trim() || "video/mp4";
+  const ext = cleanMime.includes('mp4') ? 'mp4' : cleanMime.includes('quicktime') ? 'mov' : 'webm';
+  const fileName = (file as File).name || `video.${ext}`;
+
+  // Dla większych plików (>20 MB) używamy bezpośredniego Signed PUT URL do Firebase Storage,
+  // aby ominąć limit 32 MiB na request w Cloud Run i zagwarantować trwały zapis w chmurze.
+  if (file.size > 20 * 1024 * 1024) {
+    const jsonHeaders = await getAuthHeaders(false);
+    const urlResp = await fetch(`${API_URL}/api/v1/notes/video/upload-url`, {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({ filename: fileName, content_type: cleanMime }),
+    });
+    if (!urlResp.ok) {
+      throw new Error(`Nie udało się przygotować zapisu dużego wideo (${urlResp.status}).`);
+    }
+    const { upload_url, blob_path, filename, content_type } = await urlResp.json();
+
+    const putResp = await fetch(upload_url, {
+      method: "PUT",
+      headers: { "Content-Type": content_type || cleanMime },
+      body: file,
+    });
+    if (!putResp.ok) {
+      throw new Error(`Błąd wysyłania dużego pliku wideo do chmury (${putResp.status}).`);
+    }
+
+    const finalizeResp = await fetch(`${API_URL}/api/v1/notes/video/from-url`, {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({
+        blob_path,
+        filename,
+        content_type: content_type || cleanMime,
+        is_real_estate: isRealEstate,
+      }),
+    });
+    if (!finalizeResp.ok) {
+      let detail = `Błąd finalizacji notatki wideo: ${finalizeResp.status}`;
+      try {
+        const errData = await finalizeResp.json();
+        if (errData?.detail?.message) detail = errData.detail.message;
+      } catch {}
+      throw new Error(detail);
+    }
+    return finalizeResp.json();
+  }
+
   const headers = await getAuthHeaders(true);
   const formData = new FormData();
-  const ext = file.type.includes('mp4') ? 'mp4' : file.type.includes('quicktime') ? 'mov' : 'webm';
-  const fileName = (file as File).name || `video.${ext}`;
   formData.append("file", file, fileName);
+  if (isRealEstate) {
+    formData.append("is_real_estate", "true");
+  }
 
   let response: Response;
   try {
@@ -255,6 +312,47 @@ export async function uploadVideo(file: Blob | File): Promise<Note> {
 
   if (!response.ok) {
     let detail = `Błąd wysyłania notatki wideo: ${response.status}`;
+    try {
+      const errData = await response.json();
+      if (errData?.detail?.message) detail = errData.detail.message;
+      else if (errData?.message) detail = errData.message;
+    } catch {}
+    throw new Error(detail);
+  }
+
+  return response.json();
+}
+
+export interface CapturedVideoPhoto {
+  blob: Blob;
+  timestampSec: number;
+}
+
+export async function uploadNotePhotos(
+  noteId: string,
+  photos: CapturedVideoPhoto[]
+): Promise<Note> {
+  if (!photos || photos.length === 0) {
+    throw new Error("Brak zdjęć do wysłania.");
+  }
+  const headers = await getAuthHeaders(true);
+  const formData = new FormData();
+  const timestamps: number[] = [];
+
+  photos.forEach((item, idx) => {
+    formData.append("files", item.blob, `photo_${idx + 1}.jpg`);
+    timestamps.push(item.timestampSec);
+  });
+  formData.append("timestamps", JSON.stringify(timestamps));
+
+  const response = await fetch(`${API_URL}/api/v1/notes/${noteId}/photos`, {
+    method: "POST",
+    headers,
+    body: formData,
+  });
+
+  if (!response.ok) {
+    let detail = `Błąd wysyłania zdjęć do notatki: ${response.status}`;
     try {
       const errData = await response.json();
       if (errData?.detail?.message) detail = errData.detail.message;
@@ -797,6 +895,51 @@ export async function sendLiveInspectionFrame(data: {
   if (!response.ok) {
     throw new Error(`Błąd analizy Gemini Live: ${response.status}`);
   }
+  return response.json();
+}
+
+export function resolveAgentOSPropertyUrl(
+  propertyId?: string | null,
+  rawUrl?: string | null
+): string | undefined {
+  const isProdHost =
+    typeof window !== "undefined" &&
+    window.location.hostname !== "localhost" &&
+    window.location.hostname !== "127.0.0.1";
+
+  const prodOrigin = "https://agent.przemokoduje.com";
+
+  if (rawUrl) {
+    if (isProdHost && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i.test(rawUrl)) {
+      return rawUrl.replace(/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i, prodOrigin);
+    }
+    return rawUrl;
+  }
+
+  if (propertyId) {
+    return `${isProdHost ? prodOrigin : "http://localhost:3000"}/properties/${propertyId}`;
+  }
+
+  return undefined;
+}
+
+export async function sendNoteToAgentOS(noteId: string): Promise<Note> {
+  const headers = await getAuthHeaders();
+  const response = await fetch(`${API_URL}/api/v1/notes/${noteId}/send-to-agentos`, {
+    method: "POST",
+    headers,
+  });
+
+  if (!response.ok) {
+    let detail = `Błąd przesyłania do AgentOS: ${response.status}`;
+    try {
+      const errData = await response.json();
+      if (errData?.detail?.message) detail = errData.detail.message;
+      else if (errData?.message) detail = errData.message;
+    } catch {}
+    throw new Error(detail);
+  }
+
   return response.json();
 }
 

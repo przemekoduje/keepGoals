@@ -19,6 +19,8 @@ class Settings:
     FIREBASE_STORAGE_BUCKET = os.getenv("FIREBASE_STORAGE_BUCKET", "")
     GEMINI_API_KEY = (os.getenv("GEMINI_API_KEY") or "").strip().strip('"').strip("'")
     GEMINI_FALLBACK_API_KEY = (os.getenv("GEMINI_FALLBACK_API_KEY") or "").strip().strip('"').strip("'")
+    AGENTOS_API_URL = (os.getenv("AGENTOS_API_URL") or "http://127.0.0.1:3000").strip().rstrip("/")
+    INTEGRATION_API_KEY = (os.getenv("INTEGRATION_API_KEY") or "").strip().strip('"').strip("'")
     
     _raw_smtp_host = os.getenv("SMTP_HOST") or os.getenv("EMAIL_HOST") or "smtp.gmail.com"
     SMTP_HOST = _raw_smtp_host.split("#")[0].strip()
@@ -51,6 +53,7 @@ class Settings:
         "https://thread-provoking-fragrant.ngrok-free.dev",
         "https://keepgoals.przemokoduje.com",
         "http://keepgoals.przemokoduje.com",
+        "https://agent.przemokoduje.com",
         "https://przemokoduje.com",
         "https://www.przemokoduje.com",
         "https://ai-buddy-app-471817.web.app",
