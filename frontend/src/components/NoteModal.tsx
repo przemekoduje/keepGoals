@@ -1,12 +1,48 @@
-import React, { useEffect, useState, useRef } from "react";
-import { 
-  Palette, Bell, Share2, Image as ImageIcon, Archive, MoreVertical, Pin, 
-  Trash2, Type, Tag, Bold, Italic, Underline, Baseline, Eraser,
-  List, ListOrdered, ListTodo, Sparkles, CalendarDays, X,
-  Mail, FileText, Copy, Check, Send, ChevronDown, ChevronUp, FolderKanban,
-  RotateCw, Loader2, AlertCircle, Clock, Eye, CheckCircle2, Building2, ExternalLink
+import React, { useEffect, useState, useRef, useMemo } from "react";
+import {
+  ArrowLeft,
+  Share2,
+  MoreVertical,
+  Pin,
+  Trash2,
+  Type,
+  Tag,
+  Bold,
+  Italic,
+  Underline,
+  Eraser,
+  List,
+  ListOrdered,
+  ListTodo,
+  Sparkles,
+  CalendarDays,
+  X,
+  Mail,
+  FileText,
+  AlignLeft,
+  Copy,
+  Check,
+  Send,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  FolderKanban,
+  RotateCw,
+  Loader2,
+  AlertCircle,
+  Clock,
+  Eye,
+  CheckCircle2,
+  Building2,
+  ExternalLink,
+  Pencil,
+  Video,
+  Mic,
+  Images,
+  Download,
+  ArrowUpRight,
 } from "lucide-react";
-import { MarkdownRenderer } from "./MarkdownRenderer";
+import { MarkdownRenderer, extractDocumentHeadings } from "./MarkdownRenderer";
 import { NoteAIChatModal } from "./NoteAIChatModal";
 import { HandoffModal } from "./HandoffModal";
 import { AgentOSExportModal } from "./AgentOSExportModal";
@@ -15,8 +51,6 @@ import { resolveAgentOSPropertyUrl, sendNoteEmail } from "../services/api";
 import type { Note, Project } from "../services/api";
 
 const API_URL = import.meta.env.VITE_API_URL || "";
-
-
 
 interface NoteModalProps {
   note: Note;
@@ -34,7 +68,52 @@ interface NoteModalProps {
   projects?: Project[];
 }
 
+interface ExtractedImage {
+  src: string;
+  alt: string;
+}
 
+type ActiveTab = "document" | "transcript" | "photos" | "events";
+
+function extractMarkdownImages(markdown: string): ExtractedImage[] {
+  const results: ExtractedImage[] = [];
+  const seen = new Set<string>();
+  const regex = /!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(markdown)) !== null) {
+    const alt = (match[1] || "").trim();
+    const src = (match[2] || "").trim();
+    if (src && !seen.has(src)) {
+      seen.add(src);
+      results.push({ src, alt: alt || `Zdjęcie ${results.length + 1}` });
+    }
+  }
+  return results;
+}
+
+function getChecklistStats(markdown: string): { done: number; total: number } {
+  const lines = markdown.split("\n");
+  let done = 0;
+  let total = 0;
+  for (const line of lines) {
+    const match = /^\s*[-*]\s+\[([ xX])\]\s*/.exec(line);
+    if (match) {
+      total += 1;
+      if (match[1].toLowerCase() === "x") done += 1;
+    }
+  }
+  return { done, total };
+}
+
+function formatNoteTypeLabel(noteType: string): string {
+  if (!noteType || noteType === "daily_morning" || noteType === "generic") {
+    return "Szybka notatka";
+  }
+  if (noteType === "technical_inspection") {
+    return "Przegląd techniczny";
+  }
+  return noteType;
+}
 
 export const NoteModal: React.FC<NoteModalProps> = ({
   note,
@@ -52,23 +131,41 @@ export const NoteModal: React.FC<NoteModalProps> = ({
   projects = [],
 }) => {
   const { user } = useAuth();
-  const isAudio = Boolean(note.media_type?.startsWith("audio") || note.media_url?.startsWith("data:audio"));
-  const isVideo = Boolean(note.media_type?.startsWith("video") || note.media_url?.startsWith("data:video"));
+  const isAudio = Boolean(
+    note.media_type?.startsWith("audio") || note.media_url?.startsWith("data:audio")
+  );
+  const isVideo = Boolean(
+    note.media_type?.startsWith("video") || note.media_url?.startsWith("data:video")
+  );
   const resolvedMediaUrl = note.media_url
     ? note.media_url.startsWith("data:") || note.media_url.startsWith("http")
       ? note.media_url
       : `${API_URL}${note.media_url}`
     : "";
+
+  const currentProjectIds =
+    note.project_ids && note.project_ids.length > 0
+      ? note.project_ids
+      : note.project_id
+        ? [note.project_id]
+        : [];
+
+  const assignedProjects = useMemo(
+    () => projects.filter((p) => currentProjectIds.includes(p.id)),
+    [projects, currentProjectIds]
+  );
+
+  const [activeTab, setActiveTab] = useState<ActiveTab>("document");
+  const [activeHeadingId, setActiveHeadingId] = useState<string | null>(null);
   const [isProjectDropdownOpen, setIsProjectDropdownOpen] = useState(false);
-  const currentProjectIds = note.project_ids && note.project_ids.length > 0 
-    ? note.project_ids 
-    : (note.project_id ? [note.project_id] : []);
-  
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
-  const [showFormattingBar, setShowFormattingBar] = useState(false);
+  const [isEditingTitle, setIsEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState(note.title || "");
   const [showAiChat, setShowAiChat] = useState(false);
   const [editContent, setEditContent] = useState(note.content);
+  const [isSaving, setIsSaving] = useState(false);
+  const [copiedNote, setCopiedNote] = useState(false);
   const [dismissedEvents, setDismissedEvents] = useState<number[]>([]);
   const [isHandoffOpen, setIsHandoffOpen] = useState(false);
   const [isAgentOSModalOpen, setIsAgentOSModalOpen] = useState(false);
@@ -76,35 +173,121 @@ export const NoteModal: React.FC<NoteModalProps> = ({
   const isRealEstate = Boolean(note.is_real_estate || note.agentos_property_id);
   const isSyncedToAgentOS = Boolean(note.agentos_property_url);
   const [selectedDelegationId, setSelectedDelegationId] = useState<string | null>(null);
-  const selectedDelegation = note.delegations?.find(d => d.id === selectedDelegationId);
+  const selectedDelegation = note.delegations?.find((d) => d.id === selectedDelegationId);
 
-  const [showTranscript, setShowTranscript] = useState(false);
   const [copiedTranscript, setCopiedTranscript] = useState(false);
   const [showEmailModal, setShowEmailModal] = useState(false);
   const [recipientEmail, setRecipientEmail] = useState(user?.email || "");
   const [isSendingEmail, setIsSendingEmail] = useState(false);
   const [emailStatusMessage, setEmailStatusMessage] = useState<string | null>(null);
 
+  // Extracted content metadata
+  const extractedImages = useMemo(() => extractMarkdownImages(note.content), [note.content]);
+  const documentHeadings = useMemo(() => extractDocumentHeadings(note.content), [note.content]);
+  const checklistStats = useMemo(() => getChecklistStats(note.content), [note.content]);
+  const hasTranscript = Boolean(isAudio || isVideo || note.raw_transcript);
+
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [customLightboxImage, setCustomLightboxImage] = useState<ExtractedImage | null>(null);
+
+  const readingTimeMin = useMemo(() => {
+    const plain = note.content
+      .replace(/!\[[^\]]*\]\([^)]+\)/g, " ")
+      .replace(/[#*_`>\-\[\]()]/g, " ")
+      .trim();
+    const words = plain ? plain.split(/\s+/).length : 0;
+    return Math.max(1, Math.round(words / 190));
+  }, [note.content]);
+
+  const activeEvents = (note.events || []).filter((_, i) => !dismissedEvents.includes(i));
+
   const menuRef = useRef<HTMLDivElement>(null);
-  const modalRef = useRef<HTMLDivElement>(null);
+  const projectMenuRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const editorContainerRef = useRef<HTMLDivElement>(null);
-  const formattingBtnRef = useRef<HTMLButtonElement>(null);
+  const centerScrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setEditContent(note.content);
   }, [note.content]);
 
-  // Close on Escape key
+  useEffect(() => {
+    setTitleDraft(note.title || "");
+  }, [note.title]);
+
+  // Lock background page scroll while open
+  useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, []);
+
+  const saveEdits = async () => {
+    if (editContent !== note.content) {
+      setIsSaving(true);
+      try {
+        await handleNoteContentChange(note.id, editContent);
+      } finally {
+        setIsSaving(false);
+      }
+    }
+    setIsEditing(false);
+  };
+
+  const cancelEdits = () => {
+    setEditContent(note.content);
+    setIsEditing(false);
+  };
+
+  const commitTitleEdit = () => {
+    const trimmed = titleDraft.trim();
+    setIsEditingTitle(false);
+    if (trimmed !== (note.title || "").trim()) {
+      onUpdateTitle?.(note.id, trimmed);
+    }
+  };
+
+  const handleCloseView = async () => {
+    if (isEditing && editContent !== note.content) {
+      await handleNoteContentChange(note.id, editContent);
+    }
+    onClose();
+  };
+
+  // Keyboard shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (lightboxIndex !== null || customLightboxImage) {
+        if (e.key === "Escape") {
+          setLightboxIndex(null);
+          setCustomLightboxImage(null);
+        } else if (
+          e.key === "ArrowRight" &&
+          lightboxIndex !== null &&
+          extractedImages.length > 1
+        ) {
+          setLightboxIndex((lightboxIndex + 1) % extractedImages.length);
+        } else if (
+          e.key === "ArrowLeft" &&
+          lightboxIndex !== null &&
+          extractedImages.length > 1
+        ) {
+          setLightboxIndex((lightboxIndex - 1 + extractedImages.length) % extractedImages.length);
+        }
+        return;
+      }
+
+      if (showEmailModal || showAiChat || isHandoffOpen || isAgentOSModalOpen) {
+        return;
+      }
+
       if (e.key === "Escape") {
-        if (isEditing) {
-          setIsEditing(false);
-          setShowFormattingBar(false);
-          if (editContent !== note.content) {
-            handleNoteContentChange(note.id, editContent);
-          }
+        if (isEditingTitle) {
+          setTitleDraft(note.title || "");
+          setIsEditingTitle(false);
+        } else if (isEditing) {
+          saveEdits();
         } else {
           onClose();
         }
@@ -112,62 +295,67 @@ export const NoteModal: React.FC<NoteModalProps> = ({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onClose, isEditing, editContent, note.content, note.id, handleNoteContentChange]);
+  }, [
+    onClose,
+    isEditing,
+    isEditingTitle,
+    editContent,
+    note.content,
+    note.id,
+    note.title,
+    lightboxIndex,
+    customLightboxImage,
+    extractedImages.length,
+    showEmailModal,
+    showAiChat,
+    isHandoffOpen,
+    isAgentOSModalOpen,
+  ]);
 
-  // Click outside menu
+  // Click outside dropdowns
   useEffect(() => {
-    const handleClickOutsideMenu = (event: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+    const handleClickOutside = (event: MouseEvent) => {
+      const target = event.target as Node;
+      if (isMenuOpen && menuRef.current && !menuRef.current.contains(target)) {
         setIsMenuOpen(false);
       }
-    };
-    if (isMenuOpen) {
-      document.addEventListener("mousedown", handleClickOutsideMenu);
-    }
-    return () => document.removeEventListener("mousedown", handleClickOutsideMenu);
-  }, [isMenuOpen]);
-
-  // Click outside editor to exit edit mode
-  useEffect(() => {
-    const handleClickOutsideEditor = (event: MouseEvent) => {
-      const target = event.target as Node;
-      if (formattingBtnRef.current && formattingBtnRef.current.contains(target)) {
-        return;
-      }
       if (
-        isEditing &&
-        editorContainerRef.current &&
-        !editorContainerRef.current.contains(target)
+        isProjectDropdownOpen &&
+        projectMenuRef.current &&
+        !projectMenuRef.current.contains(target)
       ) {
-        setIsEditing(false);
-        setShowFormattingBar(false);
-        if (editContent !== note.content) {
-          handleNoteContentChange(note.id, editContent);
-        }
+        setIsProjectDropdownOpen(false);
       }
     };
-    if (isEditing) {
-      document.addEventListener("mousedown", handleClickOutsideEditor);
+    if (isMenuOpen || isProjectDropdownOpen) {
+      document.addEventListener("mousedown", handleClickOutside);
     }
-    return () => document.removeEventListener("mousedown", handleClickOutsideEditor);
-  }, [isEditing, editContent, note.content, note.id, handleNoteContentChange]);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, [isMenuOpen, isProjectDropdownOpen]);
 
-  // Auto-resize textarea
+  // Auto-resize textarea cleanly
   useEffect(() => {
-    if (isEditing && textareaRef.current && editorContainerRef.current) {
-      const scrollPos = editorContainerRef.current.scrollTop;
-      textareaRef.current.style.height = '0px';
-      textareaRef.current.style.height = `${textareaRef.current.scrollHeight}px`;
-      editorContainerRef.current.scrollTop = scrollPos;
+    if (isEditing && textareaRef.current) {
+      const scrollTop = centerScrollRef.current?.scrollTop ?? 0;
+      textareaRef.current.style.height = "auto";
+      textareaRef.current.style.height = `${Math.max(460, textareaRef.current.scrollHeight)}px`;
+      if (centerScrollRef.current) {
+        centerScrollRef.current.scrollTop = scrollTop;
+      }
     }
   }, [editContent, isEditing]);
 
-  const handleBackdropClick = (e: React.MouseEvent) => {
-    if (modalRef.current && !modalRef.current.contains(e.target as Node)) {
-      if (isEditing && editContent !== note.content) {
-        handleNoteContentChange(note.id, editContent);
-      }
-      onClose();
+  const scrollToHeading = (id: string) => {
+    setActiveHeadingId(id);
+    if (activeTab !== "document") {
+      setActiveTab("document");
+      setTimeout(() => {
+        const el = document.getElementById(id);
+        el?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 60);
+    } else {
+      const el = document.getElementById(id);
+      el?.scrollIntoView({ behavior: "smooth", block: "start" });
     }
   };
 
@@ -176,7 +364,8 @@ export const NoteModal: React.FC<NoteModalProps> = ({
     const start = textareaRef.current.selectionStart;
     const end = textareaRef.current.selectionEnd;
     const selectedText = editContent.substring(start, end);
-    const newText = editContent.substring(0, start) + prefix + selectedText + suffix + editContent.substring(end);
+    const newText =
+      editContent.substring(0, start) + prefix + selectedText + suffix + editContent.substring(end);
     setEditContent(newText);
     setTimeout(() => {
       if (textareaRef.current) {
@@ -198,13 +387,13 @@ export const NoteModal: React.FC<NoteModalProps> = ({
     const lineStart = lastNewline === -1 ? 0 : lastNewline + 1;
     const textBeforeLine = editContent.substring(0, lineStart);
     let currentLine = editContent.substring(lineStart, end);
-    
-    currentLine = currentLine.replace(/^#{1,6}\s/, ""); // remove existing headers
+
+    currentLine = currentLine.replace(/^#{1,6}\s/, "");
     const newPrefix = level === 0 ? "" : "#".repeat(level) + " ";
-    
+
     const newText = textBeforeLine + newPrefix + currentLine + textAfter;
     setEditContent(newText);
-    
+
     setTimeout(() => {
       if (textareaRef.current) {
         textareaRef.current.focus();
@@ -219,12 +408,11 @@ export const NoteModal: React.FC<NoteModalProps> = ({
     const start = textareaRef.current.selectionStart;
     const end = textareaRef.current.selectionEnd;
     let selectedText = editContent.substring(start, end);
-    
-    // Remove bold, italic, underline, headers
+
     selectedText = selectedText.replace(/\*\*(.*?)\*\*/g, "$1");
     selectedText = selectedText.replace(/\*(.*?)\*/g, "$1");
     selectedText = selectedText.replace(/<u>(.*?)<\/u>/g, "$1");
-    
+
     const newText = editContent.substring(0, start) + selectedText + editContent.substring(end);
     setEditContent(newText);
     setTimeout(() => {
@@ -235,56 +423,55 @@ export const NoteModal: React.FC<NoteModalProps> = ({
     }, 0);
   };
 
-  const toggleList = (type: 'bullet' | 'ordered' | 'todo') => {
+  const toggleList = (type: "bullet" | "ordered" | "todo") => {
     if (!textareaRef.current) return;
     const start = textareaRef.current.selectionStart;
     const end = textareaRef.current.selectionEnd;
-    
+
     const textBefore = editContent.substring(0, start);
     const textAfter = editContent.substring(end);
-    
+
     const lastNewlineBefore = textBefore.lastIndexOf("\n");
     const lineStart = lastNewlineBefore === -1 ? 0 : lastNewlineBefore + 1;
-    
+
     const firstNewlineAfter = textAfter.indexOf("\n");
     const lineEnd = firstNewlineAfter === -1 ? editContent.length : end + firstNewlineAfter;
-    
+
     const textBeforeLines = editContent.substring(0, lineStart);
     const textAfterLines = editContent.substring(lineEnd);
     const selectedLinesText = editContent.substring(lineStart, lineEnd);
-    
+
     const lines = selectedLinesText.split("\n");
-    
+
     const isBullet = (l: string) => /^\s*[-*]\s(?!\[)/.test(l);
     const isOrdered = (l: string) => /^\s*\d+\.\s/.test(l);
     const isTodo = (l: string) => /^\s*-\s\[[ x]\]\s/i.test(l);
-    
+
     let allHavePrefix = false;
-    if (type === 'bullet') allHavePrefix = lines.every(l => l.trim() === '' || isBullet(l));
-    if (type === 'ordered') allHavePrefix = lines.every(l => l.trim() === '' || isOrdered(l));
-    if (type === 'todo') allHavePrefix = lines.every(l => l.trim() === '' || isTodo(l));
-    
+    if (type === "bullet") allHavePrefix = lines.every((l) => l.trim() === "" || isBullet(l));
+    if (type === "ordered") allHavePrefix = lines.every((l) => l.trim() === "" || isOrdered(l));
+    if (type === "todo") allHavePrefix = lines.every((l) => l.trim() === "" || isTodo(l));
+
     let counter = 1;
-    const newLines = lines.map(line => {
-      if (line.trim() === '') return line;
-      // Strip any existing list prefix first
-      let cleanLine = line.replace(/^\s*([-*]\s\[[ x]\]\s|[-*]\s|\d+\.\s)/i, "");
-      
+    const newLines = lines.map((line) => {
+      if (line.trim() === "") return line;
+      const cleanLine = line.replace(/^\s*([-*]\s\[[ x]\]\s|[-*]\s|\d+\.\s)/i, "");
+
       if (allHavePrefix) {
         return cleanLine;
       } else {
-        if (type === 'bullet') return `- ${cleanLine}`;
-        if (type === 'ordered') return `${counter++}. ${cleanLine}`;
-        if (type === 'todo') return `- [ ] ${cleanLine}`;
+        if (type === "bullet") return `- ${cleanLine}`;
+        if (type === "ordered") return `${counter++}. ${cleanLine}`;
+        if (type === "todo") return `- [ ] ${cleanLine}`;
         return cleanLine;
       }
     });
-    
+
     const newSelectedText = newLines.join("\n");
     const newText = textBeforeLines + newSelectedText + textAfterLines;
-    
+
     setEditContent(newText);
-    
+
     setTimeout(() => {
       if (textareaRef.current) {
         textareaRef.current.focus();
@@ -293,127 +480,362 @@ export const NoteModal: React.FC<NoteModalProps> = ({
     }, 0);
   };
 
+  const openLightboxBySrc = (src: string, alt?: string) => {
+    const idx = extractedImages.findIndex((img) => img.src === src);
+    if (idx >= 0) {
+      setCustomLightboxImage(null);
+      setLightboxIndex(idx);
+    } else {
+      setLightboxIndex(null);
+      setCustomLightboxImage({ src, alt: alt || "Zdjęcie z notatki" });
+    }
+  };
+
+  const activeLightboxImage =
+    lightboxIndex !== null ? extractedImages[lightboxIndex] : customLightboxImage;
+
+  const showTocRail = documentHeadings.length >= 2 && !isEditing;
+
   return (
-    <div 
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-slate-900/40 dark:bg-slate-900/60 backdrop-blur-sm overflow-y-auto"
-      onClick={handleBackdropClick}
-    >
-      <div 
-        ref={modalRef}
-        className="relative bg-[#EFEFEF] dark:bg-[#202124] rounded-2xl shadow-2xl border border-[#AAAE7F]/40 w-full max-w-3xl flex flex-col max-h-[90vh] overflow-hidden"
-      >
-        {/* Media Player Header */}
-        {resolvedMediaUrl && (
-          <div className="w-full bg-black/5 dark:bg-black/20 flex items-center justify-center relative group">
-            {isVideo && (
-              <video 
-                controls 
-                playsInline
-                preload="metadata"
-                className="w-full max-h-[50vh] object-contain" 
-                src={resolvedMediaUrl}
-              >
-                Twoja przeglądarka nie obsługuje odtwarzacza wideo.
-              </video>
-            )}
-            {(isAudio || !isVideo) && (
-              <div className="w-full p-6 flex items-center justify-center bg-slate-100 dark:bg-slate-800">
-                <audio 
-                  controls 
-                  preload="metadata"
-                  className="w-full max-w-md outline-none" 
-                  src={resolvedMediaUrl}
-                >
-                  Twoja przeglądarka nie obsługuje odtwarzacza audio.
-                </audio>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Content Area */}
-        <div className="flex-1 overflow-y-auto p-6 text-slate-800 dark:text-slate-100 relative" ref={editorContainerRef}>
-          {/* Baner integracji Pośrednictwo Nieruchomości -> AgentOS */}
-          <div
-            className={`mb-4 rounded-xl px-4 py-3 border flex flex-wrap items-center justify-between gap-3 ${
-              isSyncedToAgentOS
-                ? "bg-gradient-to-r from-blue-50 via-sky-50 to-emerald-50 dark:from-blue-950/40 dark:to-emerald-950/30 border-blue-200 dark:border-blue-800/60"
-                : isRealEstate
-                  ? "bg-blue-50/90 dark:bg-blue-950/40 border-blue-300 dark:border-blue-700"
-                  : "bg-white/70 dark:bg-slate-800/50 border-slate-200/80 dark:border-slate-700/70"
-            }`}
+    <div className="fixed inset-0 z-50 flex flex-col bg-white dark:bg-[#191A1A] text-neutral-900 dark:text-neutral-100 overflow-hidden animate-in fade-in duration-150">
+      {/* Minimal Perplexity-Style Top Bar */}
+      <header className="shrink-0 h-13 px-3 sm:px-5 border-b border-neutral-200/80 dark:border-neutral-800 bg-white/95 dark:bg-[#191A1A]/95 backdrop-blur-sm flex items-center justify-between gap-3 z-30">
+        {/* Left: Back + inline meta */}
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={handleCloseView}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-sm font-medium text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0"
+            title="Wróć (Esc)"
           >
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div
-                className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-                  isRealEstate || isSyncedToAgentOS
-                    ? "bg-blue-600 text-white shadow-sm"
-                    : "bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400"
-                }`}
-              >
-                <Building2 className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <p className="text-xs font-bold text-slate-900 dark:text-white">
-                  {isSyncedToAgentOS
-                    ? "Nieruchomość przeniesiona do AgentOS"
-                    : isRealEstate
-                      ? "Pośrednictwo Nieruchomości — czeka na zatwierdzenie"
-                      : "Pośrednictwo Nieruchomości (AgentOS)"}
-                </p>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {isSyncedToAgentOS
-                    ? "Transkrypcja, wideo i zdjęcia są już w kartotece AgentOS."
-                    : "Prześlij transkrypcję, wideo i zdjęcia jako nową nieruchomość."}
-                </p>
-              </div>
-            </div>
+            <ArrowLeft className="w-4 h-4" />
+            <span>Wróć</span>
+          </button>
 
-            {isSyncedToAgentOS ? (
-              <a
-                href={resolveAgentOSPropertyUrl(note.agentos_property_id, note.agentos_property_url)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm transition-colors"
-              >
-                <span>Kontynuuj w AgentOS</span>
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
-            ) : (
+          <span className="hidden sm:inline text-neutral-300 dark:text-neutral-700">/</span>
+
+          <span className="hidden sm:inline text-xs font-medium text-neutral-500 dark:text-neutral-400 truncate max-w-[260px] md:max-w-[420px]">
+            {note.title || formatNoteTypeLabel(note.note_type)}
+          </span>
+        </div>
+
+        {/* Right: Minimalist action strip */}
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+          {isEditing ? (
+            <>
               <button
                 type="button"
-                onClick={() => setIsAgentOSModalOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white text-xs font-bold shadow-sm transition-all cursor-pointer"
+                onClick={cancelEdits}
+                disabled={isSaving}
+                className="px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
               >
-                <Building2 className="w-3.5 h-3.5" />
-                <span>{isRealEstate ? "Zatwierdź i wyślij" : "Oznacz i wyślij do AgentOS"}</span>
+                Anuluj
               </button>
+              <button
+                type="button"
+                onClick={saveEdits}
+                disabled={isSaving}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#20808D] hover:bg-[#1a6b76] text-white text-xs sm:text-sm font-medium transition-colors cursor-pointer disabled:opacity-60"
+              >
+                {isSaving ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Check className="w-3.5 h-3.5" />
+                )}
+                <span>Zapisz</span>
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab("document");
+                setIsEditing(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+              title="Edytuj treść"
+            >
+              <Pencil className="w-3.5 h-3.5" />
+              <span>Edytuj</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setShowAiChat(true)}
+            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 hover:border-[#20808D]/60 bg-white dark:bg-neutral-900 text-neutral-800 dark:text-neutral-100 text-xs sm:text-sm font-medium transition-colors cursor-pointer"
+            title="Zapytaj AI o tę notatkę"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-[#20808D]" />
+            <span className="hidden sm:inline">Zapytaj AI</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onTogglePin?.(note.id, !!note.is_pinned)}
+            className={`p-2 rounded-lg transition-colors cursor-pointer ${
+              note.is_pinned
+                ? "text-[#20808D] bg-[#20808D]/10"
+                : "text-neutral-500 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800"
+            }`}
+            title={note.is_pinned ? "Odpnij" : "Przypnij"}
+          >
+            <Pin className={`w-4 h-4 ${note.is_pinned ? "fill-current" : ""}`} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsHandoffOpen(true)}
+            className="p-2 rounded-lg text-neutral-500 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+            title="Przekaż (Handoff)"
+          >
+            <Share2 className="w-4 h-4" />
+          </button>
+
+          {/* Overflow menu */}
+          <div className="relative" ref={menuRef}>
+            <button
+              type="button"
+              onClick={() => setIsMenuOpen(!isMenuOpen)}
+              className="p-2 rounded-lg text-neutral-500 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+              title="Więcej"
+            >
+              <MoreVertical className="w-4 h-4" />
+            </button>
+
+            {isMenuOpen && (
+              <div className="absolute right-0 top-full mt-1.5 w-52 bg-white dark:bg-[#222424] rounded-xl shadow-lg border border-neutral-200 dark:border-neutral-700 overflow-hidden z-40 py-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMenuOpen(false);
+                    setTitleDraft(note.title || "");
+                    setIsEditingTitle(true);
+                  }}
+                  className="w-full text-left px-3.5 py-2 text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center gap-2.5 transition-colors cursor-pointer"
+                >
+                  <Type className="w-4 h-4 text-neutral-400" />
+                  <span>Zmień tytuł</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMenuOpen(false);
+                    const currentLabel = formatNoteTypeLabel(note.note_type);
+                    const newLabel = window.prompt("Podaj nową etykietę:", currentLabel);
+                    if (newLabel !== null && newLabel.trim() !== "") {
+                      onUpdateLabel?.(note.id, newLabel.trim());
+                    }
+                  }}
+                  className="w-full text-left px-3.5 py-2 text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center gap-2.5 transition-colors cursor-pointer"
+                >
+                  <Tag className="w-4 h-4 text-neutral-400" />
+                  <span>Zmień etykietę</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMenuOpen(false);
+                    navigator.clipboard.writeText(
+                      `${note.title ? `# ${note.title}\n\n` : ""}${note.content}`
+                    );
+                    setCopiedNote(true);
+                    setTimeout(() => setCopiedNote(false), 2000);
+                  }}
+                  className="w-full text-left px-3.5 py-2 text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center gap-2.5 transition-colors cursor-pointer"
+                >
+                  {copiedNote ? (
+                    <Check className="w-4 h-4 text-[#20808D]" />
+                  ) : (
+                    <Copy className="w-4 h-4 text-neutral-400" />
+                  )}
+                  <span>{copiedNote ? "Skopiowano!" : "Kopiuj Markdown"}</span>
+                </button>
+
+                {onReanalyze && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsMenuOpen(false);
+                      onReanalyze(note.id);
+                    }}
+                    className="w-full text-left px-3.5 py-2 text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center gap-2.5 transition-colors cursor-pointer"
+                  >
+                    <RotateCw className="w-4 h-4 text-neutral-400" />
+                    <span>Ponów analizę AI</span>
+                  </button>
+                )}
+
+                <div className="my-1 border-t border-neutral-100 dark:border-neutral-800" />
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMenuOpen(false);
+                    if (isEditing && editContent !== note.content) {
+                      handleNoteContentChange(note.id, editContent);
+                    }
+                    onClose();
+                    onDelete?.(note.id);
+                  }}
+                  className="w-full text-left px-3.5 py-2 text-sm text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center gap-2.5 transition-colors cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>Usuń notatkę</span>
+                </button>
+              </div>
             )}
           </div>
+        </div>
+      </header>
 
-          <div className="flex justify-between items-start mb-4">
-            <div className="flex items-center space-x-3">
-              <span className="text-xs font-bold uppercase tracking-wider px-2 py-1 bg-[#D0D6B3] text-[#143109] rounded-md">
-                {note.note_type === 'daily_morning' || note.note_type === 'generic' ? 'Szybka Notatka' : note.note_type}
-              </span>
+      {/* Full-Width 3-Zone Perplexity Workspace */}
+      <div className="flex-1 flex min-h-0 overflow-hidden w-full">
+        {/* LEFT RAIL: Slim Sticky Table of Contents (xl+ desktop when >= 2 headings) */}
+        {showTocRail && (
+          <aside className="hidden xl:flex flex-col w-[230px] shrink-0 border-r border-neutral-200/70 dark:border-neutral-800/80 overflow-y-auto px-4 py-6 bg-white dark:bg-[#191A1A]">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400 dark:text-neutral-500 px-2 mb-3">
+              Spis treści
+            </div>
+            <nav className="space-y-0.5 flex-1">
+              {documentHeadings.map((h) => {
+                const isActive = activeHeadingId === h.id;
+                return (
+                  <button
+                    key={h.id}
+                    type="button"
+                    onClick={() => scrollToHeading(h.id)}
+                    className={`w-full text-left py-1.5 rounded-lg text-[13px] leading-snug transition-colors cursor-pointer truncate ${
+                      h.level === 3 ? "pl-5 pr-2" : "px-2"
+                    } ${
+                      isActive
+                        ? "text-[#20808D] dark:text-[#2AB3C6] font-medium bg-[#20808D]/8"
+                        : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100/70 dark:hover:bg-neutral-800/50"
+                    }`}
+                    title={h.text}
+                  >
+                    {h.text}
+                  </button>
+                );
+              })}
+            </nav>
+
+            {checklistStats.total > 0 && (
+              <div className="mt-6 pt-4 border-t border-neutral-100 dark:border-neutral-800 px-2">
+                <div className="flex items-center justify-between text-xs text-neutral-500 dark:text-neutral-400 mb-1.5">
+                  <span>Lista kontrolna</span>
+                  <span className="font-semibold text-neutral-800 dark:text-neutral-200">
+                    {checklistStats.done}/{checklistStats.total}
+                  </span>
+                </div>
+                <div className="h-1.5 bg-neutral-100 dark:bg-neutral-800 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-[#20808D] rounded-full transition-all duration-300"
+                    style={{
+                      width: `${Math.round((checklistStats.done / checklistStats.total) * 100)}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+          </aside>
+        )}
+
+        {/* CENTER WORKSPACE: Full-Width Clean Editorial Canvas */}
+        <main
+          ref={centerScrollRef}
+          className="flex-1 min-w-0 overflow-y-auto overscroll-contain bg-white dark:bg-[#191A1A]"
+        >
+          <div className="w-full px-5 sm:px-8 lg:px-12 py-6 sm:py-8 pb-24">
+            {/* Processing / Error Notices */}
+            {note.processing_status === "pending" && (
+              <div className="mb-5 px-4 py-3 rounded-xl bg-[#20808D]/8 border border-[#20808D]/25 flex items-center gap-2.5 text-sm text-[#155a63] dark:text-[#7ad6e3]">
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                <span>Transkrypcja i synteza AI są w trakcie przetwarzania w tle...</span>
+              </div>
+            )}
+
+            {(note.processing_status === "error_transcription" ||
+              note.processing_status === "error_ai") && (
+              <div className="mb-5 px-4 py-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 flex flex-wrap items-center justify-between gap-3 text-sm text-amber-900 dark:text-amber-200">
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>
+                    Wystąpił błąd podczas analizy AI. Oryginalny materiał jest bezpieczny.
+                  </span>
+                </div>
+                {onReanalyze && (
+                  <button
+                    type="button"
+                    onClick={() => onReanalyze(note.id)}
+                    className="inline-flex items-center gap-1.5 text-xs font-medium bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 px-3 py-1.5 rounded-lg hover:opacity-90 transition-opacity cursor-pointer"
+                  >
+                    <RotateCw className="w-3.5 h-3.5" />
+                    <span>Ponów analizę AI</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Subtle Inline Metadata Line */}
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-neutral-500 dark:text-neutral-400 mb-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const currentLabel = formatNoteTypeLabel(note.note_type);
+                  const newLabel = window.prompt("Podaj nową etykietę:", currentLabel);
+                  if (newLabel !== null && newLabel.trim() !== "") {
+                    onUpdateLabel?.(note.id, newLabel.trim());
+                  }
+                }}
+                className="font-medium text-[#20808D] dark:text-[#2AB3C6] hover:underline cursor-pointer"
+                title="Kliknij, aby zmienić etykietę"
+              >
+                {formatNoteTypeLabel(note.note_type)}
+              </button>
+
+              <span>·</span>
+              <span>{formatNoteDate(note.created_at)}</span>
+
+              {note.content.length > 400 && (
+                <>
+                  <span>·</span>
+                  <span>~{readingTimeMin} min czytania</span>
+                </>
+              )}
+
+              {checklistStats.total > 0 && (
+                <>
+                  <span>·</span>
+                  <span className="font-medium text-neutral-700 dark:text-neutral-300">
+                    Zadania {checklistStats.done}/{checklistStats.total}
+                  </span>
+                </>
+              )}
+
+              {/* Inline Project Selector */}
               {projects.length > 0 && (
-                <div className="relative inline-block text-left">
+                <div className="relative inline-block" ref={projectMenuRef}>
                   <button
                     type="button"
                     onClick={() => setIsProjectDropdownOpen(!isProjectDropdownOpen)}
-                    className="inline-flex items-center space-x-1.5 text-xs font-semibold px-2.5 py-1 bg-[#D0D6B3]/60 text-[#143109] border border-[#AAAE7F]/40 rounded-lg cursor-pointer hover:bg-[#D0D6B3] transition-colors"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-neutral-200 dark:border-neutral-700 hover:border-neutral-300 dark:hover:border-neutral-600 text-neutral-600 dark:text-neutral-300 transition-colors cursor-pointer"
                   >
-                    <FolderKanban className="w-3.5 h-3.5" />
+                    <FolderKanban className="w-3 h-3" />
                     <span>
-                      {currentProjectIds.length === 0
-                        ? "Dodaj projekty..."
-                        : `${currentProjectIds.length} ${currentProjectIds.length === 1 ? "projekt" : "projekty"}`}
+                      {assignedProjects.length === 0
+                        ? "Projekt"
+                        : assignedProjects.length === 1
+                          ? assignedProjects[0].name
+                          : `${assignedProjects.length} projekty`}
                     </span>
-                    <ChevronDown className="w-3 h-3 ml-0.5" />
+                    <ChevronDown className="w-3 h-3 opacity-60" />
                   </button>
 
                   {isProjectDropdownOpen && (
-                    <div className="absolute left-0 mt-1 w-56 bg-white dark:bg-slate-800 rounded-xl shadow-xl border border-slate-200 dark:border-slate-700 p-2 z-30 space-y-1">
+                    <div className="absolute left-0 mt-1.5 w-56 bg-white dark:bg-[#222424] rounded-xl shadow-lg border border-neutral-200 dark:border-neutral-700 p-1.5 z-30 space-y-0.5">
                       <button
                         type="button"
                         onClick={() => {
@@ -421,12 +843,16 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                           onUpdateProject?.(note.id, null);
                           setIsProjectDropdownOpen(false);
                         }}
-                        className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center justify-between transition-colors ${
-                          currentProjectIds.length === 0 ? "bg-slate-100 dark:bg-slate-700 font-bold text-slate-900 dark:text-white" : "hover:bg-slate-50 dark:hover:bg-slate-700/50 text-slate-600 dark:text-slate-400"
+                        className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between transition-colors cursor-pointer ${
+                          currentProjectIds.length === 0
+                            ? "bg-neutral-100 dark:bg-neutral-800 font-semibold text-neutral-900 dark:text-white"
+                            : "hover:bg-neutral-50 dark:hover:bg-neutral-800/60 text-neutral-600 dark:text-neutral-400"
                         }`}
                       >
                         <span>Brak projektów</span>
-                        {currentProjectIds.length === 0 && <Check className="w-3.5 h-3.5 text-blue-500" />}
+                        {currentProjectIds.length === 0 && (
+                          <Check className="w-3.5 h-3.5 text-[#20808D]" />
+                        )}
                       </button>
 
                       {projects.map((p) => {
@@ -436,27 +862,32 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                             key={p.id}
                             type="button"
                             onClick={() => {
-                              let updated: string[];
-                              if (isSelected) {
-                                updated = currentProjectIds.filter((id) => id !== p.id);
-                              } else {
-                                updated = [...currentProjectIds, p.id];
-                              }
+                              const updated = isSelected
+                                ? currentProjectIds.filter((id) => id !== p.id)
+                                : [...currentProjectIds, p.id];
                               if (onUpdateProjects) {
                                 onUpdateProjects(note.id, updated);
                               } else if (onUpdateProject) {
-                                onUpdateProject(note.id, updated.length > 0 ? updated[0] : null);
+                                onUpdateProject(
+                                  note.id,
+                                  updated.length > 0 ? updated[0] : null
+                                );
                               }
                             }}
-                            className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center justify-between transition-colors ${
-                              isSelected ? "bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 font-bold" : "hover:bg-slate-50 dark:hover:bg-slate-700/50 text-slate-700 dark:text-slate-300"
+                            className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between transition-colors cursor-pointer ${
+                              isSelected
+                                ? "bg-[#20808D]/10 text-[#20808D] dark:text-[#2AB3C6] font-semibold"
+                                : "hover:bg-neutral-50 dark:hover:bg-neutral-800/60 text-neutral-700 dark:text-neutral-300"
                             }`}
                           >
-                            <div className="flex items-center space-x-2 truncate">
-                              <span className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ backgroundColor: p.color || "#3b82f6" }}></span>
+                            <div className="flex items-center gap-2 truncate">
+                              <span
+                                className="w-2 h-2 rounded-full shrink-0"
+                                style={{ backgroundColor: p.color || "#20808D" }}
+                              />
                               <span className="truncate">{p.name}</span>
                             </div>
-                            {isSelected && <Check className="w-3.5 h-3.5 text-blue-500" />}
+                            {isSelected && <Check className="w-3.5 h-3.5" />}
                           </button>
                         );
                       })}
@@ -464,622 +895,995 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                   )}
                 </div>
               )}
-              <span className="text-xs text-slate-400 dark:text-slate-500 font-medium">
-                {formatNoteDate(note.created_at)}
-              </span>
             </div>
-            <div className="flex items-center space-x-2">
-              {note.delegations && note.delegations.length > 0 && (
-                <div className="flex flex-row-reverse space-x-reverse -space-x-1.5 mr-1">
-                  {note.delegations.map((del) => {
-                    const isSelected = selectedDelegationId === del.id;
-                    return (
-                      <button
-                        key={del.id}
-                        type="button"
-                        onClick={() => setSelectedDelegationId(isSelected ? null : del.id)}
-                        className={`w-8 h-8 rounded-full flex items-center justify-center text-[11px] font-bold transition-all relative border cursor-pointer ${
-                          isSelected
-                            ? "bg-[#143109] text-[#F7F7F7] border-[#143109] scale-110 z-20 shadow-sm"
-                            : "bg-[#D0D6B3] text-[#143109] border-[#AAAE7F]/40 hover:bg-[#D0D6B3]/80"
-                        }`}
-                        title={`Delegacja do: ${del.delegated_to_name} (kliknij, aby wyświetlić szczegóły)`}
-                      >
-                        {(() => {
-                          const name = del.delegated_to_name || "?";
-                          const parts = name.trim().split(/\s+/);
-                          if (parts.length >= 2) {
-                            return (parts[0][0] + parts[1][0]).toUpperCase();
-                          }
-                          return parts[0].slice(0, 2).toUpperCase();
-                        })()}
-                        <span className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border border-white dark:border-slate-800 ${
-                          del.delegation_status === "done" ? "bg-emerald-500" : del.delegation_status === "viewed" ? "bg-blue-500" : "bg-amber-500"
-                        }`} />
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
 
-              <button 
-                type="button"
-                onClick={() => onTogglePin?.(note.id, !!note.is_pinned)}
-                className={`p-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-full transition-colors ${
-                  note.is_pinned
-                    ? "text-amber-500 fill-amber-500 hover:text-amber-600 dark:text-amber-400 dark:fill-amber-400"
-                    : "text-slate-400 hover:text-slate-700 dark:text-slate-500 dark:hover:text-slate-300"
-                }`}
-                title={note.is_pinned ? "Odpnij notatkę" : "Przypnij notatkę"}
-              >
-                <Pin className={`w-5 h-5 ${note.is_pinned ? "fill-current" : ""}`} />
-              </button>
-            </div>
-          </div>
-
-          {/* Processing Status Banner */}
-
-
-          {note.processing_status === "pending" && (
-            <div className="mb-4 p-3.5 rounded-xl bg-[#D0D6B3]/50 border border-[#AAAE7F]/40 flex items-center space-x-2 text-xs font-semibold text-[#143109]">
-              <Loader2 className="w-4 h-4 animate-spin text-[#143109]" />
-              <span>Transkrypcja i synteza AI są w trakcie przetwarzania w tle...</span>
-            </div>
-          )}
-
-          {(note.processing_status === "error_transcription" || note.processing_status === "error_ai") && (
-            <div className="mb-4 p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-[#143109]">
-              <div className="flex items-center space-x-2 font-semibold">
-                <AlertCircle className="w-5 h-5 text-amber-800 flex-shrink-0" />
-                <span>Wystąpił błąd podczas analizy AI. Oryginalny plik/transkrypcja są bezpieczne w bazie.</span>
-              </div>
-              {onReanalyze && (
+            {/* Clean Editorial Title (Inline Editable) */}
+            {isEditingTitle ? (
+              <div className="flex items-center gap-2 mb-3">
+                <input
+                  type="text"
+                  value={titleDraft}
+                  onChange={(e) => setTitleDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") commitTitleEdit();
+                    if (e.key === "Escape") {
+                      setTitleDraft(note.title || "");
+                      setIsEditingTitle(false);
+                    }
+                  }}
+                  autoFocus
+                  placeholder="Wpisz tytuł notatki..."
+                  className="flex-1 text-2xl sm:text-[30px] font-semibold text-neutral-900 dark:text-neutral-50 bg-neutral-50 dark:bg-neutral-900 border border-[#20808D] rounded-xl px-3 py-1.5 focus:outline-none"
+                />
                 <button
                   type="button"
-                  onClick={() => onReanalyze(note.id)}
-                  className="inline-flex items-center space-x-1.5 text-xs font-bold bg-[#143109] text-[#F7F7F7] px-3 py-1.5 rounded-xl hover:bg-[#143109]/90 transition-all cursor-pointer shadow-sm active:scale-95 flex-shrink-0"
+                  onClick={commitTitleEdit}
+                  className="p-2 rounded-lg bg-[#20808D] text-white hover:bg-[#1a6b76] cursor-pointer"
+                  title="Zapisz tytuł"
                 >
-                  <RotateCw className="w-3.5 h-3.5" />
-                  <span>Ponów analizę AI</span>
+                  <Check className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTitleDraft(note.title || "");
+                    setIsEditingTitle(false);
+                  }}
+                  className="p-2 rounded-lg bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 cursor-pointer"
+                  title="Anuluj"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            ) : (
+              <div className="group/title flex items-start gap-2.5">
+                <h1
+                  onClick={() => {
+                    if (onUpdateTitle) {
+                      setTitleDraft(note.title || "");
+                      setIsEditingTitle(true);
+                    }
+                  }}
+                  className={`text-2xl sm:text-[30px] font-semibold tracking-tight text-neutral-900 dark:text-neutral-50 leading-snug ${
+                    onUpdateTitle ? "cursor-text" : ""
+                  }`}
+                >
+                  {note.title || "Bez tytułu"}
+                </h1>
+                {onUpdateTitle && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTitleDraft(note.title || "");
+                      setIsEditingTitle(true);
+                    }}
+                    className="mt-1.5 p-1.5 rounded-lg text-neutral-400 opacity-0 group-hover/title:opacity-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 hover:text-neutral-700 dark:hover:text-neutral-200 transition-all cursor-pointer shrink-0"
+                    title="Edytuj tytuł"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Perplexity-Style Underline Tab Bar */}
+            <div className="mt-5 mb-6 border-b border-neutral-200/80 dark:border-neutral-800 flex items-center gap-6 overflow-x-auto no-scrollbar">
+              <button
+                type="button"
+                onClick={() => setActiveTab("document")}
+                className={`inline-flex items-center gap-2 pb-2.5 text-sm font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+                  activeTab === "document"
+                    ? "border-[#20808D] text-neutral-900 dark:text-white"
+                    : "border-transparent text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200"
+                }`}
+              >
+                <FileText className="w-4 h-4" />
+                <span>Dokument</span>
+              </button>
+
+              {hasTranscript && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsEditing(false);
+                    setActiveTab("transcript");
+                  }}
+                  className={`inline-flex items-center gap-2 pb-2.5 text-sm font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+                    activeTab === "transcript"
+                      ? "border-[#20808D] text-neutral-900 dark:text-white"
+                      : "border-transparent text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200"
+                  }`}
+                >
+                  <AlignLeft className="w-4 h-4" />
+                  <span>Transkrypcja</span>
+                </button>
+              )}
+
+              {extractedImages.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsEditing(false);
+                    setActiveTab("photos");
+                  }}
+                  className={`inline-flex items-center gap-2 pb-2.5 text-sm font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+                    activeTab === "photos"
+                      ? "border-[#20808D] text-neutral-900 dark:text-white"
+                      : "border-transparent text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200"
+                  }`}
+                >
+                  <Images className="w-4 h-4" />
+                  <span>Zdjęcia</span>
+                  <span className="text-xs px-1.5 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300">
+                    {extractedImages.length}
+                  </span>
+                </button>
+              )}
+
+              {activeEvents.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsEditing(false);
+                    setActiveTab("events");
+                  }}
+                  className={`inline-flex items-center gap-2 pb-2.5 text-sm font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+                    activeTab === "events"
+                      ? "border-[#20808D] text-neutral-900 dark:text-white"
+                      : "border-transparent text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200"
+                  }`}
+                >
+                  <CalendarDays className="w-4 h-4" />
+                  <span>Wydarzenia</span>
+                  <span className="text-xs px-1.5 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300">
+                    {activeEvents.length}
+                  </span>
                 </button>
               )}
             </div>
-          )}
 
-          {note.title && (
-            <h2 className="text-2xl font-bold mb-4 text-[#143109] dark:text-white">
-              {note.title}
-            </h2>
-          )}
+            {/* Mobile/Tablet Only Compact Media & AgentOS Strip (since right rail is hidden < lg) */}
+            {activeTab === "document" && (
+              <div className="lg:hidden space-y-4 mb-6">
+                {resolvedMediaUrl && (
+                  <div className="rounded-xl overflow-hidden border border-neutral-200 dark:border-neutral-800 bg-neutral-950">
+                    {isVideo ? (
+                      <video
+                        controls
+                        playsInline
+                        preload="metadata"
+                        className="w-full max-h-[42vh] object-contain bg-black"
+                        src={resolvedMediaUrl}
+                      />
+                    ) : (
+                      <div className="p-3 bg-neutral-50 dark:bg-neutral-900">
+                        <audio
+                          controls
+                          preload="metadata"
+                          className="w-full outline-none"
+                          src={resolvedMediaUrl}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
 
-          {/* Delegation Status (Handoff) info block */}
-          {selectedDelegation && (
-            <div className="mb-4 p-4 bg-slate-50 dark:bg-slate-900/50 rounded-2xl border border-slate-200 dark:border-slate-800 flex flex-col space-y-2.5">
-              <div className="flex justify-between items-center flex-wrap gap-2">
-                <div className="text-sm font-semibold text-slate-800 dark:text-slate-200 flex items-center space-x-2">
-                  <Share2 className="w-4 h-4 text-[#143109] dark:text-[#AAAE7F]" />
-                  <span>Wydelegowane do: {selectedDelegation.delegated_to_name}</span>
-                </div>
-                
-                <div className="flex items-center space-x-2">
-                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Status:</span>
-                  {selectedDelegation.delegation_status === "sent" && (
-                    <span className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950/20 dark:text-amber-400 dark:border-amber-900/50">
-                      <Clock className="w-3.5 h-3.5 animate-pulse" />
-                      <span>Przekazane</span>
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border border-neutral-200/80 dark:border-neutral-800 bg-neutral-50/70 dark:bg-neutral-900/50">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Building2 className="w-4 h-4 text-[#20808D] shrink-0" />
+                    <span className="text-xs font-medium text-neutral-700 dark:text-neutral-200 truncate">
+                      {isSyncedToAgentOS
+                        ? "Przeniesiono do AgentOS"
+                        : isRealEstate
+                          ? "Nieruchomość — czeka na wysłanie"
+                          : "Integracja AgentOS"}
                     </span>
-                  )}
-                  {selectedDelegation.delegation_status === "viewed" && (
-                    <span className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-950/20 dark:text-blue-400 dark:border-blue-900/50">
-                      <Eye className="w-3.5 h-3.5" />
-                      <span>Wyświetlone</span>
-                    </span>
-                  )}
-                  {selectedDelegation.delegation_status === "done" && (
-                    <span className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/20 dark:text-emerald-400 dark:border-emerald-900/50">
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>Załatwione</span>
-                    </span>
+                  </div>
+                  {isSyncedToAgentOS ? (
+                    <a
+                      href={resolveAgentOSPropertyUrl(
+                        note.agentos_property_id,
+                        note.agentos_property_url
+                      )}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-[#20808D] hover:underline"
+                    >
+                      <span>Otwórz w AgentOS</span>
+                      <ArrowUpRight className="w-3.5 h-3.5" />
+                    </a>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setIsAgentOSModalOpen(true)}
+                      className="text-xs font-semibold text-[#20808D] hover:underline cursor-pointer"
+                    >
+                      {isRealEstate ? "Zatwierdź i wyślij →" : "Wyślij do AgentOS →"}
+                    </button>
                   )}
                 </div>
               </div>
-
-              {selectedDelegation.delegated_to_email && (
-                <div className="text-xs text-slate-500">
-                  Adres e-mail: {selectedDelegation.delegated_to_email}
-                </div>
-              )}
-
-              {selectedDelegation.share_token && (
-                <div className="flex items-center space-x-2 bg-white dark:bg-slate-800 p-2 rounded-xl border border-slate-100 dark:border-slate-700">
-                  <span className="text-xs text-slate-500 font-mono select-all truncate flex-1">
-                    {window.location.origin}/shared/{selectedDelegation.share_token}
-                  </span>
-                  <button
-                    onClick={() => {
-                      navigator.clipboard.writeText(`${window.location.origin}/shared/${selectedDelegation.share_token}`);
-                      alert("Skopiowano Magic Link!");
-                    }}
-                    className="p-1.5 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg text-[#143109] dark:text-[#AAAE7F]"
-                    title="Kopiuj link"
-                  >
-                    <Copy className="w-4 h-4" />
-                  </button>
-                </div>
-              )}
-
-              {selectedDelegation.ai_summary_for_delegate && (
-                <div className="p-3 bg-white dark:bg-slate-800 rounded-xl border border-slate-100 dark:border-slate-700">
-                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#143109]/70 dark:text-[#AAAE7F] block mb-1">
-                    Zadania wyciągnięte przez AI:
-                  </span>
-                  <div className="prose prose-xs dark:prose-invert">
-                    <MarkdownRenderer content={selectedDelegation.ai_summary_for_delegate} onChange={() => Promise.resolve()} />
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Quick Handoff Strip */}
-          {note.suggested_assignees && note.suggested_assignees.length > 0 && (
-            <div className="mb-4 flex flex-wrap gap-2 items-center">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-[#143109]/50">Sugestie odbiorców AI:</span>
-              {note.suggested_assignees.map((person) => {
-                return (
-                  <button
-                    key={person}
-                    type="button"
-                    onClick={() => {
-                      setHandoffPrefillName(person);
-                      setIsHandoffOpen(true);
-                    }}
-                    className="inline-flex items-center space-x-1.5 text-xs font-semibold px-3 py-1.5 rounded-full border bg-slate-50 dark:bg-slate-900 border-[#AAAE7F]/30 hover:bg-[#D0D6B3]/40 hover:border-[#AAAE7F] transition-all cursor-pointer text-[#143109] dark:text-slate-300"
-                    title={`Przekaż zadanie do: ${person}`}
-                  >
-                    <Share2 className="w-3.5 h-3.5" />
-                    <span>{person}</span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          <div className="prose prose-slate dark:prose-invert max-w-none min-h-[100px]">
-            {isEditing ? (
-              <textarea
-                ref={textareaRef}
-                value={editContent}
-                onChange={(e) => setEditContent(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    const target = e.currentTarget;
-                    const start = target.selectionStart;
-                    const end = target.selectionEnd;
-                    const value = target.value;
-                    
-                    const textBefore = value.substring(0, start);
-                    const lines = textBefore.split('\n');
-                    const currentLine = lines[lines.length - 1];
-                    
-                    const match = currentLine.match(/^(\s*)([-*]\s\[[ x]\]\s|[-*]\s|\d+\.\s)/i);
-                    if (match) {
-                      e.preventDefault();
-                      const indent = match[1];
-                      const prefix = match[2];
-                      
-                      if (currentLine.trim() === prefix.trim()) {
-                        // Empty list item, remove it and exit list
-                        const newTextBefore = lines.slice(0, -1).join('\n') + '\n' + indent;
-                        setEditContent(newTextBefore + value.substring(end));
-                        setTimeout(() => {
-                          if (textareaRef.current) {
-                            textareaRef.current.selectionStart = textareaRef.current.selectionEnd = newTextBefore.length;
-                          }
-                        }, 0);
-                      } else {
-                        // Add new list item
-                        let newPrefix = prefix;
-                        if (/^\d+\.\s/.test(prefix)) {
-                          const num = parseInt(prefix, 10);
-                          newPrefix = `${num + 1}. `;
-                        } else if (/\[x\]/i.test(prefix)) {
-                          newPrefix = prefix.replace(/x/i, ' '); // New checkbox is unchecked
-                        }
-                        
-                        const insert = `\n${indent}${newPrefix}`;
-                        setEditContent(textBefore + insert + value.substring(end));
-                        setTimeout(() => {
-                          if (textareaRef.current) {
-                            textareaRef.current.selectionStart = textareaRef.current.selectionEnd = start + insert.length;
-                          }
-                        }, 0);
-                      }
-                    }
-                  }
-                }}
-                autoFocus
-                className="w-full bg-transparent border-none resize-none focus:ring-0 p-0 m-0 text-slate-700 dark:text-slate-300 font-sans text-sm leading-relaxed outline-none"
-                placeholder="Wpisz treść notatki..."
-              />
-            ) : (
-              <MarkdownRenderer
-                content={note.content}
-                onChange={(newContent) => handleNoteContentChange(note.id, newContent)}
-              />
             )}
-          </div>
 
-          {/* Events */}
-          {note.events && note.events.filter((_, i) => !(dismissedEvents || []).includes(i)).length > 0 && (
-            <div className="mt-6 mb-2 space-y-3 relative z-10 border-t border-[#AAAE7F]/30 pt-4">
-              <h3 className="text-sm font-semibold text-[#143109] dark:text-slate-200 mb-3 flex items-center">
-                <CalendarDays className="w-4 h-4 mr-2 text-[#143109] dark:text-[#AAAE7F]" />
-                Wykryte wydarzenia
-              </h3>
-              {note.events.map((event, idx) => {
-                if ((dismissedEvents || []).includes(idx)) return null;
-                const startStr = (event.date_start || "").replace(/[-:]/g, "");
-                const endStr = (event.date_end || event.date_start || "").replace(/[-:]/g, "");
-                
-                let displayTime = "";
-                if (event.date_start) {
-                  try {
-                    displayTime = new Date(event.date_start).toLocaleString('pl-PL', { dateStyle: 'long', timeStyle: 'short' });
-                    if (event.date_end) {
-                      displayTime += ' - ' + new Date(event.date_end).toLocaleString('pl-PL', { timeStyle: 'short' });
-                    }
-                  } catch (e) {
-                    displayTime = event.date_start;
-                  }
-                }
+            {/* TAB 1: DOCUMENT (READ OR EDIT) */}
+            {activeTab === "document" && (
+              <>
+                {isEditing ? (
+                  <div className="space-y-3">
+                    {/* Slim Perplexity-Style Formatting Bar */}
+                    <div className="sticky top-0 z-10 bg-white/95 dark:bg-[#191A1A]/95 backdrop-blur border border-neutral-200 dark:border-neutral-800 rounded-xl p-1 flex flex-wrap items-center gap-0.5">
+                      <button
+                        type="button"
+                        onClick={() => toggleHeader(1)}
+                        className="px-2.5 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-xs font-semibold text-neutral-700 dark:text-neutral-200 cursor-pointer"
+                        title="Nagłówek 1"
+                      >
+                        H1
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleHeader(2)}
+                        className="px-2.5 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-xs font-semibold text-neutral-700 dark:text-neutral-200 cursor-pointer"
+                        title="Nagłówek 2"
+                      >
+                        H2
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleHeader(0)}
+                        className="px-2.5 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-xs font-medium text-neutral-700 dark:text-neutral-200 cursor-pointer"
+                        title="Zwykły tekst"
+                      >
+                        Aa
+                      </button>
+                      <div className="w-px h-4 bg-neutral-200 dark:bg-neutral-700 mx-1" />
+                      <button
+                        type="button"
+                        onClick={() => applyFormatting("**", "**")}
+                        className="p-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-300 cursor-pointer"
+                        title="Pogrubienie"
+                      >
+                        <Bold className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyFormatting("*", "*")}
+                        className="p-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-300 cursor-pointer"
+                        title="Kursywa"
+                      >
+                        <Italic className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyFormatting("<u>", "</u>")}
+                        className="p-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-300 cursor-pointer"
+                        title="Podkreślenie"
+                      >
+                        <Underline className="w-4 h-4" />
+                      </button>
+                      <div className="w-px h-4 bg-neutral-200 dark:bg-neutral-700 mx-1" />
+                      <button
+                        type="button"
+                        onClick={() => toggleList("bullet")}
+                        className="p-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-300 cursor-pointer"
+                        title="Lista wypunktowana"
+                      >
+                        <List className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleList("ordered")}
+                        className="p-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-300 cursor-pointer"
+                        title="Lista numerowana"
+                      >
+                        <ListOrdered className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleList("todo")}
+                        className="p-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-300 cursor-pointer"
+                        title="Lista zadań"
+                      >
+                        <ListTodo className="w-4 h-4" />
+                      </button>
+                      <div className="w-px h-4 bg-neutral-200 dark:bg-neutral-700 mx-1" />
+                      <button
+                        type="button"
+                        onClick={clearFormatting}
+                        className="p-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-300 cursor-pointer"
+                        title="Usuń formatowanie"
+                      >
+                        <Eraser className="w-4 h-4" />
+                      </button>
+                    </div>
 
-                return (
-                  <div key={idx} className="group/event relative bg-[#D0D6B3]/40 dark:bg-slate-900/40 border border-[#AAAE7F]/40 rounded-xl p-4 flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                    <textarea
+                      ref={textareaRef}
+                      value={editContent}
+                      onChange={(e) => setEditContent(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          const target = e.currentTarget;
+                          const start = target.selectionStart;
+                          const end = target.selectionEnd;
+                          const value = target.value;
+
+                          const textBefore = value.substring(0, start);
+                          const lines = textBefore.split("\n");
+                          const currentLine = lines[lines.length - 1];
+
+                          const match = currentLine.match(
+                            /^(\s*)([-*]\s\[[ x]\]\s|[-*]\s|\d+\.\s)/i
+                          );
+                          if (match) {
+                            e.preventDefault();
+                            const indent = match[1];
+                            const prefix = match[2];
+
+                            if (currentLine.trim() === prefix.trim()) {
+                              const newTextBefore = lines.slice(0, -1).join("\n") + "\n" + indent;
+                              setEditContent(newTextBefore + value.substring(end));
+                              setTimeout(() => {
+                                if (textareaRef.current) {
+                                  textareaRef.current.selectionStart =
+                                    textareaRef.current.selectionEnd = newTextBefore.length;
+                                }
+                              }, 0);
+                            } else {
+                              let newPrefix = prefix;
+                              if (/^\d+\.\s/.test(prefix)) {
+                                const num = parseInt(prefix, 10);
+                                newPrefix = `${num + 1}. `;
+                              } else if (/\[x\]/i.test(prefix)) {
+                                newPrefix = prefix.replace(/x/i, " ");
+                              }
+
+                              const insert = `\n${indent}${newPrefix}`;
+                              setEditContent(textBefore + insert + value.substring(end));
+                              setTimeout(() => {
+                                if (textareaRef.current) {
+                                  textareaRef.current.selectionStart =
+                                    textareaRef.current.selectionEnd = start + insert.length;
+                                }
+                              }, 0);
+                            }
+                          }
+                        }
+                      }}
+                      autoFocus
+                      className="w-full min-h-[460px] bg-neutral-50/60 dark:bg-neutral-900/50 border border-neutral-200 dark:border-neutral-800 rounded-xl p-4 sm:p-5 text-neutral-800 dark:text-neutral-200 font-sans text-[15px] leading-[1.72] outline-none focus:border-[#20808D] resize-none"
+                      placeholder="Wpisz treść notatki (Markdown)..."
+                    />
+                  </div>
+                ) : note.content && note.content.trim().length > 0 ? (
+                  <MarkdownRenderer
+                    variant="document"
+                    content={note.content}
+                    onChange={(newContent) => handleNoteContentChange(note.id, newContent)}
+                    onImageClick={openLightboxBySrc}
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setIsEditing(true)}
+                    className="w-full py-16 text-center rounded-xl border border-dashed border-neutral-200 dark:border-neutral-800 text-sm text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-300 hover:border-[#20808D]/50 transition-colors cursor-pointer"
+                  >
+                    Notatka jest pusta — kliknij, aby zacząć pisać...
+                  </button>
+                )}
+              </>
+            )}
+
+            {/* TAB 2: FULL-WIDTH TRANSCRIPT VIEW */}
+            {activeTab === "transcript" && hasTranscript && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-neutral-100 dark:border-neutral-800">
+                  <div className="text-sm text-neutral-500 dark:text-neutral-400">
+                    Pełny zapis tekstowy ({isAudio ? "Audio" : isVideo ? "Wideo" : "Nagranie"})
+                  </div>
+                  <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => setDismissedEvents(prev => [...(prev || []), idx])}
-                      className="absolute top-2 right-2 p-0.5 rounded opacity-0 group-hover/event:opacity-100 transition-opacity bg-[#D0D6B3] text-[#143109] hover:bg-[#AAAE7F]"
-                      title="Usuń propozycję"
+                      onClick={() => {
+                        const textToCopy = note.raw_transcript || note.content;
+                        navigator.clipboard.writeText(textToCopy);
+                        setCopiedTranscript(true);
+                        setTimeout(() => setCopiedTranscript(false), 2000);
+                      }}
+                      className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200 transition-colors cursor-pointer"
                     >
-                      <X className="w-3.5 h-3.5" />
+                      {copiedTranscript ? (
+                        <Check className="w-3.5 h-3.5 text-[#20808D]" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      <span>{copiedTranscript ? "Skopiowano" : "Kopiuj tekst"}</span>
                     </button>
-                    <div className="flex-1 pr-5">
-                      <div className="text-[#143109] dark:text-slate-200 font-bold text-base mb-1">
-                        {event.title}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!recipientEmail && user?.email) setRecipientEmail(user.email);
+                        setShowEmailModal(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg bg-[#20808D] hover:bg-[#1a6b76] text-white transition-colors cursor-pointer"
+                    >
+                      <Mail className="w-3.5 h-3.5" />
+                      <span>Wyślij e-mail</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="text-[15px] leading-[1.8] text-neutral-700 dark:text-neutral-300 whitespace-pre-wrap font-sans">
+                  {note.raw_transcript || note.content}
+                </div>
+              </div>
+            )}
+
+            {/* TAB 3: FULL-WIDTH PHOTO GALLERY GRID */}
+            {activeTab === "photos" && extractedImages.length > 0 && (
+              <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3.5">
+                {extractedImages.map((img, idx) => (
+                  <button
+                    key={img.src}
+                    type="button"
+                    onClick={() => {
+                      setCustomLightboxImage(null);
+                      setLightboxIndex(idx);
+                    }}
+                    className="group relative aspect-[4/3] rounded-xl overflow-hidden border border-neutral-200/80 dark:border-neutral-800 bg-neutral-100 dark:bg-neutral-900 cursor-zoom-in text-left"
+                  >
+                    <img
+                      src={img.src}
+                      alt={img.alt}
+                      loading="lazy"
+                      className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                    />
+                    <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/25 to-transparent px-2.5 py-2">
+                      <span className="block text-xs text-white font-medium truncate">
+                        {img.alt}
+                      </span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* TAB 4: DETECTED EVENTS */}
+            {activeTab === "events" && activeEvents.length > 0 && (
+              <div className="divide-y divide-neutral-200/80 dark:divide-neutral-800">
+                {note.events!.map((event, idx) => {
+                  if (dismissedEvents.includes(idx)) return null;
+                  const startStr = (event.date_start || "").replace(/[-:]/g, "");
+                  const endStr = (event.date_end || event.date_start || "").replace(/[-:]/g, "");
+
+                  let displayTime = "";
+                  if (event.date_start) {
+                    try {
+                      displayTime = new Date(event.date_start).toLocaleString("pl-PL", {
+                        dateStyle: "long",
+                        timeStyle: "short",
+                      });
+                      if (event.date_end) {
+                        displayTime +=
+                          " – " +
+                          new Date(event.date_end).toLocaleString("pl-PL", {
+                            timeStyle: "short",
+                          });
+                      }
+                    } catch {
+                      displayTime = event.date_start;
+                    }
+                  }
+
+                  return (
+                    <div
+                      key={idx}
+                      className="py-4 first:pt-0 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-neutral-900 dark:text-neutral-100">
+                          {event.title}
+                        </div>
+                        {displayTime && (
+                          <div className="text-xs font-medium text-[#20808D] dark:text-[#2AB3C6] mt-0.5">
+                            {displayTime}
+                          </div>
+                        )}
+                        {event.description && (
+                          <div className="text-sm text-neutral-600 dark:text-neutral-400 mt-1">
+                            {event.description}
+                          </div>
+                        )}
                       </div>
-                      {displayTime && (
-                        <div className="text-sm text-[#143109]/80 dark:text-[#AAAE7F] mb-2 font-medium">
-                          {displayTime}
+                      <div className="flex items-center gap-2 shrink-0">
+                        <a
+                          href={`https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent(event.title)}&dates=${startStr}/${endStr}${event.description ? `&details=${encodeURIComponent(event.description)}` : ""}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#20808D] hover:bg-[#1a6b76] text-white text-xs font-medium transition-colors"
+                        >
+                          <CalendarDays className="w-3.5 h-3.5" />
+                          <span>Dodaj do kalendarza</span>
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => setDismissedEvents((prev) => [...prev, idx])}
+                          className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
+                          title="Ukryj"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </main>
+
+        {/* RIGHT RAIL: Perplexity-Style Visual Media & Context Panel (Desktop lg+) */}
+        <aside className="hidden lg:flex flex-col w-[340px] xl:w-[390px] shrink-0 border-l border-neutral-200/80 dark:border-neutral-800 bg-[#FAFAFA] dark:bg-[#141515] overflow-y-auto p-5 space-y-5">
+          {/* 1. Video / Audio Player (Side-by-side with document!) */}
+          {resolvedMediaUrl && (
+            <section className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-500 dark:text-neutral-400 uppercase tracking-wider">
+                  {isVideo ? <Video className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+                  <span>{isVideo ? "Nagranie wideo" : "Nagranie audio"}</span>
+                </span>
+                <a
+                  href={resolvedMediaUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-xs text-neutral-400 hover:text-[#20808D] transition-colors"
+                  title="Otwórz oryginał w nowej karcie"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Plik</span>
+                </a>
+              </div>
+
+              {isVideo ? (
+                <div className="rounded-xl overflow-hidden bg-black border border-neutral-200 dark:border-neutral-800">
+                  <video
+                    controls
+                    playsInline
+                    preload="metadata"
+                    className="w-full max-h-[260px] object-contain bg-black"
+                    src={resolvedMediaUrl}
+                  />
+                </div>
+              ) : (
+                <div className="rounded-xl p-3 bg-white dark:bg-[#1D1E1E] border border-neutral-200/80 dark:border-neutral-800">
+                  <audio
+                    controls
+                    preload="metadata"
+                    className="w-full outline-none"
+                    src={resolvedMediaUrl}
+                  />
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* 2. Perplexity-Style Photo Grid Preview */}
+          {extractedImages.length > 0 && (
+            <section className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-500 dark:text-neutral-400 uppercase tracking-wider">
+                  <Images className="w-3.5 h-3.5" />
+                  <span>Zdjęcia ({extractedImages.length})</span>
+                </span>
+                {extractedImages.length > 4 && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("photos")}
+                    className="text-xs font-medium text-[#20808D] hover:underline cursor-pointer"
+                  >
+                    Zobacz wszystkie
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                {extractedImages.slice(0, 4).map((img, idx) => {
+                  const isLastWithMore = idx === 3 && extractedImages.length > 4;
+                  return (
+                    <button
+                      key={img.src}
+                      type="button"
+                      onClick={() => {
+                        if (isLastWithMore) {
+                          setActiveTab("photos");
+                        } else {
+                          setCustomLightboxImage(null);
+                          setLightboxIndex(idx);
+                        }
+                      }}
+                      className="group relative aspect-[4/3] rounded-xl overflow-hidden border border-neutral-200/80 dark:border-neutral-800 bg-neutral-100 dark:bg-neutral-900 cursor-pointer"
+                    >
+                      <img
+                        src={img.src}
+                        alt={img.alt}
+                        loading="lazy"
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
+                      />
+                      {isLastWithMore && (
+                        <div className="absolute inset-0 bg-black/60 flex items-center justify-center text-white text-sm font-semibold">
+                          +{extractedImages.length - 3}
                         </div>
                       )}
-                      {event.description && (
-                        <div className="text-sm text-slate-600 dark:text-slate-400">
-                          {event.description}
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* 3. Ask AI Trigger Card (Perplexity Follow-up Style) */}
+          <button
+            type="button"
+            onClick={() => setShowAiChat(true)}
+            className="w-full text-left p-3.5 rounded-xl bg-white dark:bg-[#1D1E1E] border border-neutral-200/90 dark:border-neutral-800 hover:border-[#20808D]/60 transition-colors cursor-pointer group"
+          >
+            <div className="flex items-center justify-between mb-1">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#20808D] dark:text-[#2AB3C6]">
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Asystent AI</span>
+              </span>
+              <ArrowUpRight className="w-3.5 h-3.5 text-neutral-400 group-hover:text-[#20808D] transition-colors" />
+            </div>
+            <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+              Zadaj pytanie o treść tej notatki, poproś o podsumowanie lub wyciągnięcie wniosków...
+            </p>
+          </button>
+
+          {/* 4. AgentOS Real Estate Integration Card */}
+          <section className="p-3.5 rounded-xl bg-white dark:bg-[#1D1E1E] border border-neutral-200/90 dark:border-neutral-800 space-y-2.5">
+            <div className="flex items-center gap-2">
+              <Building2 className="w-4 h-4 text-[#20808D] shrink-0" />
+              <span className="text-xs font-semibold text-neutral-800 dark:text-neutral-100">
+                {isSyncedToAgentOS
+                  ? "Połączono z AgentOS"
+                  : isRealEstate
+                    ? "Nieruchomość — gotowa do eksportu"
+                    : "Pośrednictwo Nieruchomości"}
+              </span>
+            </div>
+            <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+              {isSyncedToAgentOS
+                ? "Transkrypcja, wideo i zdjęcia znajdują się już w kartotece AgentOS."
+                : "Wyślij całą notatkę wraz z mediami jako nową nieruchomość w AgentOS."}
+            </p>
+            {isSyncedToAgentOS ? (
+              <a
+                href={resolveAgentOSPropertyUrl(
+                  note.agentos_property_id,
+                  note.agentos_property_url
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[#20808D] hover:bg-[#1a6b76] text-white text-xs font-medium transition-colors"
+              >
+                <span>Kontynuuj w AgentOS</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setIsAgentOSModalOpen(true)}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-neutral-200 dark:border-neutral-700 hover:border-[#20808D] hover:text-[#20808D] text-neutral-800 dark:text-neutral-200 text-xs font-medium transition-colors cursor-pointer"
+              >
+                <Building2 className="w-3.5 h-3.5" />
+                <span>{isRealEstate ? "Zatwierdź i wyślij" : "Wyślij do AgentOS"}</span>
+              </button>
+            )}
+          </section>
+
+          {/* 5. Quick Events Preview */}
+          {activeEvents.length > 0 && (
+            <section className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-neutral-500 dark:text-neutral-400 uppercase tracking-wider">
+                  Wydarzenia ({activeEvents.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("events")}
+                  className="text-xs font-medium text-[#20808D] hover:underline cursor-pointer"
+                >
+                  Szczegóły
+                </button>
+              </div>
+              <div className="space-y-1.5">
+                {activeEvents.slice(0, 3).map((ev, i) => (
+                  <div
+                    key={i}
+                    className="p-2.5 rounded-lg bg-white dark:bg-[#1D1E1E] border border-neutral-200/80 dark:border-neutral-800 text-xs"
+                  >
+                    <div className="font-medium text-neutral-800 dark:text-neutral-100 truncate">
+                      {ev.title}
+                    </div>
+                    {ev.date_start && (
+                      <div className="text-[11px] text-neutral-400 mt-0.5">{ev.date_start}</div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* 6. Delegations & AI Assignee Suggestions */}
+          {((note.delegations && note.delegations.length > 0) ||
+            (note.suggested_assignees && note.suggested_assignees.length > 0)) && (
+            <section className="space-y-3 pt-2 border-t border-neutral-200/70 dark:border-neutral-800">
+              {note.delegations && note.delegations.length > 0 && (
+                <div className="space-y-2">
+                  <span className="text-xs font-semibold text-neutral-500 dark:text-neutral-400 uppercase tracking-wider block">
+                    Delegacje ({note.delegations.length})
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {note.delegations.map((del) => {
+                      const isSelected = selectedDelegationId === del.id;
+                      return (
+                        <button
+                          key={del.id}
+                          type="button"
+                          onClick={() => setSelectedDelegationId(isSelected ? null : del.id)}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                            isSelected
+                              ? "bg-[#20808D] text-white border-[#20808D]"
+                              : "bg-white dark:bg-[#1D1E1E] text-neutral-700 dark:text-neutral-200 border-neutral-200 dark:border-neutral-700 hover:border-[#20808D]/60"
+                          }`}
+                        >
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              del.delegation_status === "done"
+                                ? "bg-emerald-500"
+                                : del.delegation_status === "viewed"
+                                  ? "bg-blue-500"
+                                  : "bg-amber-500"
+                            }`}
+                          />
+                          <span>{del.delegated_to_name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {selectedDelegation && (
+                    <div className="p-3 rounded-xl bg-white dark:bg-[#1D1E1E] border border-neutral-200 dark:border-neutral-800 space-y-2 text-xs">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-neutral-800 dark:text-neutral-100">
+                          {selectedDelegation.delegated_to_name}
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-[11px] text-neutral-500">
+                          {selectedDelegation.delegation_status === "done" ? (
+                            <>
+                              <CheckCircle2 className="w-3 h-3 text-emerald-500" /> Załatwione
+                            </>
+                          ) : selectedDelegation.delegation_status === "viewed" ? (
+                            <>
+                              <Eye className="w-3 h-3 text-blue-500" /> Wyświetlone
+                            </>
+                          ) : (
+                            <>
+                              <Clock className="w-3 h-3 text-amber-500" /> Przekazane
+                            </>
+                          )}
+                        </span>
+                      </div>
+                      {selectedDelegation.delegated_to_email && (
+                        <div className="text-neutral-500">
+                          {selectedDelegation.delegated_to_email}
+                        </div>
+                      )}
+                      {selectedDelegation.share_token && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard.writeText(
+                              `${window.location.origin}/shared/${selectedDelegation.share_token}`
+                            );
+                            alert("Skopiowano Magic Link!");
+                          }}
+                          className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200/70 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-200 font-medium cursor-pointer"
+                        >
+                          <Copy className="w-3 h-3" />
+                          <span>Kopiuj Magic Link</span>
+                        </button>
+                      )}
+                      {selectedDelegation.ai_summary_for_delegate && (
+                        <div className="pt-2 border-t border-neutral-100 dark:border-neutral-800">
+                          <MarkdownRenderer
+                            content={selectedDelegation.ai_summary_for_delegate}
+                            onChange={() => Promise.resolve()}
+                          />
                         </div>
                       )}
                     </div>
-                    <a 
-                      href={`https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent(event.title)}&dates=${startStr}/${endStr}${event.description ? `&details=${encodeURIComponent(event.description)}` : ""}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={(e) => e.stopPropagation()}
-                      className="inline-flex items-center justify-center whitespace-nowrap bg-[#143109] hover:bg-[#143109]/90 text-[#F7F7F7] px-4 py-2.5 rounded-lg font-bold transition-colors text-sm shadow-sm flex-shrink-0"
-                      title="Dodaj do kalendarza Google"
-                    >
-                      <CalendarDays className="w-4 h-4 mr-2" />
-                      Dodaj
-                    </a>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {/* Raw Transcript Section for Audio/Video notes */}
-          {(isAudio || isVideo || note.raw_transcript) && (
-            <div className="mt-6 border-t border-slate-100 dark:border-slate-800 pt-5">
-              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                <button
-                  type="button"
-                  onClick={() => setShowTranscript(!showTranscript)}
-                  className="flex items-center space-x-2 text-sm font-semibold text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white transition-colors"
-                >
-                  <FileText className="w-4 h-4 text-amber-500" />
-                  <span>Pełna surowa transkrypcja ({isAudio ? 'Audio' : isVideo ? 'Wideo' : 'Nagranie'})</span>
-                  {showTranscript ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-                </button>
-
-                <div className="flex items-center space-x-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const textToCopy = note.raw_transcript || note.content;
-                      navigator.clipboard.writeText(textToCopy);
-                      setCopiedTranscript(true);
-                      setTimeout(() => setCopiedTranscript(false), 2000);
-                    }}
-                    className="inline-flex items-center space-x-1 text-xs px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-600 dark:text-slate-300 transition-colors font-medium"
-                    title="Kopiuj pełną transkrypcję do schowka"
-                  >
-                    {copiedTranscript ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-                    <span>{copiedTranscript ? 'Skopiowano' : 'Kopiuj'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!recipientEmail && user?.email) setRecipientEmail(user.email);
-                      setShowEmailModal(true);
-                    }}
-                    className="inline-flex items-center space-x-1.5 text-xs px-3 py-1.5 rounded-lg bg-[#143109] hover:bg-[#143109]/90 text-[#F7F7F7] font-semibold transition-colors shadow-sm"
-                    title="Wyślij transkrypcję na adres e-mail"
-                  >
-                    <Mail className="w-3.5 h-3.5" />
-                    <span>Wyślij e-mail</span>
-                  </button>
-                </div>
-              </div>
-
-              {showTranscript && (
-                <div className="bg-[#EFEFEF] dark:bg-slate-800/80 border border-[#AAAE7F]/40 rounded-xl p-4 text-xs font-mono text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-wrap max-h-60 overflow-y-auto">
-                  {note.raw_transcript || note.content}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Formatting Toolbar */}
-          {showFormattingBar && isEditing && (
-            <div className="absolute bottom-0 left-6 bg-[#EFEFEF] dark:bg-slate-800 border border-[#AAAE7F]/40 shadow-xl rounded-lg p-1.5 flex items-center space-x-1 animate-in slide-in-from-bottom-2 fade-in duration-200 z-10">
-              <button type="button" onClick={() => toggleHeader(1)} className="p-2 hover:bg-[#D0D6B3]/40 rounded text-[#143109] dark:text-slate-300 font-semibold" title="Nagłówek 1">
-                H1
-              </button>
-              <button type="button" onClick={() => toggleHeader(2)} className="p-2 hover:bg-[#D0D6B3]/40 rounded text-[#143109] dark:text-slate-300 font-semibold" title="Nagłówek 2">
-                H2
-              </button>
-              <button type="button" onClick={() => toggleHeader(0)} className="p-2 hover:bg-[#D0D6B3]/40 rounded text-[#143109] dark:text-slate-300 font-semibold flex items-center justify-center h-9 w-9" title="Zwykły tekst">
-                Aa
-              </button>
-              <div className="w-px h-6 bg-slate-200 dark:bg-slate-700 mx-1"></div>
-              <button type="button" onClick={() => applyFormatting("**", "**")} className="p-2 hover:bg-[#D0D6B3]/40 rounded text-slate-600 dark:text-slate-300" title="Pogrubienie">
-                <Bold className="w-4 h-4" />
-              </button>
-              <button type="button" onClick={() => applyFormatting("*", "*")} className="p-2 hover:bg-[#D0D6B3]/40 rounded text-slate-600 dark:text-slate-300" title="Kursywa">
-                <Italic className="w-4 h-4" />
-              </button>
-              <button type="button" onClick={() => applyFormatting("<u>", "</u>")} className="p-2 hover:bg-[#D0D6B3]/40 rounded text-slate-600 dark:text-slate-300" title="Podkreślenie">
-                <Underline className="w-4 h-4" />
-              </button>
-              <div className="w-px h-6 bg-slate-200 dark:bg-slate-700 mx-1"></div>
-              <button type="button" onClick={() => toggleList('bullet')} className="p-2 hover:bg-[#D0D6B3]/40 rounded text-slate-600 dark:text-slate-300" title="Lista wypunktowana">
-                <List className="w-4 h-4" />
-              </button>
-              <button type="button" onClick={() => toggleList('ordered')} className="p-2 hover:bg-[#D0D6B3]/40 rounded text-slate-600 dark:text-slate-300" title="Lista numerowana">
-                <ListOrdered className="w-4 h-4" />
-              </button>
-              <button type="button" onClick={() => toggleList('todo')} className="p-2 hover:bg-[#D0D6B3]/40 rounded text-slate-600 dark:text-slate-300" title="Lista zadań (Checkbox)">
-                <ListTodo className="w-4 h-4" />
-              </button>
-              <div className="w-px h-6 bg-slate-200 dark:bg-slate-700 mx-1"></div>
-              <button type="button" onClick={clearFormatting} className="p-2 hover:bg-[#D0D6B3]/40 rounded text-slate-600 dark:text-slate-300" title="Usuń formatowanie">
-                <Eraser className="w-4 h-4" />
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* Bottom Toolbar */}
-        <div className="px-6 py-3 border-t border-[#AAAE7F]/30 flex items-center justify-between bg-[#EFEFEF]/50 dark:bg-slate-900/20">
-          <div className="flex items-center space-x-1 sm:space-x-2">
-            <button type="button" className="hover:bg-[#D0D6B3]/40 rounded-full p-2 text-[#143109] dark:text-slate-400 transition-colors" title="Zmień kolor">
-              <Palette className="w-5 h-5" />
-            </button>
-            <button type="button" className="hover:bg-[#D0D6B3]/40 rounded-full p-2 text-[#143109] dark:text-slate-400 transition-colors hidden sm:block" title="Przypomnij mi">
-              <Bell className="w-5 h-5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setIsHandoffOpen(true)}
-              className="hover:bg-[#D0D6B3]/40 rounded-full p-2 text-[#143109] dark:text-slate-400 transition-colors"
-              title="Przekaż zadanie (Handoff)"
-            >
-              <Share2 className="w-5 h-5" />
-            </button>
-            <button type="button" className="hover:bg-[#D0D6B3]/40 rounded-full p-2 text-[#143109] dark:text-slate-400 transition-colors" title="Dodaj obraz">
-              <ImageIcon className="w-5 h-5" />
-            </button>
-            <button type="button" className="hover:bg-[#D0D6B3]/40 rounded-full p-2 text-[#143109] dark:text-slate-400 transition-colors" title="Archiwizuj">
-              <Archive className="w-5 h-5" />
-            </button>
-            <button 
-              type="button"
-              className="hover:bg-[#D0D6B3]/40 rounded-full p-2 text-[#143109] transition-colors relative group" 
-              title="Supermoc AI"
-              onClick={() => setShowAiChat(true)}
-            >
-              <Sparkles className="w-5 h-5 text-[#143109]" />
-              <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-[#143109] rounded-full border-2 border-white dark:border-[#202124]"></span>
-            </button>
-            <button 
-              ref={formattingBtnRef}
-              type="button" 
-              onClick={() => {
-                if (isEditing) {
-                  if (editContent !== note.content) {
-                    handleNoteContentChange(note.id, editContent);
-                  }
-                  setIsEditing(false);
-                  setShowFormattingBar(false);
-                } else {
-                  setIsEditing(true);
-                  setShowFormattingBar(true);
-                }
-              }}
-              className={`rounded-full p-2 transition-colors ${
-                isEditing || showFormattingBar 
-                  ? 'bg-[#D0D6B3] text-[#143109]' 
-                  : 'hover:bg-[#D0D6B3]/40 text-[#143109] dark:text-slate-400'
-              }`}
-              title="Opcje formatowania (Edytuj treść)"
-            >
-              <Baseline className="w-5 h-5" />
-            </button>
-            
-            <div className="relative" ref={menuRef}>
-              <button 
-                type="button" 
-                onClick={() => setIsMenuOpen(!isMenuOpen)}
-                className="hover:bg-[#D0D6B3]/40 rounded-full p-2 text-[#143109] dark:text-slate-400 transition-colors" 
-                title="Więcej"
-              >
-                <MoreVertical className="w-5 h-5" />
-              </button>
-              
-              {isMenuOpen && (
-                <div className="absolute left-0 bottom-full mb-2 w-48 bg-[#EFEFEF] dark:bg-slate-800 rounded-xl shadow-xl border border-[#AAAE7F]/40 overflow-hidden z-20">
-                  <button
-                    onClick={() => {
-                      setIsMenuOpen(false);
-                      const newTitle = window.prompt("Podaj nowy tytuł notatki:", note.title || "");
-                      if (newTitle !== null) {
-                        onUpdateTitle?.(note.id, newTitle);
-                      }
-                    }}
-                    className="w-full text-left px-4 py-3 text-sm text-[#143109] dark:text-slate-200 hover:bg-[#D0D6B3]/40 flex items-center space-x-3 border-b border-[#AAAE7F]/30 transition-colors"
-                  >
-                    <Type className="w-4 h-4" />
-                    <span>Zmień tytuł</span>
-                  </button>
-                  
-                  <button
-                    onClick={() => {
-                      setIsMenuOpen(false);
-                      const currentLabel = note.note_type === 'daily_morning' || note.note_type === 'generic' ? 'Szybka Notatka' : note.note_type;
-                      const newLabel = window.prompt("Podaj nową etykietę:", currentLabel);
-                      if (newLabel !== null && newLabel.trim() !== "") {
-                        onUpdateLabel?.(note.id, newLabel.trim());
-                      }
-                    }}
-                    className="w-full text-left px-4 py-3 text-sm text-[#143109] dark:text-slate-200 hover:bg-[#D0D6B3]/40 flex items-center space-x-3 border-b border-[#AAAE7F]/30 transition-colors"
-                  >
-                    <Tag className="w-4 h-4" />
-                    <span>Zmień etykietę</span>
-                  </button>
-
-                  {onReanalyze && (
-                    <button
-                      onClick={() => {
-                        setIsMenuOpen(false);
-                        onReanalyze(note.id);
-                      }}
-                      className="w-full text-left px-4 py-3 text-sm text-[#143109] dark:text-slate-200 hover:bg-[#D0D6B3]/40 flex items-center space-x-3 border-b border-[#AAAE7F]/30 transition-colors"
-                    >
-                      <RotateCw className="w-4 h-4" />
-                      <span>Ponów analizę AI</span>
-                    </button>
                   )}
-
-                  <button
-                    onClick={() => {
-                      setIsMenuOpen(false);
-                      if (isEditing && editContent !== note.content) {
-                        handleNoteContentChange(note.id, editContent);
-                      }
-                      onClose();
-                      onDelete?.(note.id);
-                    }}
-                    className="w-full text-left px-4 py-3 text-sm text-red-600 hover:bg-rose-50 dark:hover:bg-rose-900/20 flex items-center space-x-3 transition-colors"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                    <span>Usuń notatkę</span>
-                  </button>
                 </div>
               )}
-            </div>
-          </div>
-          
-          <button 
-            onClick={() => {
-              if (isEditing && editContent !== note.content) {
-                handleNoteContentChange(note.id, editContent);
-              }
-              onClose();
-            }}
-            className="px-6 py-2 bg-[#143109] hover:bg-[#143109]/90 text-[#F7F7F7] rounded-xl text-sm font-bold transition-all shadow-sm cursor-pointer active:scale-95"
-          >
-            Zamknij
-          </button>
-        </div>
+
+              {note.suggested_assignees && note.suggested_assignees.length > 0 && (
+                <div className="space-y-1.5">
+                  <span className="text-xs font-semibold text-neutral-500 dark:text-neutral-400 uppercase tracking-wider block">
+                    Sugerowani odbiorcy AI
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {note.suggested_assignees.map((person) => (
+                      <button
+                        key={person}
+                        type="button"
+                        onClick={() => {
+                          setHandoffPrefillName(person);
+                          setIsHandoffOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-[#1D1E1E] hover:border-[#20808D] text-neutral-700 dark:text-neutral-200 transition-colors cursor-pointer"
+                      >
+                        <Share2 className="w-3 h-3 text-neutral-400" />
+                        <span>{person}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+        </aside>
       </div>
 
-      {showEmailModal && (
-        <div 
-          onClick={(e) => e.stopPropagation()} 
-          onMouseDown={(e) => e.stopPropagation()}
-          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm"
+      {/* Full-Screen Photo Lightbox */}
+      {activeLightboxImage && (
+        <div
+          onClick={() => {
+            setLightboxIndex(null);
+            setCustomLightboxImage(null);
+          }}
+          className="fixed inset-0 z-[80] bg-black/95 backdrop-blur-sm flex flex-col items-center justify-center p-4 animate-in fade-in duration-150"
         >
-          <div 
-            onClick={(e) => e.stopPropagation()} 
-            onMouseDown={(e) => e.stopPropagation()}
-            className="bg-white dark:bg-[#202124] border border-slate-200 dark:border-slate-700 rounded-2xl p-6 w-full max-w-md shadow-2xl relative animate-in zoom-in-95 duration-150"
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-6xl flex items-center justify-between text-white mb-3 px-2"
+          >
+            <div className="min-w-0">
+              <p className="text-sm font-medium truncate">{activeLightboxImage.alt}</p>
+              {lightboxIndex !== null && extractedImages.length > 1 && (
+                <p className="text-xs text-neutral-400">
+                  {lightboxIndex + 1} / {extractedImages.length}
+                </p>
+              )}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <a
+                href={activeLightboxImage.src}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="p-2 rounded-lg bg-white/10 hover:bg-white/20 text-white transition-colors"
+                title="Otwórz oryginał"
+              >
+                <ExternalLink className="w-4 h-4" />
+              </a>
+              <button
+                type="button"
+                onClick={() => {
+                  setLightboxIndex(null);
+                  setCustomLightboxImage(null);
+                }}
+                className="p-2 rounded-lg bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
+                title="Zamknij (Esc)"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+          </div>
+
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative flex-1 w-full max-w-6xl flex items-center justify-center min-h-0"
+          >
+            {lightboxIndex !== null && extractedImages.length > 1 && (
+              <button
+                type="button"
+                onClick={() =>
+                  setLightboxIndex(
+                    (lightboxIndex - 1 + extractedImages.length) % extractedImages.length
+                  )
+                }
+                className="absolute left-2 sm:left-4 z-10 p-2.5 rounded-full bg-black/60 hover:bg-black/80 text-white border border-white/15 transition-colors cursor-pointer"
+                title="Poprzednie"
+              >
+                <ChevronLeft className="w-6 h-6" />
+              </button>
+            )}
+
+            <img
+              src={activeLightboxImage.src}
+              alt={activeLightboxImage.alt}
+              className="max-w-full max-h-[82vh] object-contain rounded-xl shadow-2xl"
+            />
+
+            {lightboxIndex !== null && extractedImages.length > 1 && (
+              <button
+                type="button"
+                onClick={() => setLightboxIndex((lightboxIndex + 1) % extractedImages.length)}
+                className="absolute right-2 sm:right-4 z-10 p-2.5 rounded-full bg-black/60 hover:bg-black/80 text-white border border-white/15 transition-colors cursor-pointer"
+                title="Następne"
+              >
+                <ChevronRight className="w-6 h-6" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Send Email Modal */}
+      {showEmailModal && (
+        <div
+          onClick={() => {
+            setShowEmailModal(false);
+            setEmailStatusMessage(null);
+          }}
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-[#202124] border border-neutral-200 dark:border-neutral-700 rounded-2xl p-6 w-full max-w-md shadow-2xl relative animate-in zoom-in-95 duration-150"
           >
             <div className="flex items-center justify-between mb-4">
-              <div className="flex items-center space-x-2.5">
-                <div className="p-2 rounded-lg bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-lg bg-[#20808D]/10 text-[#20808D]">
                   <Mail className="w-5 h-5" />
                 </div>
-                <h3 className="text-lg font-bold text-slate-900 dark:text-white">
+                <h3 className="text-base font-semibold text-neutral-900 dark:text-white">
                   Wyślij transkrypcję e-mailem
                 </h3>
               </div>
               <button
                 type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
+                onClick={() => {
                   setShowEmailModal(false);
                   setEmailStatusMessage(null);
                 }}
-                className="p-1 rounded-full hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-400"
+                className="p-1 rounded-lg hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-400 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <p className="text-xs text-slate-600 dark:text-slate-400 mb-4">
-              Wprowadź adres e-mail, na który ma zostać wysłana notatka wraz z pełną transkrypcją z nagrania.
+            <p className="text-xs text-neutral-500 dark:text-neutral-400 mb-4">
+              Wprowadź adres e-mail, na który ma zostać wysłana notatka wraz z pełną transkrypcją.
             </p>
 
             <div className="space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
                   Adres e-mail odbiorcy
                 </label>
                 <input
                   type="email"
                   value={recipientEmail}
                   onChange={(e) => setRecipientEmail(e.target.value)}
-                  onClick={(e) => e.stopPropagation()}
-                  onFocus={(e) => e.stopPropagation()}
                   placeholder="np. jan.kowalski@example.com"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="w-full px-3.5 py-2 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white text-sm focus:outline-none focus:border-[#20808D]"
                 />
               </div>
 
               {emailStatusMessage && (
-                <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800/40 text-xs font-medium text-amber-800 dark:text-amber-300 leading-relaxed">
+                <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800/40 text-xs text-amber-800 dark:text-amber-300 leading-relaxed">
                   {emailStatusMessage}
                 </div>
               )}
 
-              <div className="flex items-center justify-between pt-2 space-x-2">
+              <div className="flex items-center justify-between pt-2 gap-2">
                 <a
-                  href={`mailto:${encodeURIComponent(recipientEmail)}?subject=${encodeURIComponent(`[keepGoals] Pełna Transkrypcja: ${note.title || 'Notatka z nagrania'}`)}&body=${encodeURIComponent(`Cześć!\n\nPrzesyłamy pełną transkrypcję (słowo w słowo z nagrania) z aplikacji keepGoals.\n\n--- PEŁNA TRANSKRYPCJA (SŁOWO W SŁOWO Z NAGRANIA) ---\n${note.raw_transcript || note.content}\n\n${note.raw_transcript ? `--- PODSUMOWANIE I ZADANIA AI ---\n${note.content}` : ''}`)}`}
+                  href={`mailto:${encodeURIComponent(recipientEmail)}?subject=${encodeURIComponent(`[keepGoals] Pełna Transkrypcja: ${note.title || "Notatka z nagrania"}`)}&body=${encodeURIComponent(`Cześć!\n\nPrzesyłamy pełną transkrypcję z aplikacji keepGoals.\n\n--- PEŁNA TRANSKRYPCJA ---\n${note.raw_transcript || note.content}\n\n${note.raw_transcript ? `--- PODSUMOWANIE I ZADANIA AI ---\n${note.content}` : ""}`)}`}
                   target="_blank"
                   rel="noopener noreferrer"
-                  onClick={(e) => e.stopPropagation()}
-                  className="inline-flex items-center justify-center px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold transition-colors"
-                  title="Otwórz domyślny program pocztowy z gotową wiadomością"
+                  className="inline-flex items-center justify-center px-3.5 py-2 rounded-xl border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 hover:bg-neutral-50 dark:hover:bg-neutral-800 text-xs font-medium transition-colors"
                 >
                   Program pocztowy
                 </a>
@@ -1087,19 +1891,17 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                 <button
                   type="button"
                   disabled={isSendingEmail || !recipientEmail.trim()}
-                  onClick={async (e) => {
-                    e.stopPropagation();
+                  onClick={async () => {
                     setIsSendingEmail(true);
                     setEmailStatusMessage(null);
-                    const mailtoUrl = `mailto:${encodeURIComponent(recipientEmail.trim())}?subject=${encodeURIComponent(`[keepGoals] Pełna Transkrypcja: ${note.title || 'Notatka z nagrania'}`)}&body=${encodeURIComponent(`Cześć!\n\nPrzesyłamy pełną transkrypcję (słowo w słowo z nagrania) z aplikacji keepGoals.\n\n--- PEŁNA TRANSKRYPCJA (SŁOWO W SŁOWO Z NAGRANIA) ---\n${note.raw_transcript || note.content}\n\n${note.raw_transcript ? `--- PODSUMOWANIE I ZADANIA AI ---\n${note.content}` : ''}`)}`;
-                    
+                    const mailtoUrl = `mailto:${encodeURIComponent(recipientEmail.trim())}?subject=${encodeURIComponent(`[keepGoals] Pełna Transkrypcja: ${note.title || "Notatka z nagrania"}`)}&body=${encodeURIComponent(`Cześć!\n\nPrzesyłamy pełną transkrypcję z aplikacji keepGoals.\n\n--- PEŁNA TRANSKRYPCJA ---\n${note.raw_transcript || note.content}\n\n${note.raw_transcript ? `--- PODSUMOWANIE I ZADANIA AI ---\n${note.content}` : ""}`)}`;
+
                     try {
                       const res = await sendNoteEmail(note.id, recipientEmail.trim());
                       setEmailStatusMessage(res.message);
                     } catch (err: any) {
-                      const errorMsg = err.message || 'Brak serwera SMTP w .env.';
+                      const errorMsg = err.message || "Brak serwera SMTP w .env.";
                       setEmailStatusMessage(`${errorMsg} Otwieram program pocztowy...`);
-                      // Auto fallback to client mail app
                       setTimeout(() => {
                         window.location.href = mailtoUrl;
                       }, 500);
@@ -1107,10 +1909,10 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                       setIsSendingEmail(false);
                     }
                   }}
-                  className="inline-flex items-center space-x-1.5 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-semibold text-xs transition-colors shadow-sm"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#20808D] hover:bg-[#1a6b76] disabled:opacity-50 text-white font-medium text-xs transition-colors cursor-pointer"
                 >
                   <Send className="w-3.5 h-3.5" />
-                  <span>{isSendingEmail ? 'Wysyłanie...' : 'Wyślij teraz'}</span>
+                  <span>{isSendingEmail ? "Wysyłanie..." : "Wyślij teraz"}</span>
                 </button>
               </div>
             </div>
@@ -1120,7 +1922,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
 
       {showAiChat && (
         <NoteAIChatModal
-          note={{ ...note, content: editContent }} // przekaż aktualnie edytowaną treść
+          note={{ ...note, content: editContent }}
           onClose={() => setShowAiChat(false)}
           onNoteUpdated={(updatedNote) => {
             setEditContent(updatedNote.content);

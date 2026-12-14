@@ -1,15 +1,54 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { sendLiveInspectionFrame, createNote } from '../services/api';
-import { Loader2, Camera, Volume2, VolumeX, ShieldAlert, FileText, X, RefreshCw, Send, Sparkles, MessageSquare } from 'lucide-react';
-
-interface DetectedIssue {
-  id: string;
-  title: string;
-  description: string;
-  recommended_action?: string;
-  timestamp: string;
-  frame_base64?: string;
-}
+import React, { useState, useRef, useEffect, useCallback } from 'react';
+import {
+  GoogleGenAI,
+  Modality,
+  FunctionResponseScheduling,
+  type LiveServerMessage,
+  type Session,
+  type UsageMetadata,
+} from '@google/genai';
+import {
+  fetchLiveToken,
+  uploadLiveInspectionPhoto,
+  uploadLiveArchiveVideo,
+  saveLiveInspectionReport,
+  type LiveChecklistItemPayload,
+  type LiveDefectPayload,
+  type LiveEvidencePhotoPayload,
+  type LiveTranscriptTurnPayload,
+  type LiveUsageSummary,
+} from '../services/api';
+import { LiveAudioEngine } from '../services/liveAudioEngine';
+import {
+  DEFAULT_INSPECTION_CHECKLIST,
+  INSPECTION_TOOL_DECLARATIONS,
+  buildInspectionSystemInstruction,
+} from '../services/inspectionTemplate';
+import {
+  Loader2,
+  Camera,
+  Volume2,
+  VolumeX,
+  Mic,
+  MicOff,
+  Video,
+  VideoOff,
+  Pause,
+  Play,
+  ShieldAlert,
+  X,
+  RefreshCw,
+  Send,
+  ClipboardCheck,
+  CheckCircle2,
+  AlertTriangle,
+  Eye,
+  EyeOff,
+  Building2,
+  Radio,
+  Trash2,
+  Coins,
+} from 'lucide-react';
 
 interface GeminiLiveInspectorProps {
   isOpen: boolean;
@@ -17,94 +56,489 @@ interface GeminiLiveInspectorProps {
   onReportCreated?: () => void;
 }
 
+type ConnectionState = 'setup' | 'connecting' | 'live' | 'reconnecting' | 'disconnected' | 'error';
+type ArchiveRecState = 'idle' | 'recording' | 'paused';
+
+// Optymalizacja kosztu #2: 0.5 fps (1 klatka co 2 s — idealne do spokojnych oględzin, -50% tokenów wideo)
+const VIDEO_FRAME_INTERVAL_MS = 2000;
+
+// Cennik Gemini 4 Live (USD za 1M tokenów)
+const RATES_USD_PER_1M = {
+  inputText: 0.75,
+  inputAudio: 3.0,
+  inputVisual: 1.0,
+  outputText: 4.5,
+  outputAudio: 12.0,
+};
+const USD_TO_PLN = 4.0;
+
+function computeTurnCostUsd(usage: UsageMetadata): {
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+} {
+  let inputTokens = usage.promptTokenCount || 0;
+  let outputTokens = (usage.responseTokenCount || 0) + (usage.thoughtsTokenCount || 0);
+  let costUsd = 0;
+
+  if (usage.promptTokensDetails && usage.promptTokensDetails.length > 0) {
+    let detailedIn = 0;
+    for (const d of usage.promptTokensDetails) {
+      const cnt = d.tokenCount || 0;
+      detailedIn += cnt;
+      const mod = String(d.modality || '').toUpperCase();
+      if (mod === 'AUDIO') costUsd += (cnt / 1_000_000) * RATES_USD_PER_1M.inputAudio;
+      else if (mod === 'IMAGE' || mod === 'VIDEO')
+        costUsd += (cnt / 1_000_000) * RATES_USD_PER_1M.inputVisual;
+      else costUsd += (cnt / 1_000_000) * RATES_USD_PER_1M.inputText;
+    }
+    if (detailedIn > inputTokens) inputTokens = detailedIn;
+  } else if (inputTokens > 0) {
+    // Szacunkowy miks 70% obraz/wideo + 20% audio + 10% tekst
+    costUsd += (inputTokens / 1_000_000) * 1.38;
+  }
+
+  if (usage.responseTokensDetails && usage.responseTokensDetails.length > 0) {
+    let detailedOut = 0;
+    for (const d of usage.responseTokensDetails) {
+      const cnt = d.tokenCount || 0;
+      detailedOut += cnt;
+      const mod = String(d.modality || '').toUpperCase();
+      if (mod === 'AUDIO') costUsd += (cnt / 1_000_000) * RATES_USD_PER_1M.outputAudio;
+      else costUsd += (cnt / 1_000_000) * RATES_USD_PER_1M.outputText;
+    }
+    if (usage.thoughtsTokenCount) {
+      costUsd += (usage.thoughtsTokenCount / 1_000_000) * RATES_USD_PER_1M.outputText;
+    }
+    if (detailedOut > outputTokens) outputTokens = detailedOut;
+  } else if (outputTokens > 0) {
+    costUsd += (outputTokens / 1_000_000) * RATES_USD_PER_1M.outputAudio;
+  }
+
+  return { inputTokens, outputTokens, costUsd };
+}
+
+function cloneDefaultChecklist(): LiveChecklistItemPayload[] {
+  return DEFAULT_INSPECTION_CHECKLIST.map((item) => ({ ...item }));
+}
+
+function nowTimeStr(): string {
+  return new Date().toLocaleTimeString('pl-PL', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
+
+function formatDuration(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${s < 10 ? '0' : ''}${s}`;
+}
+
+function pickArchiveVideoMime(): string {
+  if (typeof MediaRecorder === 'undefined') return '';
+  const candidates = [
+    'video/mp4;codecs=avc1,mp4a.40.2',
+    'video/mp4',
+    'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=vp8,opus',
+    'video/webm',
+  ];
+  return candidates.find((t) => MediaRecorder.isTypeSupported(t)) || '';
+}
+
 export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
   isOpen,
   onClose,
   onReportCreated,
 }) => {
-  const [isAnalyzing, setIsAnalyzing] = useState(false);
-  const [isSpeaking, setIsSpeaking] = useState(false);
-  const [, setIsListening] = useState(false);
-  const [isMutedTTS, setIsMutedTTS] = useState(false);
+  // ─── Stan sesji i konfiguracji ───────────────────────────────────────────
+  const [connState, setConnState] = useState<ConnectionState>('setup');
+  const [propertyLabel, setPropertyLabel] = useState('');
+  const [proactiveVideo, setProactiveVideo] = useState(true);
+  const [autoRecordVideo, setAutoRecordVideo] = useState(true);
+  const [markAsRealEstate, setMarkAsRealEstate] = useState(true);
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
-  const [aiLastMessage, setAiLastMessage] = useState<string>("");
-  const [userTranscript, setUserTranscript] = useState<string>("");
-  const [inputText, setInputText] = useState<string>("");
-  const [detectedIssues, setDetectedIssues] = useState<DetectedIssue[]>([]);
-  const [inspectionLogs, setInspectionLogs] = useState<Array<{ role: 'user' | 'assistant'; text: string; time: string }>>([]);
-  const [isSavingReport, setIsSavingReport] = useState(false);
+
+  // ─── Stan audio/wideo/kosztu/archiwum ────────────────────────────────────
+  const [isMicMuted, setIsMicMuted] = useState(false);
+  const [isSpeakerMuted, setIsSpeakerMuted] = useState(false);
+  const [isCameraPausedForAI, setIsCameraPausedForAI] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [micLevel, setMicLevel] = useState(0);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [recState, setRecState] = useState<ArchiveRecState>('idle');
+  const [recElapsedSec, setRecElapsedSec] = useState(0);
+  const [usageSummary, setUsageSummary] = useState<LiveUsageSummary>({
+    input_tokens: 0,
+    output_tokens: 0,
+    total_tokens: 0,
+    estimated_cost_usd: 0,
+    estimated_cost_pln: 0,
+  });
+
+  const [isShutterFlash, setIsShutterFlash] = useState(false);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [activeDrawer, setActiveDrawer] = useState<'none' | 'checklist' | 'defects'>('none');
+  const [inputText, setInputText] = useState('');
+  const [isSavingReport, setIsSavingReport] = useState(false);
+  const [savingStatusText, setSavingStatusText] = useState('Zapisywanie protokołu...');
 
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
+  // ─── Dane przeglądu technicznego ─────────────────────────────────────────
+  const [checklist, setChecklist] = useState<LiveChecklistItemPayload[]>(cloneDefaultChecklist);
+  const [defects, setDefects] = useState<LiveDefectPayload[]>([]);
+  const [photos, setPhotos] = useState<LiveEvidencePhotoPayload[]>([]);
+  const [transcript, setTranscript] = useState<LiveTranscriptTurnPayload[]>([]);
+  const [liveUserSubtitle, setLiveUserSubtitle] = useState('');
+  const [liveAiSubtitle, setLiveAiSubtitle] = useState('');
+
+  // ─── Refy techniczne (bez stale closures!) ───────────────────────────────
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const recognitionRef = useRef<any>(null);
-  const isComponentMounted = useRef<boolean>(true);
+  const sessionRef = useRef<Session | null>(null);
+  const audioEngineRef = useRef<LiveAudioEngine | null>(null);
+  const frameIntervalRef = useRef<number | null>(null);
+  const timerIntervalRef = useRef<number | null>(null);
+  const resumptionHandleRef = useRef<string | null>(null);
+  const isClosingRef = useRef<boolean>(false);
+  const isMountedRef = useRef<boolean>(true);
+  const isCameraPausedRef = useRef<boolean>(false);
+  const checklistRef = useRef<LiveChecklistItemPayload[]>(checklist);
+  const userDraftRef = useRef<string>('');
+  const aiDraftRef = useRef<string>('');
+  const toastTimerRef = useRef<number | null>(null);
 
-  // Odblokowanie syntezy audio w przeglądarkach mobilnych po geście użytkownika
-  const unlockSpeechAudio = () => {
-    if (window.speechSynthesis) {
-      const u = new SpeechSynthesisUtterance("");
-      window.speechSynthesis.speak(u);
+  // ─── Refy archiwalnego nagrywania wideo ──────────────────────────────────
+  const archiveRecorderRef = useRef<MediaRecorder | null>(null);
+  const archiveChunksRef = useRef<Blob[]>([]);
+  const archiveMimeRef = useRef<string>('video/mp4');
+  const completedVideoBlobsRef = useRef<Blob[]>([]);
+  const recStateRef = useRef<ArchiveRecState>('idle');
+
+  useEffect(() => {
+    checklistRef.current = checklist;
+  }, [checklist]);
+
+  useEffect(() => {
+    isCameraPausedRef.current = isCameraPausedForAI;
+  }, [isCameraPausedForAI]);
+
+  useEffect(() => {
+    recStateRef.current = recState;
+  }, [recState]);
+
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      if (isMountedRef.current) setToastMsg(null);
+    }, 3200);
+  }, []);
+
+  // ─── Archiwalne nagrywanie wideo (start / pause / resume / stop) ─────────
+  const startArchiveRecording = useCallback(
+    (camStream: MediaStream, engine: LiveAudioEngine | null) => {
+      if (typeof MediaRecorder === 'undefined') {
+        showToast('Ta przeglądarka nie obsługuje lokalnego nagrywania wideo.');
+        return;
+      }
+      if (archiveRecorderRef.current && archiveRecorderRef.current.state !== 'inactive') {
+        return;
+      }
+
+      try {
+        const videoTracks = camStream.getVideoTracks();
+        const mixedAudio = engine?.getMixedRecordingAudioTrack(camStream) || null;
+        const audioTracks = mixedAudio ? [mixedAudio] : camStream.getAudioTracks();
+        const recordStream = new MediaStream([...videoTracks, ...audioTracks]);
+
+        const mime = pickArchiveVideoMime();
+        archiveMimeRef.current = mime || 'video/mp4';
+
+        const mrOptions: MediaRecorderOptions = {};
+        if (mime) mrOptions.mimeType = mime;
+        mrOptions.videoBitsPerSecond = 1_200_000; // ~9 MB/min — dobra jakość i szybki upload z telefonu
+
+        let mr: MediaRecorder;
+        try {
+          mr = new MediaRecorder(recordStream, mrOptions);
+        } catch {
+          mr = new MediaRecorder(camStream);
+        }
+
+        archiveChunksRef.current = [];
+        mr.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) {
+            archiveChunksRef.current.push(ev.data);
+          }
+        };
+
+        mr.start(1000);
+        archiveRecorderRef.current = mr;
+        setRecState('recording');
+      } catch (err) {
+        console.warn('Nie udało się uruchomić archiwalnego nagrywania wideo:', err);
+        setRecState('idle');
+      }
+    },
+    [showToast]
+  );
+
+  const stopArchiveRecordingAndCollectBlob = useCallback(async (): Promise<Blob | null> => {
+    const mr = archiveRecorderRef.current;
+    if (mr && mr.state !== 'inactive') {
+      await new Promise<void>((resolve) => {
+        const onStop = () => resolve();
+        mr.addEventListener('stop', onStop, { once: true });
+        try {
+          if (mr.state === 'paused') {
+            mr.resume();
+          }
+          mr.stop();
+        } catch {
+          resolve();
+        }
+        window.setTimeout(resolve, 1500);
+      });
+    }
+    archiveRecorderRef.current = null;
+    setRecState('idle');
+
+    if (archiveChunksRef.current.length > 0) {
+      const mimeType = mr?.mimeType || archiveMimeRef.current || 'video/mp4';
+      const segmentBlob = new Blob(archiveChunksRef.current, { type: mimeType });
+      archiveChunksRef.current = [];
+      if (segmentBlob.size > 0) {
+        completedVideoBlobsRef.current.push(segmentBlob);
+      }
+    }
+
+    if (completedVideoBlobsRef.current.length === 0) return null;
+    // Zwracamy główny (największy) plik wideo, aby zachować poprawny nagłówek kontenera MP4/WebM
+    const sorted = [...completedVideoBlobsRef.current].sort((a, b) => b.size - a.size);
+    return sorted[0];
+  }, []);
+
+  const toggleArchivePause = () => {
+    const mr = archiveRecorderRef.current;
+    if (!mr || mr.state === 'inactive') {
+      if (streamRef.current) {
+        startArchiveRecording(streamRef.current, audioEngineRef.current);
+        showToast('🔴 Wznowiono archiwalne nagrywanie wideo');
+      }
+      return;
+    }
+
+    if (mr.state === 'recording') {
+      try {
+        mr.pause();
+        setRecState('paused');
+        showToast('⏸ Wstrzymano nagrywanie archiwum wideo');
+      } catch {
+        // Fallback dla starszego Safari bez pause(): zamknij bieżący segment
+        void stopArchiveRecordingAndCollectBlob().then(() => {
+          setRecState('paused');
+          showToast('⏸ Wstrzymano nagrywanie archiwum wideo');
+        });
+      }
+    } else if (mr.state === 'paused') {
+      try {
+        mr.resume();
+        setRecState('recording');
+        showToast('🔴 Wznowiono nagrywanie archiwum wideo');
+      } catch {
+        if (streamRef.current) {
+          startArchiveRecording(streamRef.current, audioEngineRef.current);
+        }
+      }
     }
   };
 
-  const handleSendQuery = (textToSend?: string) => {
-    const text = (textToSend || inputText).trim();
-    if (!text) return;
-    unlockSpeechAudio();
-    setInputText("");
-    triggerLiveAnalysis(text);
-  };
+  // ─── Przechwytywanie klatek z kamery ─────────────────────────────────────
+  const captureVideoBlob = useCallback(
+    async (maxWidth = 1440, quality = 0.88): Promise<Blob | null> => {
+      const video = videoRef.current;
+      if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
+        return null;
+      }
+      const scale = Math.min(1, maxWidth / video.videoWidth);
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(video.videoWidth * scale);
+      canvas.height = Math.round(video.videoHeight * scale);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 
-  // ─── Start Camera & Proactive Scanning ────────────────────────────────────
+      const blob = await new Promise<Blob | null>((resolve) => {
+        canvas.toBlob((b) => resolve(b), 'image/jpeg', quality);
+      });
+      if (blob) return blob;
+
+      try {
+        const dataUrl = canvas.toDataURL('image/jpeg', quality);
+        const res = await fetch(dataUrl);
+        return await res.blob();
+      } catch {
+        return null;
+      }
+    },
+    []
+  );
+
+  const captureVideoFrameBase64 = useCallback((maxWidth = 768, quality = 0.62): string | null => {
+    const video = videoRef.current;
+    if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
+      return null;
+    }
+    const scale = Math.min(1, maxWidth / video.videoWidth);
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(video.videoWidth * scale);
+    canvas.height = Math.round(video.videoHeight * scale);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL('image/jpeg', quality);
+    const idx = dataUrl.indexOf(',');
+    return idx >= 0 ? dataUrl.slice(idx + 1) : null;
+  }, []);
+
+  const triggerShutterFeedback = useCallback(() => {
+    setIsShutterFlash(true);
+    window.setTimeout(() => {
+      if (isMountedRef.current) setIsShutterFlash(false);
+    }, 150);
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try {
+        navigator.vibrate(35);
+      } catch {}
+    }
+  }, []);
+
+  // ─── Zapisywanie zbuforowanej transkrypcji do historii ───────────────────
+  const flushDraftTranscripts = useCallback((who: 'user' | 'assistant' | 'both') => {
+    const t = nowTimeStr();
+    if (who === 'user' || who === 'both') {
+      const text = userDraftRef.current.trim();
+      if (text) {
+        setTranscript((prev) => [...prev, { role: 'user', text, time: t }]);
+        userDraftRef.current = '';
+      }
+    }
+    if (who === 'assistant' || who === 'both') {
+      const text = aiDraftRef.current.trim();
+      if (text) {
+        setTranscript((prev) => [...prev, { role: 'assistant', text, time: t }]);
+        aiDraftRef.current = '';
+      }
+    }
+  }, []);
+
+  // ─── Sprzątanie zasobów Live (WebSocket + audio + kamera + timery) ───────
+  const teardownLiveSession = useCallback((keepCamera = false, keepArchive = false) => {
+    if (frameIntervalRef.current) {
+      window.clearInterval(frameIntervalRef.current);
+      frameIntervalRef.current = null;
+    }
+    if (timerIntervalRef.current) {
+      window.clearInterval(timerIntervalRef.current);
+      timerIntervalRef.current = null;
+    }
+    if (!keepArchive && archiveRecorderRef.current) {
+      try {
+        if (archiveRecorderRef.current.state !== 'inactive') {
+          archiveRecorderRef.current.stop();
+        }
+      } catch {}
+      archiveRecorderRef.current = null;
+      archiveChunksRef.current = [];
+      completedVideoBlobsRef.current = [];
+      setRecState('idle');
+    }
+    if (sessionRef.current) {
+      const s = sessionRef.current;
+      sessionRef.current = null;
+      try {
+        s.close();
+      } catch {}
+    }
+    if (audioEngineRef.current) {
+      audioEngineRef.current.destroy();
+      audioEngineRef.current = null;
+    }
+    if (!keepCamera && streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    setIsSpeaking(false);
+    setMicLevel(0);
+  }, []);
+
   useEffect(() => {
-    isComponentMounted.current = true;
-    if (isOpen) {
-      initCamera();
-      initSpeechRecognition();
+    isMountedRef.current = true;
+    if (!isOpen) {
+      isClosingRef.current = true;
+      teardownLiveSession(false, false);
+      setConnState('setup');
+      setErrorMsg(null);
+      setActiveDrawer('none');
+      setLiveUserSubtitle('');
+      setLiveAiSubtitle('');
+      setIsCameraPausedForAI(false);
+      setRecElapsedSec(0);
+      setUsageSummary({
+        input_tokens: 0,
+        output_tokens: 0,
+        total_tokens: 0,
+        estimated_cost_usd: 0,
+        estimated_cost_pln: 0,
+      });
+      resumptionHandleRef.current = null;
     } else {
-      stopAllStreams();
+      isClosingRef.current = false;
     }
     return () => {
-      isComponentMounted.current = false;
-      stopAllStreams();
+      isMountedRef.current = false;
+      isClosingRef.current = true;
+      teardownLiveSession(false, false);
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
-  }, [isOpen, facingMode]);
+  }, [isOpen, teardownLiveSession]);
 
-  // Agent nasłuchuje dyktowania i odpowiada tylko po wypowiedzi lub na żądanie ekspertyzy
+  // ─── Otwarcie kamery + mikrofonu z echoCancellation ──────────────────────
+  const ensureMediaStream = useCallback(
+    async (targetFacing: 'environment' | 'user'): Promise<MediaStream> => {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error(
+          'Brak dostępu do kamery/mikrofonu. Na telefonie wymagane jest połączenie HTTPS.'
+        );
+      }
 
-  const initCamera = async () => {
-    try {
-      setErrorMsg(null);
       if (streamRef.current) {
-        streamRef.current.getTracks().forEach(t => t.stop());
+        streamRef.current.getTracks().forEach((t) => t.stop());
         streamRef.current = null;
       }
 
-      let stream: MediaStream | null = null;
-
+      let stream: MediaStream;
       try {
         stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: facingMode } },
-          audio: true
+          video: {
+            facingMode: { ideal: targetFacing },
+            width: { ideal: 1280, max: 1920 },
+            height: { ideal: 720, max: 1080 },
+          },
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
         });
-      } catch (e1) {
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            video: true,
-            audio: true
-          });
-        } catch (e2) {
-          stream = await navigator.mediaDevices.getUserMedia({
-            video: true,
-            audio: false
-          });
-        }
-      }
-
-      if (!stream) {
-        throw new Error("Nie udało się uzyskać strumienia z kamery.");
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: true,
+          audio: true,
+        });
       }
 
       streamRef.current = stream;
@@ -112,277 +546,813 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
         videoRef.current.srcObject = stream;
         videoRef.current.setAttribute('playsinline', 'true');
         videoRef.current.setAttribute('webkit-playsinline', 'true');
-        try {
-          await videoRef.current.play();
-        } catch (playErr) {
-          console.warn("Wideo play error:", playErr);
-        }
+        await videoRef.current.play().catch(() => {});
       }
-    } catch (err: any) {
-      console.error("Camera init error:", err);
-      if (!window.isSecureContext && window.location.hostname !== 'localhost') {
-        setErrorMsg("Do podglądu z kamery na żywo na telefonie wymagane jest połączenie HTTPS.");
-      } else {
-        setErrorMsg("Brak dostępu do kamery. Upewnij się, że przyznano uprawnienia w przeglądarce.");
-      }
-    }
-  };
+      return stream;
+    },
+    []
+  );
 
-  // ─── Speech Recognition (Speech to Text na żywo) ──────────────────────────
-  const initSpeechRecognition = () => {
-    const SpeechRecognitionClass = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SpeechRecognitionClass) {
-      console.warn("Speech Recognition API nie jest obsługiwane w tej przeglądarce.");
-      return;
-    }
+  // ─── Obsługa narzędzi (NON_BLOCKING Function Calling) z Gemini 4 Live ────
+  const handleToolCalls = useCallback(
+    async (session: Session, message: LiveServerMessage) => {
+      const calls = message.toolCall?.functionCalls;
+      if (!calls || calls.length === 0) return;
 
-    try {
-      const rec = new SpeechRecognitionClass();
-      rec.continuous = true;
-      rec.interimResults = true;
-      rec.lang = 'pl-PL';
+      const responses: Array<{
+        id?: string;
+        name?: string;
+        response: Record<string, unknown>;
+        scheduling?: FunctionResponseScheduling;
+      }> = [];
 
-      rec.onstart = () => setIsListening(true);
-      rec.onend = () => {
-        setIsListening(false);
-        // Automatyczny restart nasłuchiwania w tle
-        if (isComponentMounted.current && isOpen) {
-          try { rec.start(); } catch {}
-        }
-      };
+      for (const fc of calls) {
+        const args = (fc.args || {}) as Record<string, any>;
+        const callName = fc.name || '';
 
-      rec.onresult = (e: any) => {
-        let interimText = '';
-        let finalText = '';
+        if (callName === 'log_defect') {
+          const room = String(args.room || 'Ogólne').trim();
+          const category = String(args.category || 'Ogólne').trim();
+          const rawSev = String(args.severity || 'medium').toLowerCase();
+          const severity = (
+            ['low', 'medium', 'high', 'critical'].includes(rawSev) ? rawSev : 'medium'
+          ) as LiveDefectPayload['severity'];
+          const title = String(args.title || 'Wykryta usterka').trim();
+          const description = String(args.description || title).trim();
+          const recommendation = String(args.recommendation || '').trim();
+          const ts = nowTimeStr();
 
-        for (let i = e.resultIndex; i < e.results.length; ++i) {
-          if (e.results[i].isFinal) {
-            finalText += e.results[i][0].transcript;
-          } else {
-            interimText += e.results[i][0].transcript;
+          triggerShutterFeedback();
+          let photoUrl: string | undefined;
+          try {
+            const blob = await captureVideoBlob(1440, 0.88);
+            if (blob) {
+              const uploaded = await uploadLiveInspectionPhoto(blob, `${title} (${room})`);
+              photoUrl = uploaded.url;
+            }
+          } catch (uploadErr) {
+            console.warn('Nie udało się zapisać zdjęcia usterki:', uploadErr);
           }
+
+          const newDefect: LiveDefectPayload = {
+            id: `def_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            room,
+            category,
+            severity,
+            title,
+            description,
+            recommendation,
+            photo_url: photoUrl,
+            timestamp: ts,
+          };
+
+          if (isMountedRef.current) {
+            setDefects((prev) => [newDefect, ...prev]);
+            showToast(
+              photoUrl
+                ? `⚠️ Zarejestrowano usterkę + zdjęcie: ${title}`
+                : `⚠️ Zarejestrowano usterkę: ${title}`
+            );
+          }
+
+          responses.push({
+            id: fc.id,
+            name: fc.name,
+            response: {
+              result: {
+                ok: true,
+                defect_id: newDefect.id,
+                photo_saved: Boolean(photoUrl),
+              },
+            },
+            scheduling: FunctionResponseScheduling.SILENT,
+          });
+        } else if (callName === 'update_checklist') {
+          const itemId = String(args.item_id || '').trim();
+          const rawStatus = String(args.status || 'ok').toLowerCase();
+          const nextStatus = (
+            ['ok', 'issue', 'na', 'pending'].includes(rawStatus) ? rawStatus : 'ok'
+          ) as LiveChecklistItemPayload['status'];
+          const notes = String(args.notes || '').trim();
+
+          let matchedLabel = itemId;
+          if (isMountedRef.current) {
+            setChecklist((prev) =>
+              prev.map((item) => {
+                if (item.id === itemId) {
+                  matchedLabel = item.section;
+                  return {
+                    ...item,
+                    status: nextStatus,
+                    notes: notes || item.notes,
+                  };
+                }
+                return item;
+              })
+            );
+            showToast(
+              nextStatus === 'ok'
+                ? `✅ Checklista: ${matchedLabel} — bez uwag`
+                : nextStatus === 'issue'
+                  ? `⚠️ Checklista: ${matchedLabel} — wykryto uwagi`
+                  : `📋 Checklista zaktualizowana: ${matchedLabel}`
+            );
+          }
+
+          responses.push({
+            id: fc.id,
+            name: fc.name,
+            response: { result: { ok: true, item_id: itemId, status: nextStatus } },
+            scheduling: FunctionResponseScheduling.SILENT,
+          });
+        } else if (callName === 'capture_evidence_photo') {
+          const room = String(args.room || '').trim();
+          const caption = String(args.caption || 'Zdjęcie dowodowe').trim();
+          const ts = nowTimeStr();
+
+          triggerShutterFeedback();
+          let photoUrl: string | undefined;
+          try {
+            const blob = await captureVideoBlob(1600, 0.9);
+            if (blob) {
+              const uploaded = await uploadLiveInspectionPhoto(
+                blob,
+                room ? `${room}: ${caption}` : caption
+              );
+              photoUrl = uploaded.url;
+            }
+          } catch (uploadErr) {
+            console.warn('Nie udało się zapisać zdjęcia dowodowego:', uploadErr);
+          }
+
+          if (photoUrl && isMountedRef.current) {
+            const photoItem: LiveEvidencePhotoPayload = {
+              id: `ph_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              room,
+              caption,
+              url: photoUrl,
+              timestamp: ts,
+            };
+            setPhotos((prev) => [photoItem, ...prev]);
+            showToast(`📸 Zapisano zdjęcie: ${caption}`);
+          }
+
+          responses.push({
+            id: fc.id,
+            name: fc.name,
+            response: {
+              result: {
+                ok: Boolean(photoUrl),
+                caption,
+              },
+            },
+            scheduling: FunctionResponseScheduling.SILENT,
+          });
+        } else {
+          responses.push({
+            id: fc.id,
+            name: fc.name,
+            response: { result: { ok: false, error: `Nieznane narzędzie: ${callName}` } },
+            scheduling: FunctionResponseScheduling.SILENT,
+          });
         }
-
-        if (interimText) setUserTranscript(interimText);
-
-        if (finalText.trim()) {
-          const spoken = finalText.trim();
-          setUserTranscript("");
-          triggerLiveAnalysis(spoken);
-        }
-      };
-
-      rec.start();
-      recognitionRef.current = rec;
-    } catch (e) {
-      console.error("Speech recognition error:", e);
-    }
-  };
-
-  const stopAllStreams = () => {
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach(t => t.stop());
-      streamRef.current = null;
-    }
-    if (recognitionRef.current) {
-      try { recognitionRef.current.stop(); } catch {}
-      recognitionRef.current = null;
-    }
-    if (window.speechSynthesis) {
-      window.speechSynthesis.cancel();
-    }
-  };
-
-  // ─── Precyzyjne przechwytywanie klatki wideo ─────────────────────────────
-  const captureFrameBase64 = (): string | null => {
-    const video = videoRef.current;
-    if (!video || !video.videoWidth) return null;
-
-    const canvas = canvasRef.current || document.createElement('canvas');
-    canvas.width = Math.min(video.videoWidth, 960);
-    canvas.height = Math.round((canvas.width / video.videoWidth) * video.videoHeight);
-
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return null;
-
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL('image/jpeg', 0.7);
-  };
-
-  // ─── Wywołanie Analizy Gemini Live ─────────────────────────────────────────
-  const triggerLiveAnalysis = async (userPrompt?: string) => {
-    if (isAnalyzing) return;
-
-    setIsAnalyzing(true);
-    const frameB64 = captureFrameBase64();
-    const nowTime = new Date().toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-
-    if (userPrompt) {
-      setInspectionLogs(prev => [...prev, { role: 'user', text: userPrompt, time: nowTime }]);
-    }
-
-    try {
-      const result = await sendLiveInspectionFrame({
-        frame_base64: frameB64 || undefined,
-        user_text: userPrompt || "",
-        history: inspectionLogs.slice(-6)
-      });
-
-      if (!isComponentMounted.current) return;
-
-      const aiText = (result.ai_response || "").trim();
-
-      // Odpowiadamy i mówimy TYLKO gdy model wygenerował rzeczowy komentarz / wykrył usterkę
-      if (aiText) {
-        setAiLastMessage(aiText);
-        setInspectionLogs(prev => [...prev, { role: 'assistant', text: aiText, time: nowTime }]);
-        speakText(aiText);
       }
 
-      // Jeśli wykryto usterkę technologiczną
-      if (result.has_issue && result.issue_title) {
-        const newIssue: DetectedIssue = {
-          id: `issue-${Date.now()}`,
-          title: result.issue_title,
-          description: result.issue_description || aiText || "Wykryto nieprawidłowość techniczną",
-          recommended_action: result.recommended_action || undefined,
-          timestamp: nowTime,
-          frame_base64: frameB64 || undefined
+      if (responses.length > 0 && sessionRef.current === session) {
+        try {
+          session.sendToolResponse({ functionResponses: responses });
+        } catch (err) {
+          console.warn('Błąd wysyłania sendToolResponse:', err);
+        }
+      }
+    },
+    [captureVideoBlob, showToast, triggerShutterFeedback]
+  );
+
+  // ─── Połączenie WebSocket z Gemini 4 Live ────────────────────────────────
+  const startLiveSession = useCallback(
+    async (opts?: { isReconnect?: boolean; overrideFacing?: 'environment' | 'user' }) => {
+      const isReconnect = Boolean(opts?.isReconnect);
+      const targetFacing = opts?.overrideFacing || facingMode;
+      isClosingRef.current = false;
+      setErrorMsg(null);
+      setConnState(isReconnect ? 'reconnecting' : 'connecting');
+
+      try {
+        // Przy reconnect zachowujemy dotychczasowe segmenty archiwum wideo
+        if (isReconnect && archiveRecorderRef.current?.state !== 'inactive') {
+          await stopArchiveRecordingAndCollectBlob();
+        }
+        teardownLiveSession(false, isReconnect);
+
+        // 1. Odblokuj wyjście audio w bezpośrednim geście użytkownika (iOS Safari / Android)
+        const engine = new LiveAudioEngine({
+          onAudioChunk: (base64Pcm16k) => {
+            if (sessionRef.current) {
+              try {
+                sessionRef.current.sendRealtimeInput({
+                  audio: { data: base64Pcm16k, mimeType: 'audio/pcm;rate=16000' },
+                });
+              } catch {}
+            }
+          },
+          onMicLevel: (lvl) => {
+            if (isMountedRef.current) setMicLevel(lvl);
+          },
+          onSpeakingChange: (speaking) => {
+            if (isMountedRef.current) setIsSpeaking(speaking);
+          },
+        });
+        audioEngineRef.current = engine;
+        engine.setMicMuted(isMicMuted);
+        engine.setSpeakerMuted(isSpeakerMuted);
+        await engine.initOutput();
+
+        // 2. Otwórz kamerę + mikrofon
+        const stream = await ensureMediaStream(targetFacing);
+
+        // 3. Pobierz jednorazowy Ephemeral Token z backendu KeepGoals
+        const tokenResp = await fetchLiveToken();
+
+        // 4. Połącz z Gemini 4 Live (v1beta + ciasna kompresja okna dla oszczędności kosztów)
+        const ai = new GoogleGenAI({
+          httpOptions: { apiVersion: 'v1beta' },
+          apiKey: tokenResp.token,
+        });
+
+        const liveConfig: Record<string, any> = {
+          responseModalities: [Modality.AUDIO],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: 'Orus' },
+            },
+          },
+          systemInstruction: {
+            parts: [
+              {
+                text: buildInspectionSystemInstruction(checklistRef.current, propertyLabel),
+              },
+            ],
+          },
+          tools: [{ functionDeclarations: INSPECTION_TOOL_DECLARATIONS }],
+          inputAudioTranscription: {},
+          outputAudioTranscription: {},
+          // Optymalizacja kosztu #1: agresywne okno przesuwne (20k trigger -> 8k target)
+          contextWindowCompression: {
+            triggerTokens: '20000',
+            slidingWindow: { targetTokens: '8000' },
+          },
+          sessionResumption: resumptionHandleRef.current
+            ? { handle: resumptionHandleRef.current }
+            : {},
         };
-        setDetectedIssues(prev => [newIssue, ...prev]);
+
+        if (proactiveVideo) {
+          liveConfig.proactivity = { proactiveVideo: true };
+        }
+
+        let sessionRefLocal: Session | null = null;
+
+        const session = await ai.live.connect({
+          model: tokenResp.model || 'gemini-4-live',
+          config: liveConfig,
+          callbacks: {
+            onopen: () => {
+              console.info('[Gemini 4 Live] WebSocket otwarty');
+            },
+            onmessage: (message: LiveServerMessage) => {
+              if (!isMountedRef.current) return;
+
+              if (message.setupComplete) {
+                setConnState('live');
+              }
+
+              // Optymalizacja kosztu #4: zliczanie zużycia tokenów i kosztu na żywo
+              if (message.usageMetadata) {
+                const delta = computeTurnCostUsd(message.usageMetadata);
+                if (delta.inputTokens > 0 || delta.outputTokens > 0) {
+                  setUsageSummary((prev) => {
+                    const input_tokens = prev.input_tokens + delta.inputTokens;
+                    const output_tokens = prev.output_tokens + delta.outputTokens;
+                    const estimated_cost_usd = prev.estimated_cost_usd + delta.costUsd;
+                    return {
+                      input_tokens,
+                      output_tokens,
+                      total_tokens: input_tokens + output_tokens,
+                      estimated_cost_usd,
+                      estimated_cost_pln: estimated_cost_usd * USD_TO_PLN,
+                    };
+                  });
+                }
+              }
+
+              // Zapamiętuj token wznowienia sesji
+              if (message.sessionResumptionUpdate) {
+                const upd = message.sessionResumptionUpdate;
+                if (upd.resumable && upd.newHandle) {
+                  resumptionHandleRef.current = upd.newHandle;
+                }
+              }
+
+              // GoAway -> płynne wznowienie sesji
+              if (message.goAway) {
+                console.info('[Gemini 4 Live] Otrzymano GoAway, wznawianie sesji...', message.goAway);
+                showToast('🔄 Płynne przedłużanie sesji Gemini Live...');
+                window.setTimeout(() => {
+                  if (!isClosingRef.current && isMountedRef.current) {
+                    startLiveSession({ isReconnect: true });
+                  }
+                }, 400);
+                return;
+              }
+
+              if (message.toolCall?.functionCalls?.length && sessionRefLocal) {
+                void handleToolCalls(sessionRefLocal, message);
+              }
+
+              const content = message.serverContent;
+              if (content) {
+                if (content.interrupted) {
+                  audioEngineRef.current?.clearPlaybackQueue();
+                  flushDraftTranscripts('assistant');
+                }
+
+                if (content.modelTurn?.parts) {
+                  for (const part of content.modelTurn.parts) {
+                    if (part.inlineData?.data) {
+                      audioEngineRef.current?.enqueuePcm24k(part.inlineData.data);
+                    }
+                  }
+                }
+
+                if (content.inputTranscription?.text) {
+                  if (aiDraftRef.current.trim()) {
+                    flushDraftTranscripts('assistant');
+                  }
+                  userDraftRef.current += content.inputTranscription.text;
+                  setLiveUserSubtitle(userDraftRef.current.trim());
+                }
+
+                if (content.outputTranscription?.text) {
+                  if (userDraftRef.current.trim()) {
+                    flushDraftTranscripts('user');
+                  }
+                  aiDraftRef.current += content.outputTranscription.text;
+                  setLiveAiSubtitle(aiDraftRef.current.trim());
+                }
+
+                if (content.turnComplete || content.generationComplete) {
+                  flushDraftTranscripts('both');
+                }
+              }
+            },
+            onerror: (errEvent: ErrorEvent) => {
+              console.error('[Gemini 4 Live] Błąd WebSocket:', errEvent);
+              if (isMountedRef.current && !isClosingRef.current) {
+                setErrorMsg(
+                  errEvent?.message || 'Wystąpił błąd połączenia z Gemini 4 Live. Kliknij „Połącz ponownie”.'
+                );
+              }
+            },
+            onclose: (closeEvent: CloseEvent) => {
+              console.info('[Gemini 4 Live] Połączenie zamknięte:', closeEvent.code, closeEvent.reason);
+              if (!isMountedRef.current || isClosingRef.current) return;
+              if (frameIntervalRef.current) {
+                window.clearInterval(frameIntervalRef.current);
+                frameIntervalRef.current = null;
+              }
+              setConnState('disconnected');
+              if (closeEvent.code === 1008) {
+                setErrorMsg(
+                  'Sesja rozłączyła się z powodu bezczynności (120 s). Kliknij „Połącz ponownie”, aby kontynuować z zachowaniem pamięci przeglądu.'
+                );
+              } else if (closeEvent.code !== 1000) {
+                setErrorMsg(
+                  `Połączenie Gemini Live zostało przerwane (kod ${closeEvent.code}${closeEvent.reason ? `: ${closeEvent.reason}` : ''}).`
+                );
+              }
+            },
+          },
+        });
+
+        sessionRefLocal = session;
+        sessionRef.current = session;
+        setConnState('live');
+
+        // 5. Uruchom ciągły streaming audio 16kHz PCM z mikrofonu
+        await engine.startMicCapture(stream);
+
+        // 6. Automatyczne nagrywanie archiwalnego wideo (kamera + miks mikrofonu i głosu AI)
+        if (autoRecordVideo) {
+          startArchiveRecording(stream, engine);
+        }
+
+        // Krótkie przywitanie głosowe AI zaraz po połączeniu (tylko dla nowej sesji)
+        if (!isReconnect) {
+          try {
+            session.sendRealtimeInput({
+              text: 'Rozpoczynamy przegląd techniczny nieruchomości. Przywitaj się krótko jednym zdaniem i zapytaj od czego zaczynamy.',
+            });
+          } catch {}
+        }
+
+        // 7. Ciągły streaming klatek wideo do AI (0.5 fps + poszanowanie pauzy kamery dla AI)
+        frameIntervalRef.current = window.setInterval(() => {
+          if (!sessionRef.current || isCameraPausedRef.current) return;
+          const b64 = captureVideoFrameBase64(768, 0.62);
+          if (b64) {
+            try {
+              sessionRef.current.sendRealtimeInput({
+                video: { data: b64, mimeType: 'image/jpeg' },
+              });
+            } catch {}
+          }
+        }, VIDEO_FRAME_INTERVAL_MS);
+
+        // 8. Zegary sesji i nagrania archiwalnego
+        if (!isReconnect) {
+          setElapsedSec(0);
+          setRecElapsedSec(0);
+        }
+        timerIntervalRef.current = window.setInterval(() => {
+          if (!isMountedRef.current) return;
+          setElapsedSec((prev) => prev + 1);
+          if (recStateRef.current === 'recording') {
+            setRecElapsedSec((prev) => prev + 1);
+          }
+        }, 1000);
+      } catch (err: any) {
+        console.error('[Gemini 4 Live] Nie udało się uruchomić sesji:', err);
+        teardownLiveSession(false, isReconnect);
+        if (isMountedRef.current) {
+          setConnState('error');
+          setErrorMsg(err?.message || 'Nie udało się uruchomić sesji Gemini 4 Live.');
+        }
       }
+    },
+    [
+      autoRecordVideo,
+      captureVideoFrameBase64,
+      ensureMediaStream,
+      facingMode,
+      flushDraftTranscripts,
+      handleToolCalls,
+      isMicMuted,
+      isSpeakerMuted,
+      proactiveVideo,
+      propertyLabel,
+      showToast,
+      startArchiveRecording,
+      stopArchiveRecordingAndCollectBlob,
+      teardownLiveSession,
+    ]
+  );
 
+  // ─── Ręczne zdjęcie dowodowe w trakcie sesji Live ────────────────────────
+  const handleManualPhoto = async () => {
+    triggerShutterFeedback();
+    try {
+      const blob = await captureVideoBlob(1600, 0.9);
+      if (!blob) {
+        showToast('Kamera jeszcze się uruchamia — spróbuj za sekundę.');
+        return;
+      }
+      const caption = `Zdjęcie z przeglądu (${formatDuration(elapsedSec)})`;
+      const uploaded = await uploadLiveInspectionPhoto(blob, caption);
+      const item: LiveEvidencePhotoPayload = {
+        id: `ph_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        caption,
+        url: uploaded.url,
+        timestamp: nowTimeStr(),
+      };
+      setPhotos((prev) => [item, ...prev]);
+      showToast('📸 Zapisano zdjęcie dowodowe w chmurze');
     } catch (err: any) {
-      console.error("Gemini Live Error:", err);
-    } finally {
-      if (isComponentMounted.current) setIsAnalyzing(false);
+      setErrorMsg(err?.message || 'Nie udało się zapisać zdjęcia dowodowego.');
     }
   };
 
-  // ─── Synteza Mowy (Text To Speech - Głos Męski) ───────────────────────────
-  const speakText = (text: string) => {
-    if (!text || isMutedTTS || !window.speechSynthesis) return;
-
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = 'pl-PL';
-    utterance.rate = 1.0;
-    // Głęboki ton (0.80 - 0.84) dający profesjonalny męski głos lektora
-    utterance.pitch = 0.82;
-
-    const voices = window.speechSynthesis.getVoices();
-    const polishVoices = voices.filter(v => v.lang.includes('pl') || v.lang.includes('PL'));
-    
-    // Szukanie męskiego głosu w języku polskim
-    const maleVoice = polishVoices.find(v => 
-      /jan|marek|adam|mateusz|krzysztof|paweł|michał|piotr|male|męski|lector/i.test(v.name)
-    ) || polishVoices.find(v => !/zofia|ewa|paulina|agnieszka|monika|female|damski/i.test(v.name)) || polishVoices[0];
-
-    if (maleVoice) {
-      utterance.voice = maleVoice;
+  // ─── Ręczna wiadomość tekstowa do aktywnej sesji Live ────────────────────
+  const handleSendText = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const text = inputText.trim();
+    if (!text || !sessionRef.current) return;
+    setInputText('');
+    setTranscript((prev) => [...prev, { role: 'user', text, time: nowTimeStr() }]);
+    setLiveUserSubtitle(text);
+    try {
+      sessionRef.current.sendRealtimeInput({ text });
+    } catch (err) {
+      console.warn('Nie udało się wysłać tekstu do Live API:', err);
     }
-
-    utterance.onstart = () => setIsSpeaking(true);
-    utterance.onend = () => setIsSpeaking(false);
-    utterance.onerror = () => setIsSpeaking(false);
-
-    window.speechSynthesis.speak(utterance);
   };
 
-  // ─── Zapisywanie Raportu z Inspekcji jako Notatki ─────────────────────────
+  // ─── Przełączenie kamery przód/tył podczas sesji ─────────────────────────
+  const handleFlipCamera = async () => {
+    const nextFacing = facingMode === 'environment' ? 'user' : 'environment';
+    setFacingMode(nextFacing);
+    if (connState === 'live' || connState === 'reconnecting') {
+      try {
+        const wasRecording = recStateRef.current === 'recording';
+        if (wasRecording || recStateRef.current === 'paused') {
+          await stopArchiveRecordingAndCollectBlob();
+        }
+        const newStream = await ensureMediaStream(nextFacing);
+        if (audioEngineRef.current) {
+          await audioEngineRef.current.startMicCapture(newStream);
+        }
+        if (wasRecording) {
+          startArchiveRecording(newStream, audioEngineRef.current);
+        }
+      } catch (err: any) {
+        setErrorMsg(err?.message || 'Nie udało się przełączyć kamery.');
+      }
+    }
+  };
+
+  // ─── Wyciszanie mikrofonu / głośnika / pauza kamery dla AI ───────────────
+  const toggleMicMute = () => {
+    const next = !isMicMuted;
+    setIsMicMuted(next);
+    audioEngineRef.current?.setMicMuted(next);
+    if (next && sessionRef.current) {
+      try {
+        sessionRef.current.sendRealtimeInput({ audioStreamEnd: true });
+      } catch {}
+    }
+  };
+
+  const toggleSpeakerMute = () => {
+    const next = !isSpeakerMuted;
+    setIsSpeakerMuted(next);
+    audioEngineRef.current?.setSpeakerMuted(next);
+  };
+
+  const toggleCameraForAI = () => {
+    const next = !isCameraPausedForAI;
+    setIsCameraPausedForAI(next);
+    showToast(
+      next
+        ? '📷 Wideo dla AI wstrzymane (oszczędzanie tokenów)'
+        : '📷 Wznowiono podgląd kamery dla AI (0,5 fps)'
+    );
+  };
+
+  // ─── Ręczne odhaczanie punktu checklisty w szufladzie ────────────────────
+  const cycleChecklistStatus = (itemId: string) => {
+    const order: LiveChecklistItemPayload['status'][] = ['pending', 'ok', 'issue', 'na'];
+    setChecklist((prev) =>
+      prev.map((item) => {
+        if (item.id !== itemId) return item;
+        const nextIdx = (order.indexOf(item.status) + 1) % order.length;
+        return { ...item, status: order[nextIdx] };
+      })
+    );
+  };
+
+  // ─── Zakończenie sesji, upload archiwum wideo i zapis Protokołu ──────────
   const handleSaveReport = async () => {
     setIsSavingReport(true);
-    try {
-      const nowStr = new Date().toLocaleDateString('pl-PL', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-      
-      let markdownContent = `# Raport Inspekcji Technicznej Nieruchomości\n\n`;
-      markdownContent += `**Data inspekcji:** ${nowStr}\n`;
-      markdownContent += `**Tryb analizy:** Gemini Live Multimodal AI\n\n`;
+    setSavingStatusText('Zamykanie nagrania wideo...');
+    setErrorMsg(null);
+    isClosingRef.current = true;
+    flushDraftTranscripts('both');
 
-      if (detectedIssues.length > 0) {
-        markdownContent += `### ⚠️ Wykryte Usterki i Uwagi Techniczne (${detectedIssues.length})\n\n`;
-        detectedIssues.forEach((issue, idx) => {
-          markdownContent += `#### ${idx + 1}. ${issue.title} [${issue.timestamp}]\n`;
-          markdownContent += `- **Opis:** ${issue.description}\n`;
-          if (issue.recommended_action) {
-            markdownContent += `- **Zalecenia:** ${issue.recommended_action}\n`;
-          }
-          markdownContent += `\n`;
-        });
-      } else {
-        markdownContent += `### ✅ Stan Techniczny Obiektu\n`;
-        markdownContent += `Podczas inspekcji na żywo nie odnotowano krytycznych usterek konstrukcyjnych.\n\n`;
+    let archiveBlob: Blob | null = null;
+    try {
+      archiveBlob = await stopArchiveRecordingAndCollectBlob();
+    } catch (recErr) {
+      console.warn('Ostrzeżenie podczas finalizacji archiwum wideo:', recErr);
+    }
+
+    teardownLiveSession(false, false);
+
+    try {
+      let mediaUrl: string | undefined;
+      let mediaType: string | undefined;
+
+      if (archiveBlob && archiveBlob.size > 0) {
+        const sizeMb = (archiveBlob.size / (1024 * 1024)).toFixed(1);
+        setSavingStatusText(`Wysyłanie archiwum wideo (${sizeMb} MB)...`);
+        try {
+          const uploadedVideo = await uploadLiveArchiveVideo(archiveBlob);
+          mediaUrl = uploadedVideo.media_url;
+          mediaType = uploadedVideo.media_type;
+        } catch (vidErr: any) {
+          console.error('Błąd uploadu archiwalnego wideo:', vidErr);
+          showToast('⚠️ Nie udało się wysłać wideo — zapisuję protokół ze zdjęciami.');
+        }
       }
 
-      markdownContent += `### 💬 Przebieg Konwersacji z Asystentem Gemini Live\n\n`;
-      inspectionLogs.forEach(log => {
-        const prefix = log.role === 'user' ? '👤 Inspektor' : '🤖 Gemini Live';
-        markdownContent += `* **[${log.time}] ${prefix}:** ${log.text}\n`;
+      setSavingStatusText('Zapisywanie protokołu...');
+
+      const finalTranscript: LiveTranscriptTurnPayload[] = [...transcript];
+      if (userDraftRef.current.trim()) {
+        finalTranscript.push({
+          role: 'user',
+          text: userDraftRef.current.trim(),
+          time: nowTimeStr(),
+        });
+      }
+      if (aiDraftRef.current.trim()) {
+        finalTranscript.push({
+          role: 'assistant',
+          text: aiDraftRef.current.trim(),
+          time: nowTimeStr(),
+        });
+      }
+
+      await saveLiveInspectionReport({
+        property_label: propertyLabel.trim(),
+        checklist,
+        defects,
+        photos,
+        transcript: finalTranscript,
+        duration_seconds: elapsedSec,
+        is_real_estate: markAsRealEstate,
+        media_url: mediaUrl,
+        media_type: mediaType,
+        usage_summary: usageSummary.total_tokens > 0 ? usageSummary : undefined,
       });
 
-      await createNote({
-        title: `Raport Inspekcji - ${nowStr}`,
-        content: markdownContent,
-        note_type: 'generic',
-        is_pinned: true
-      });
+      // Reset stanu na następną sesję
+      setChecklist(cloneDefaultChecklist());
+      setDefects([]);
+      setPhotos([]);
+      setTranscript([]);
+      setPropertyLabel('');
+      setElapsedSec(0);
+      setRecElapsedSec(0);
+      completedVideoBlobsRef.current = [];
+      resumptionHandleRef.current = null;
 
-      if (onReportCreated) onReportCreated();
+      onReportCreated?.();
       onClose();
-    } catch (e) {
-      console.error("Report save error:", e);
-      setErrorMsg("Błąd podczas zapisywania raportu.");
+    } catch (err: any) {
+      console.error('Błąd zapisywania protokołu przeglądu:', err);
+      setErrorMsg(err?.message || 'Nie udało się zapisać protokołu przeglądu.');
     } finally {
       setIsSavingReport(false);
     }
   };
 
+  const handleClose = () => {
+    if (
+      (defects.length > 0 ||
+        photos.length > 0 ||
+        transcript.length > 2 ||
+        recElapsedSec > 5) &&
+      !window.confirm('Zamknąć przegląd bez zapisywania protokołu i nagrania wideo?')
+    ) {
+      return;
+    }
+    isClosingRef.current = true;
+    teardownLiveSession(false, false);
+    onClose();
+  };
+
   if (!isOpen) return null;
 
-  return (
-    <div className="fixed inset-0 z-50 bg-black flex flex-col justify-between overflow-hidden font-sans text-white select-none">
-      
-      {/* Hidden Canvas for Frame Capture */}
-      <canvas ref={canvasRef} className="hidden" />
+  const checkedCount = checklist.filter((c) => c.status !== 'pending').length;
+  const totalEvidenceCount = defects.length + photos.length;
 
-      {/* ── Top Bar ───────────────────────────────────────────────────────────── */}
-      <div className="absolute top-0 left-0 right-0 z-20 p-4 bg-gradient-to-b from-black/80 via-black/40 to-transparent flex items-center justify-between">
-        <div className="flex items-center space-x-2">
-          <div className="w-3 h-3 rounded-full bg-emerald-500 animate-ping" />
-          <span className="text-xs font-extrabold uppercase tracking-wider text-emerald-400">
-            Gemini Live • Inspekcja
-          </span>
+  return (
+    <div className="fixed inset-0 z-[120] bg-black flex flex-col justify-between overflow-hidden font-sans text-white select-none">
+      {/* ── Pasek górny ──────────────────────────────────────────────────────── */}
+      <div className="relative z-30 px-3 sm:px-4 pt-3 pb-2 bg-gradient-to-b from-black/90 via-black/65 to-transparent flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <span
+            className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+              connState === 'live'
+                ? 'bg-emerald-400 animate-pulse'
+                : connState === 'connecting' || connState === 'reconnecting'
+                  ? 'bg-amber-400 animate-ping'
+                  : 'bg-slate-400'
+            }`}
+          />
+          <div className="min-w-0">
+            <div className="text-xs font-extrabold uppercase tracking-wider text-emerald-400 flex flex-wrap items-center gap-1.5">
+              <span>Live</span>
+              {connState === 'live' && (
+                <span className="font-mono text-[11px] text-white/85 bg-white/10 px-1.5 py-0.5 rounded">
+                  {formatDuration(elapsedSec)}
+                </span>
+              )}
+              {/* Wskaźnik archiwalnego nagrania REC / PAUZA */}
+              {recState !== 'idle' && (
+                <span
+                  className={`font-mono text-[10px] px-1.5 py-0.5 rounded font-bold flex items-center gap-1 ${
+                    recState === 'recording'
+                      ? 'bg-rose-600/90 text-white'
+                      : 'bg-amber-500/85 text-slate-950'
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      recState === 'recording' ? 'bg-white animate-pulse' : 'bg-slate-950'
+                    }`}
+                  />
+                  {recState === 'recording' ? 'REC' : 'PAUZA'} {formatDuration(recElapsedSec)}
+                </span>
+              )}
+              {/* Licznik kosztu i tokenów na żywo */}
+              {connState !== 'setup' && (
+                <span
+                  title={`Tokeny: ${usageSummary.total_tokens.toLocaleString('pl-PL')} (we: ${usageSummary.input_tokens.toLocaleString('pl-PL')} / wy: ${usageSummary.output_tokens.toLocaleString('pl-PL')})`}
+                  className="font-mono text-[10px] text-amber-200 bg-amber-950/70 border border-amber-500/40 px-1.5 py-0.5 rounded flex items-center gap-1"
+                >
+                  <Coins className="w-3 h-3 text-amber-400" />
+                  ~{usageSummary.estimated_cost_pln.toFixed(2)} zł
+                </span>
+              )}
+            </div>
+            {propertyLabel.trim() && (
+              <div className="text-[11px] text-slate-300 truncate">{propertyLabel}</div>
+            )}
+          </div>
         </div>
 
-        <div className="flex items-center space-x-2">
+        <div className="flex items-center gap-1.5 shrink-0">
+          {connState !== 'setup' && (
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  setActiveDrawer((d) => (d === 'checklist' ? 'none' : 'checklist'))
+                }
+                className={`px-2 py-1.5 rounded-full text-xs font-bold flex items-center gap-1 backdrop-blur-md transition-all ${
+                  activeDrawer === 'checklist'
+                    ? 'bg-emerald-500 text-slate-950'
+                    : 'bg-white/15 text-white hover:bg-white/25'
+                }`}
+                title="Checklista przeglądu"
+              >
+                <ClipboardCheck className="w-3.5 h-3.5" />
+                <span>
+                  {checkedCount}/{checklist.length}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setActiveDrawer((d) => (d === 'defects' ? 'none' : 'defects'))
+                }
+                className={`px-2 py-1.5 rounded-full text-xs font-bold flex items-center gap-1 backdrop-blur-md transition-all ${
+                  activeDrawer === 'defects'
+                    ? 'bg-rose-500 text-white'
+                    : defects.length > 0
+                      ? 'bg-rose-600/80 text-white'
+                      : 'bg-white/15 text-white hover:bg-white/25'
+                }`}
+                title="Usterki i zdjęcia dowodowe"
+              >
+                <ShieldAlert className="w-3.5 h-3.5" />
+                <span>{totalEvidenceCount}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleFlipCamera}
+                className="p-2 rounded-full bg-white/15 hover:bg-white/25 backdrop-blur-md transition-all active:scale-95"
+                title="Przełącz kamerę"
+              >
+                <RefreshCw className="w-4 h-4 text-white" />
+              </button>
+
+              <button
+                type="button"
+                onClick={toggleSpeakerMute}
+                className={`p-2 rounded-full backdrop-blur-md transition-all active:scale-95 ${
+                  isSpeakerMuted ? 'bg-rose-500/40 text-rose-200' : 'bg-white/15 text-white'
+                }`}
+                title={isSpeakerMuted ? 'Włącz głos AI' : 'Wycisz głos AI'}
+              >
+                {isSpeakerMuted ? (
+                  <VolumeX className="w-4 h-4" />
+                ) : (
+                  <Volume2 className="w-4 h-4" />
+                )}
+              </button>
+            </>
+          )}
+
           <button
-            onClick={() => setFacingMode(prev => prev === 'environment' ? 'user' : 'environment')}
-            className="p-2.5 rounded-full bg-white/10 hover:bg-white/20 backdrop-blur-md transition-all active:scale-95"
-            title="Przełącz kamerę"
+            type="button"
+            onClick={handleClose}
+            className="p-2 rounded-full bg-white/15 hover:bg-white/25 backdrop-blur-md text-white transition-all active:scale-95"
+            title="Zamknij"
           >
-            <RefreshCw className="w-4 h-4 text-white" />
-          </button>
-          <button
-            onClick={() => setIsMutedTTS(!isMutedTTS)}
-            className={`p-2.5 rounded-full backdrop-blur-md transition-all active:scale-95 ${isMutedTTS ? 'bg-rose-500/30 text-rose-300' : 'bg-white/10 text-white'}`}
-            title={isMutedTTS ? "Włącz głos AI" : "Wycisz głos AI"}
-          >
-            {isMutedTTS ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-          </button>
-          <button
-            onClick={onClose}
-            className="p-2.5 rounded-full bg-white/10 hover:bg-white/20 backdrop-blur-md text-white transition-all active:scale-95"
-          >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
       </div>
 
-      {/* ── Camera Viewport ───────────────────────────────────────────────────── */}
-      <div className="relative flex-1 w-full h-full bg-slate-950 flex items-center justify-center overflow-hidden">
+      {/* ── Główny podgląd kamery lub ekran startowy ────────────────────────── */}
+      <div className="relative flex-1 w-full bg-slate-950 flex items-center justify-center overflow-hidden">
         <video
           ref={(el) => {
-            (videoRef as any).current = el;
+            videoRef.current = el;
             if (el && streamRef.current && el.srcObject !== streamRef.current) {
               el.srcObject = streamRef.current;
               el.play().catch(() => {});
@@ -391,168 +1361,534 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
           playsInline
           autoPlay
           muted
-          className="absolute inset-0 w-full h-full object-cover"
+          className={`absolute inset-0 w-full h-full object-cover ${
+            connState === 'setup' ? 'opacity-20' : 'opacity-100'
+          }`}
         />
 
-        {errorMsg && (
-          <div className="absolute top-20 left-4 right-4 z-30 bg-rose-900/90 border border-rose-500 text-rose-100 p-3 rounded-2xl text-xs font-semibold backdrop-blur-md">
-            ⚠️ {errorMsg}
-          </div>
+        {/* Błysk migawki przy zapisie zdjęcia */}
+        {isShutterFlash && (
+          <div className="absolute inset-0 bg-white/85 z-40 pointer-events-none" />
         )}
 
-        {/* ── Gemini AI Pulsing Live Ring ────────────────────────────────────── */}
-        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none flex flex-col items-center">
-          <div className={`w-36 h-36 rounded-full border-2 transition-all duration-500 flex items-center justify-center ${
-            isSpeaking ? 'border-cyan-400 bg-cyan-500/20 scale-110 shadow-[0_0_50px_rgba(34,211,238,0.5)]' :
-            isAnalyzing ? 'border-purple-400 bg-purple-500/20 animate-spin shadow-[0_0_50px_rgba(192,132,252,0.5)]' :
-            'border-emerald-400/50 bg-emerald-500/10 shadow-[0_0_30px_rgba(52,211,153,0.3)]'
-          }`}>
-            {isAnalyzing ? (
-              <Loader2 className="w-10 h-10 text-purple-300 animate-spin" />
-            ) : isSpeaking ? (
-              <Volume2 className="w-10 h-10 text-cyan-300 animate-pulse" />
-            ) : (
-              <div className="w-8 h-8 rounded-full bg-emerald-400 animate-pulse" />
-            )}
-          </div>
-          <span className="mt-3 px-3 py-1 bg-black/60 backdrop-blur-md rounded-full text-[11px] font-bold tracking-wide uppercase text-slate-200 border border-white/10">
-            {isAnalyzing ? 'Gemini Analizuje obraz...' : isSpeaking ? 'Gemini Mówi...' : 'AI Słucha i Obserwuje'}
-          </span>
-        </div>
-
-        {/* ── Subtitles / Live Transcript & AI Message ──────────────────────── */}
-        <div className="absolute bottom-28 left-4 right-4 z-20 space-y-2 pointer-events-none">
-          {userTranscript && (
-            <div className="bg-black/70 backdrop-blur-md border border-white/10 p-3 rounded-2xl text-xs text-amber-300 font-medium animate-in fade-in">
-              🗣️ <strong>Ty:</strong> {userTranscript}
-            </div>
-          )}
-
-          {aiLastMessage && (
-            <div className="bg-slate-900/80 backdrop-blur-md border border-cyan-500/30 p-4 rounded-2xl text-xs sm:text-sm text-cyan-100 font-medium shadow-xl animate-in slide-in-from-bottom-2">
-              🤖 <strong>Gemini Live:</strong> {aiLastMessage}
-            </div>
-          )}
-        </div>
-
-        {/* ── Detected Issues Badge Feed ──────────────────────────────────────── */}
-        {detectedIssues.length > 0 && (
-          <div className="absolute top-20 left-4 max-w-[200px] space-y-1.5 z-20">
-            <span className="text-[10px] font-extrabold uppercase tracking-wider text-rose-400 bg-black/60 px-2 py-0.5 rounded-md">
-              Wykryte usterki ({detectedIssues.length}):
-            </span>
-            {detectedIssues.slice(0, 2).map((issue) => (
-              <div key={issue.id} className="bg-rose-950/80 border border-rose-600/50 p-2 rounded-xl text-[11px] backdrop-blur-md text-rose-200">
-                <div className="font-bold flex items-center space-x-1">
-                  <ShieldAlert className="w-3 h-3 text-rose-400 shrink-0" />
-                  <span className="truncate">{issue.title}</span>
-                </div>
+        {/* Ekran startowy */}
+        {connState === 'setup' && (
+          <div className="relative z-20 w-full max-w-md mx-4 bg-slate-900/95 border border-emerald-500/30 rounded-3xl p-5 sm:p-6 shadow-2xl space-y-4 backdrop-blur-xl max-h-[85vh] overflow-y-auto">
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center shadow-lg shrink-0">
+                <Radio className="w-5 h-5 text-white" />
               </div>
-            ))}
-          </div>
-        )}
-      </div>
+              <div>
+                <h2 className="text-base sm:text-lg font-extrabold text-white">
+                  Przegląd Techniczny Live
+                </h2>
+                <p className="text-xs text-emerald-300 font-medium">
+                  Gemini 4 Live • Głos + Wideo 0,5 fps • Tryb oszczędny
+                </p>
+              </div>
+            </div>
 
-      {/* ── Bottom Controls & Direct Chat Input Bar ──────────────────────────── */}
-      <div className="p-3 sm:p-4 bg-gradient-to-t from-black via-black/90 to-transparent flex flex-col space-y-2.5 z-20">
-        
-        {/* Quick Inspection Suggestion Chips */}
-        <div className="flex items-center space-x-2 overflow-x-auto pb-1 no-scrollbar">
-          <button
-            type="button"
-            onClick={() => handleSendQuery("Czy widzisz tu jakiekolwiek usterki lub wady wykonawcze?")}
-            disabled={isAnalyzing}
-            className="shrink-0 px-3 py-1.5 rounded-full bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-slate-200 backdrop-blur-md flex items-center space-x-1.5 active:scale-95 transition-all"
-          >
-            <ShieldAlert className="w-3 h-3 text-rose-400" />
-            <span>Sprawdź wady</span>
-          </button>
+            <div className="space-y-2.5">
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  Adres lub nazwa nieruchomości (opcjonalnie)
+                </label>
+                <input
+                  type="text"
+                  value={propertyLabel}
+                  onChange={(e) => setPropertyLabel(e.target.value)}
+                  placeholder="np. Gliwice, ul. Ordona 5/34"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-sm text-white placeholder-slate-400 focus:outline-none focus:border-emerald-400 select-text"
+                />
+              </div>
 
-          <button
-            type="button"
-            onClick={() => handleSendQuery("Oceń jakość montażu i stan wykończenia tej powierzchni.")}
-            disabled={isAnalyzing}
-            className="shrink-0 px-3 py-1.5 rounded-full bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-slate-200 backdrop-blur-md flex items-center space-x-1.5 active:scale-95 transition-all"
-          >
-            <Sparkles className="w-3 h-3 text-amber-400" />
-            <span>Oceń montaż</span>
-          </button>
+              <button
+                type="button"
+                onClick={() => setAutoRecordVideo((v) => !v)}
+                className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl border text-xs font-semibold transition-all ${
+                  autoRecordVideo
+                    ? 'bg-rose-950/60 border-rose-500/50 text-rose-100'
+                    : 'bg-slate-800/70 border-slate-700 text-slate-400'
+                }`}
+              >
+                <span className="flex items-center gap-2 text-left">
+                  <Video className="w-4 h-4 text-rose-400 shrink-0" />
+                  <span>Automatyczne nagrywanie wideo (archiwum + pauza)</span>
+                </span>
+                <span className="font-bold shrink-0 ml-2">{autoRecordVideo ? 'WŁ.' : 'WYŁ.'}</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => handleSendQuery("Przeanalizuj kadr pod kątem norm budowlanych i parametrów rzeczoznawczych.")}
-            disabled={isAnalyzing}
-            className="shrink-0 px-3 py-1.5 rounded-full bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-slate-200 backdrop-blur-md flex items-center space-x-1.5 active:scale-95 transition-all"
-          >
-            <MessageSquare className="w-3 h-3 text-cyan-400" />
-            <span>Normy budowlane</span>
-          </button>
-        </div>
+              <button
+                type="button"
+                onClick={() => setProactiveVideo((v) => !v)}
+                className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl border text-xs font-semibold transition-all ${
+                  proactiveVideo
+                    ? 'bg-emerald-950/70 border-emerald-500/50 text-emerald-200'
+                    : 'bg-slate-800/70 border-slate-700 text-slate-400'
+                }`}
+              >
+                <span className="flex items-center gap-2 text-left">
+                  {proactiveVideo ? (
+                    <Eye className="w-4 h-4 text-emerald-400 shrink-0" />
+                  ) : (
+                    <EyeOff className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>Proactive Video (AI sam zgłasza usterki z kadru)</span>
+                </span>
+                <span className="font-bold shrink-0 ml-2">{proactiveVideo ? 'WŁ.' : 'WYŁ.'}</span>
+              </button>
 
-        {/* Form Input + Action Buttons */}
-        <form 
-          onSubmit={(e) => { e.preventDefault(); handleSendQuery(); }}
-          className="flex items-center space-x-2"
-        >
-          <div className="relative flex-1">
-            <input
-              type="text"
-              value={inputText}
-              onChange={(e) => setInputText(e.target.value)}
-              placeholder="Wpisz pytanie lub porozmawiaj z AI..."
-              disabled={isAnalyzing}
-              className="w-full py-3 pl-4 pr-10 bg-slate-900/90 border border-white/15 rounded-2xl text-xs text-white placeholder-slate-400 focus:outline-none focus:border-cyan-500 backdrop-blur-md"
-            />
+              <button
+                type="button"
+                onClick={() => setMarkAsRealEstate((v) => !v)}
+                className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl border text-xs font-semibold transition-all ${
+                  markAsRealEstate
+                    ? 'bg-blue-950/70 border-blue-500/50 text-blue-200'
+                    : 'bg-slate-800/70 border-slate-700 text-slate-400'
+                }`}
+              >
+                <span className="flex items-center gap-2 text-left">
+                  <Building2 className="w-4 h-4 text-blue-400 shrink-0" />
+                  <span>Oznacz protokół jako Nieruchomość (do AgentOS)</span>
+                </span>
+                <span className="font-bold shrink-0 ml-2">{markAsRealEstate ? 'TAK' : 'NIE'}</span>
+              </button>
+            </div>
+
+            <div className="text-[11px] text-slate-400 leading-relaxed bg-slate-800/60 rounded-xl p-3 border border-slate-700/60">
+              Włączona kompresja okna (8k–20k tok.) i wideo 0,5 fps zmniejszają koszt sesji o ok.
+              50–60%. Nagranie archiwalne zapisze się w chmurze z głosem Twoim i AI — możesz je w
+              dowolnej chwili pauzować.
+            </div>
+
             <button
-              type="submit"
-              disabled={!inputText.trim() || isAnalyzing}
-              className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 text-white rounded-xl transition-all"
+              type="button"
+              onClick={() => startLiveSession({ isReconnect: false })}
+              className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-slate-950 font-extrabold text-sm shadow-xl active:scale-95 transition-all flex items-center justify-center gap-2"
             >
-              <Send className="w-3.5 h-3.5" />
+              <Radio className="w-4 h-4" />
+              <span>Rozpocznij przegląd Gemini 4 Live</span>
             </button>
           </div>
+        )}
 
-          {/* Dedykowany Przycisk Ekspertyzy AI */}
-          <button
-            type="button"
-            onClick={() => handleSendQuery("Wykonaj pełną ekspertyzę i analizę techniczną tego kadru pod kątem norm budowlanych.")}
-            disabled={isAnalyzing}
-            className="py-3 px-3.5 bg-gradient-to-r from-amber-600 to-amber-500 hover:from-amber-500 hover:to-amber-400 active:scale-95 text-white rounded-2xl text-xs font-bold transition-all flex items-center justify-center space-x-1.5 border border-amber-400/30 shadow-lg shadow-amber-950/40 disabled:opacity-50 shrink-0"
-            title="Poproś o fachową opinię i ekspertyzę AI"
-          >
-            <Sparkles className="w-4 h-4 text-amber-100 animate-pulse" />
-            <span className="font-extrabold text-[11px]">Ekspertyza AI</span>
-          </button>
+        {/* Stan łączenia lub zapisywania raportu/wideo */}
+        {(connState === 'connecting' || connState === 'reconnecting' || isSavingReport) && (
+          <div className="relative z-40 flex flex-col items-center gap-3 bg-black/80 backdrop-blur-md px-6 py-5 rounded-3xl border border-emerald-500/30">
+            <Loader2 className="w-8 h-8 text-emerald-400 animate-spin" />
+            <span className="text-sm font-bold text-white text-center">
+              {isSavingReport
+                ? savingStatusText
+                : connState === 'reconnecting'
+                  ? 'Wznawianie połączenia Gemini 4 Live...'
+                  : 'Łączenie z Gemini 4 Live...'}
+            </span>
+          </div>
+        )}
 
-          {/* Skanuj Kadr Button */}
-          <button
-            type="button"
-            onClick={() => handleSendQuery("Przeanalizuj ten kadr z kamery.")}
-            disabled={isAnalyzing}
-            className="p-3 bg-white/10 hover:bg-white/20 active:scale-95 text-white rounded-2xl text-xs font-bold transition-all flex items-center justify-center border border-white/10 backdrop-blur-md disabled:opacity-50 shrink-0"
-            title="Skanuj Kadr"
-          >
-            <Camera className="w-4 h-4 text-emerald-400" />
-          </button>
+        {/* Stan rozłączenia lub błędu */}
+        {(connState === 'disconnected' || connState === 'error') && !isSavingReport && (
+          <div className="relative z-20 max-w-sm mx-4 bg-slate-900/95 border border-amber-500/40 rounded-3xl p-5 text-center space-y-3 backdrop-blur-xl">
+            <AlertTriangle className="w-8 h-8 text-amber-400 mx-auto" />
+            <p className="text-xs text-slate-200 leading-relaxed">
+              {errorMsg || 'Połączenie z Gemini 4 Live zostało zakończone.'}
+            </p>
+            <div className="flex gap-2 justify-center pt-1">
+              <button
+                type="button"
+                onClick={() => startLiveSession({ isReconnect: true })}
+                className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold"
+              >
+                Połącz ponownie
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveReport}
+                disabled={isSavingReport}
+                className="px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold"
+              >
+                Zapisz protokół
+              </button>
+            </div>
+          </div>
+        )}
 
-          {/* Zapisz Raport Button */}
-          <button
-            type="button"
-            onClick={handleSaveReport}
-            disabled={isSavingReport}
-            className="py-3 px-4 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white rounded-2xl text-xs font-extrabold transition-all flex items-center justify-center space-x-1.5 shadow-lg shadow-emerald-950/50 disabled:opacity-50 shrink-0"
-          >
-            {isSavingReport ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <FileText className="w-4 h-4" />
+        {/* Komunikat błędu na górze podczas aktywnej sesji */}
+        {errorMsg && connState === 'live' && (
+          <div className="absolute top-3 left-4 right-4 z-30 bg-rose-900/90 border border-rose-500 text-rose-100 px-3.5 py-2.5 rounded-2xl text-xs font-semibold backdrop-blur-md flex items-center justify-between gap-2">
+            <span>⚠️ {errorMsg}</span>
+            <button type="button" onClick={() => setErrorMsg(null)}>
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {/* Toast narzędzi AI / statusu nagrywania */}
+        {toastMsg && (
+          <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 max-w-[92%] bg-slate-900/90 border border-emerald-400/50 text-emerald-100 px-4 py-2 rounded-full text-xs font-bold shadow-xl backdrop-blur-md whitespace-nowrap overflow-hidden text-ellipsis">
+            {toastMsg}
+          </div>
+        )}
+
+        {/* Baner: Kamera wstrzymana dla AI (oszczędzanie tokenów) */}
+        {connState === 'live' && isCameraPausedForAI && activeDrawer === 'none' && (
+          <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20 bg-amber-950/85 border border-amber-500/50 text-amber-200 px-3.5 py-1.5 rounded-full text-[11px] font-bold backdrop-blur-md flex items-center gap-1.5">
+            <VideoOff className="w-3.5 h-3.5 text-amber-400" />
+            <span>Kamera wstrzymana dla AI (tylko głos)</span>
+          </div>
+        )}
+
+        {/* Napisy na żywo + wskaźnik mówienia/słuchania */}
+        {connState === 'live' && activeDrawer === 'none' && !isSavingReport && (
+          <div className="absolute bottom-3 left-4 right-4 z-20 space-y-2 pointer-events-none">
+            <div className="flex items-center justify-center">
+              <div
+                className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full backdrop-blur-md border text-[11px] font-bold transition-all ${
+                  isSpeaking
+                    ? 'bg-cyan-950/80 border-cyan-400/60 text-cyan-200 shadow-[0_0_24px_rgba(34,211,238,0.35)]'
+                    : isMicMuted
+                      ? 'bg-rose-950/75 border-rose-500/50 text-rose-200'
+                      : 'bg-black/65 border-emerald-400/40 text-emerald-200'
+                }`}
+              >
+                {isSpeaking ? (
+                  <>
+                    <Volume2 className="w-3.5 h-3.5 animate-pulse text-cyan-300" />
+                    <span>Gemini mówi (możesz przerwać głosem)</span>
+                  </>
+                ) : isMicMuted ? (
+                  <>
+                    <MicOff className="w-3.5 h-3.5 text-rose-300" />
+                    <span>Mikrofon wyciszony</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="flex items-end gap-0.5 h-3">
+                      {[0.4, 0.9, 1, 0.7].map((f, idx) => (
+                        <span
+                          key={idx}
+                          style={{
+                            height: `${Math.max(3, Math.round((micLevel / 100) * 12 * f))}px`,
+                          }}
+                          className="w-1 bg-emerald-400 rounded-full transition-all duration-75"
+                        />
+                      ))}
+                    </span>
+                    <span>
+                      {isCameraPausedForAI
+                        ? 'Słucham (wideo AI wstrzymane)...'
+                        : 'Słucham i obserwuję (0,5 fps)...'}
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {liveUserSubtitle && (
+              <div className="bg-black/70 backdrop-blur-md border border-white/10 px-3.5 py-2 rounded-2xl text-xs text-amber-200 font-medium line-clamp-2">
+                <strong className="text-amber-300">Ty:</strong> {liveUserSubtitle}
+              </div>
             )}
-            <span className="hidden sm:inline">Zapisz Raport</span>
-          </button>
-        </form>
 
+            {liveAiSubtitle && (
+              <div className="bg-slate-900/85 backdrop-blur-md border border-cyan-500/35 px-3.5 py-2.5 rounded-2xl text-xs sm:text-sm text-cyan-100 font-medium shadow-xl line-clamp-3">
+                <strong className="text-cyan-300">Gemini Live:</strong> {liveAiSubtitle}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ── Szuflada: Checklista Przeglądu Technicznego ─────────────────────── */}
+        {activeDrawer === 'checklist' && (
+          <div className="absolute inset-x-3 top-3 bottom-3 z-30 bg-slate-950/92 backdrop-blur-xl border border-white/15 rounded-3xl flex flex-col overflow-hidden">
+            <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
+                  <ClipboardCheck className="w-4 h-4 text-emerald-400" />
+                  Checklista Przeglądu ({checkedCount}/{checklist.length})
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  AI aktualizuje punkty na żywo — możesz też kliknąć punkt ręcznie.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveDrawer('none')}
+                className="p-1.5 rounded-full bg-white/10 hover:bg-white/20"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-3 space-y-2">
+              {checklist.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => cycleChecklistStatus(item.id)}
+                  className={`w-full text-left p-3 rounded-2xl border transition-all ${
+                    item.status === 'ok'
+                      ? 'bg-emerald-950/60 border-emerald-500/40'
+                      : item.status === 'issue'
+                        ? 'bg-rose-950/60 border-rose-500/50'
+                        : item.status === 'na'
+                          ? 'bg-slate-900/60 border-slate-700 opacity-60'
+                          : 'bg-slate-900/80 border-white/10'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-bold text-white">{item.section}</div>
+                      <div className="text-[11px] text-slate-300 mt-0.5">{item.label}</div>
+                      {item.notes && (
+                        <div className="text-[11px] text-amber-300 mt-1 italic">{item.notes}</div>
+                      )}
+                    </div>
+                    <span className="text-xs font-bold shrink-0 px-2 py-0.5 rounded-full bg-black/40">
+                      {item.status === 'ok'
+                        ? '✅ OK'
+                        : item.status === 'issue'
+                          ? '⚠️ Uwagi'
+                          : item.status === 'na'
+                            ? '➖ N/D'
+                            : '⬜ Oczekuje'}
+                    </span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* ── Szuflada: Zarejestrowane Usterki, Zdjęcia i Zużycie ────────────── */}
+        {activeDrawer === 'defects' && (
+          <div className="absolute inset-x-3 top-3 bottom-3 z-30 bg-slate-950/92 backdrop-blur-xl border border-white/15 rounded-3xl flex flex-col overflow-hidden">
+            <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
+                  <ShieldAlert className="w-4 h-4 text-rose-400" />
+                  Usterki ({defects.length}) i Zdjęcia ({photos.length})
+                </h3>
+                <p className="text-[11px] text-amber-300 font-mono">
+                  Zużycie: {usageSummary.total_tokens.toLocaleString('pl-PL')} tok. • ~
+                  {usageSummary.estimated_cost_pln.toFixed(2)} zł (${usageSummary.estimated_cost_usd.toFixed(3)})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveDrawer('none')}
+                className="p-1.5 rounded-full bg-white/10 hover:bg-white/20"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-3 space-y-3">
+              {defects.length === 0 && photos.length === 0 && (
+                <div className="text-center text-xs text-slate-400 py-10">
+                  Brak zarejestrowanych usterek ani zdjęć. Powiedz np. „Zanotuj pęknięcie przy oknie” lub kliknij przycisk aparatu.
+                </div>
+              )}
+
+              {defects.map((d) => (
+                <div
+                  key={d.id}
+                  className="p-3 rounded-2xl bg-rose-950/40 border border-rose-500/40 space-y-2"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-bold text-white">
+                        {d.title}{' '}
+                        <span className="text-rose-300 font-normal">• {d.room}</span>
+                      </div>
+                      <div className="text-[11px] text-slate-300 mt-0.5">{d.description}</div>
+                      {d.recommendation && (
+                        <div className="text-[11px] text-emerald-300 mt-1">
+                          Zalecenie: {d.recommendation}
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setDefects((prev) => prev.filter((x) => x.id !== d.id))}
+                      className="text-slate-400 hover:text-rose-300 p-1"
+                      title="Usuń usterkę"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  {d.photo_url && (
+                    <img
+                      src={d.photo_url}
+                      alt={d.title}
+                      className="w-full max-h-40 object-cover rounded-xl border border-white/10"
+                    />
+                  )}
+                </div>
+              ))}
+
+              {photos.length > 0 && (
+                <div className="space-y-2 pt-2 border-t border-white/10">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    Dodatkowe zdjęcia dowodowe ({photos.length})
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {photos.map((p) => (
+                      <div
+                        key={p.id}
+                        className="relative rounded-xl overflow-hidden border border-white/15 bg-black"
+                      >
+                        <img
+                          src={p.url}
+                          alt={p.caption}
+                          className="w-full h-28 object-cover"
+                        />
+                        <div className="px-2 py-1 text-[10px] text-slate-200 truncate bg-black/75">
+                          {p.caption}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setPhotos((prev) => prev.filter((x) => x.id !== p.id))}
+                          className="absolute top-1 right-1 p-1 rounded-full bg-black/75 text-white"
+                          title="Usuń zdjęcie"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
+      {/* ── Dolny pasek sterowania podczas sesji ────────────────────────────── */}
+      {connState !== 'setup' && (
+        <div className="relative z-30 px-3 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-gradient-to-t from-black via-black/95 to-transparent space-y-2">
+          {/* Opcjonalne pole tekstowe */}
+          <form onSubmit={handleSendText} className="flex items-center gap-2">
+            <div className="relative flex-1">
+              <input
+                type="text"
+                value={inputText}
+                onChange={(e) => setInputText(e.target.value)}
+                placeholder="Lub dopisz pytanie / adres tekstem..."
+                disabled={connState !== 'live' || isSavingReport}
+                className="w-full py-2 pl-3.5 pr-9 bg-slate-900/90 border border-white/15 rounded-2xl text-xs text-white placeholder-slate-400 focus:outline-none focus:border-emerald-400 select-text"
+              />
+              <button
+                type="submit"
+                disabled={!inputText.trim() || connState !== 'live' || isSavingReport}
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-35 text-white rounded-xl"
+              >
+                <Send className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </form>
+
+          {/* Główne przyciski akcji na żywo */}
+          <div className="flex items-center gap-1.5">
+            {/* Wycisz mikrofon */}
+            <button
+              type="button"
+              onClick={toggleMicMute}
+              disabled={connState !== 'live' || isSavingReport}
+              className={`p-2.5 rounded-2xl font-bold text-xs flex items-center justify-center border transition-all active:scale-95 ${
+                isMicMuted
+                  ? 'bg-rose-600/85 border-rose-400 text-white'
+                  : 'bg-white/15 border-white/15 text-white hover:bg-white/25'
+              }`}
+              title={isMicMuted ? 'Odcisz mikrofon' : 'Wycisz mikrofon'}
+            >
+              {isMicMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4 text-emerald-400" />}
+            </button>
+
+            {/* Optymalizacja #3: Pauza kamery dla AI */}
+            <button
+              type="button"
+              onClick={toggleCameraForAI}
+              disabled={connState !== 'live' || isSavingReport}
+              className={`p-2.5 rounded-2xl font-bold text-xs flex items-center justify-center border transition-all active:scale-95 ${
+                isCameraPausedForAI
+                  ? 'bg-amber-500/85 border-amber-300 text-slate-950'
+                  : 'bg-white/15 border-white/15 text-white hover:bg-white/25'
+              }`}
+              title={
+                isCameraPausedForAI
+                  ? 'Wznów wysyłanie obrazu do AI'
+                  : 'Wstrzymaj obraz dla AI (oszczędzanie tokenów)'
+              }
+            >
+              {isCameraPausedForAI ? <VideoOff className="w-4 h-4" /> : <Video className="w-4 h-4 text-cyan-300" />}
+            </button>
+
+            {/* Pauza / Wznów archiwalne nagrywanie wideo */}
+            <button
+              type="button"
+              onClick={toggleArchivePause}
+              disabled={connState !== 'live' || isSavingReport}
+              className={`px-2.5 py-2.5 rounded-2xl font-extrabold text-[11px] flex items-center justify-center gap-1 border transition-all active:scale-95 shrink-0 ${
+                recState === 'recording'
+                  ? 'bg-rose-600/90 border-rose-400 text-white'
+                  : recState === 'paused'
+                    ? 'bg-amber-500 border-amber-300 text-slate-950'
+                    : 'bg-white/15 border-white/15 text-white hover:bg-white/25'
+              }`}
+              title={
+                recState === 'recording'
+                  ? 'Pauzuj archiwalne nagrywanie wideo'
+                  : recState === 'paused'
+                    ? 'Wznów archiwalne nagrywanie wideo'
+                    : 'Włącz archiwalne nagrywanie wideo'
+              }
+            >
+              {recState === 'recording' ? (
+                <>
+                  <Pause className="w-3.5 h-3.5" />
+                  <span className="hidden xs:inline">Pauza</span>
+                </>
+              ) : recState === 'paused' ? (
+                <>
+                  <Play className="w-3.5 h-3.5" />
+                  <span className="hidden xs:inline">Wznów</span>
+                </>
+              ) : (
+                <>
+                  <span className="w-2.5 h-2.5 rounded-full bg-rose-500" />
+                  <span>REC</span>
+                </>
+              )}
+            </button>
+
+            {/* Ręczne zdjęcie dowodowe */}
+            <button
+              type="button"
+              onClick={handleManualPhoto}
+              disabled={connState !== 'live' || isSavingReport}
+              className="px-3 py-2.5 rounded-2xl bg-white text-slate-950 font-extrabold text-xs flex items-center justify-center gap-1 shadow-lg active:scale-95 transition-all disabled:opacity-40 shrink-0"
+              title="Zrób zdjęcie dowodowe (zapis w chmurze)"
+            >
+              <Camera className="w-4 h-4 text-blue-600" />
+              <span className="hidden sm:inline">Zdjęcie</span>
+            </button>
+
+            {/* Zakończ i Zapisz Protokół + archiwum wideo */}
+            <button
+              type="button"
+              onClick={handleSaveReport}
+              disabled={isSavingReport}
+              className="flex-1 py-2.5 px-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 shadow-lg active:scale-95 transition-all disabled:opacity-50"
+            >
+              {isSavingReport ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4" />
+              )}
+              <span>{isSavingReport ? 'Zapis...' : 'Zakończ i Zapisz'}</span>
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

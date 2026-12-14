@@ -898,6 +898,191 @@ export async function sendLiveInspectionFrame(data: {
   return response.json();
 }
 
+// ─── Prawdziwe Gemini 4 Live API (Ephemeral Token + Zdjęcia + Protokół) ─────
+
+export interface LiveTokenResponse {
+  token: string;
+  model: string;
+  expires_at: string;
+  new_session_expires_at: string;
+}
+
+export interface LiveChecklistItemPayload {
+  id: string;
+  section: string;
+  label: string;
+  status: "pending" | "ok" | "issue" | "na";
+  notes?: string;
+}
+
+export interface LiveDefectPayload {
+  id: string;
+  room: string;
+  category: string;
+  severity: "low" | "medium" | "high" | "critical";
+  title: string;
+  description: string;
+  recommendation?: string;
+  photo_url?: string;
+  timestamp: string;
+}
+
+export interface LiveEvidencePhotoPayload {
+  id: string;
+  room?: string;
+  caption: string;
+  url: string;
+  timestamp: string;
+}
+
+export interface LiveTranscriptTurnPayload {
+  role: "user" | "assistant";
+  text: string;
+  time: string;
+}
+
+export interface LiveUsageSummary {
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  estimated_cost_usd: number;
+  estimated_cost_pln: number;
+}
+
+export async function fetchLiveToken(): Promise<LiveTokenResponse> {
+  const headers = await getAuthHeaders();
+  const response = await fetch(`${API_URL}/api/v1/live/token`, {
+    method: "POST",
+    headers,
+  });
+  if (!response.ok) {
+    let detail = `Nie udało się uzyskać tokenu Gemini Live (${response.status})`;
+    try {
+      const errData = await response.json();
+      if (errData?.detail?.message) detail = errData.detail.message;
+    } catch {}
+    throw new Error(detail);
+  }
+  return response.json();
+}
+
+export async function uploadLiveInspectionPhoto(
+  blob: Blob,
+  caption: string = "Zdjęcie z przeglądu"
+): Promise<{ url: string; caption: string }> {
+  const headers = await getAuthHeaders(true);
+  const formData = new FormData();
+  formData.append("file", blob, `inspection_${Date.now()}.jpg`);
+  formData.append("caption", caption);
+
+  const response = await fetch(`${API_URL}/api/v1/live/photo`, {
+    method: "POST",
+    headers,
+    body: formData,
+  });
+  if (!response.ok) {
+    let detail = `Błąd zapisu zdjęcia z przeglądu (${response.status})`;
+    try {
+      const errData = await response.json();
+      if (errData?.detail?.message) detail = errData.detail.message;
+    } catch {}
+    throw new Error(detail);
+  }
+  return response.json();
+}
+
+export async function uploadLiveArchiveVideo(
+  file: Blob
+): Promise<{ media_url: string; media_type: string }> {
+  if (!file || file.size === 0) {
+    throw new Error("Archiwalny plik wideo jest pusty (0 B).");
+  }
+  const cleanMime = (file.type || "video/mp4").split(";")[0].trim() || "video/mp4";
+  const ext = cleanMime.includes("webm") ? "webm" : cleanMime.includes("quicktime") ? "mov" : "mp4";
+  const fileName = `live_inspection_${Date.now()}.${ext}`;
+
+  // Dla nagrań >20 MB używamy bezpośredniego Signed PUT URL do Firebase Storage (omija limit 32 MiB Cloud Run)
+  if (file.size > 20 * 1024 * 1024) {
+    const jsonHeaders = await getAuthHeaders(false);
+    const urlResp = await fetch(`${API_URL}/api/v1/notes/video/upload-url`, {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({ filename: fileName, content_type: cleanMime }),
+    });
+    if (!urlResp.ok) {
+      throw new Error(`Nie udało się przygotować zapisu dużego archiwum wideo (${urlResp.status}).`);
+    }
+    const { upload_url, blob_path, content_type } = await urlResp.json();
+
+    const putResp = await fetch(upload_url, {
+      method: "PUT",
+      headers: { "Content-Type": content_type || cleanMime },
+      body: file,
+    });
+    if (!putResp.ok) {
+      throw new Error(`Błąd wysyłania archiwalnego wideo do chmury (${putResp.status}).`);
+    }
+
+    const pubResp = await fetch(`${API_URL}/api/v1/live/video-public`, {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({ blob_path, content_type: content_type || cleanMime }),
+    });
+    if (!pubResp.ok) {
+      throw new Error(`Błąd finalizacji archiwalnego wideo (${pubResp.status}).`);
+    }
+    return pubResp.json();
+  }
+
+  const headers = await getAuthHeaders(true);
+  const formData = new FormData();
+  formData.append("file", file, fileName);
+
+  const response = await fetch(`${API_URL}/api/v1/live/video`, {
+    method: "POST",
+    headers,
+    body: formData,
+  });
+  if (!response.ok) {
+    let detail = `Błąd zapisu archiwalnego wideo (${response.status})`;
+    try {
+      const errData = await response.json();
+      if (errData?.detail?.message) detail = errData.detail.message;
+    } catch {}
+    throw new Error(detail);
+  }
+  return response.json();
+}
+
+export async function saveLiveInspectionReport(payload: {
+  property_label?: string;
+  checklist: LiveChecklistItemPayload[];
+  defects: LiveDefectPayload[];
+  photos: LiveEvidencePhotoPayload[];
+  transcript: LiveTranscriptTurnPayload[];
+  duration_seconds?: number;
+  is_real_estate?: boolean;
+  media_url?: string;
+  media_type?: string;
+  usage_summary?: LiveUsageSummary;
+}): Promise<Note> {
+  const headers = await getAuthHeaders();
+  const response = await fetch(`${API_URL}/api/v1/live/report`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    let detail = `Błąd zapisywania protokołu przeglądu (${response.status})`;
+    try {
+      const errData = await response.json();
+      if (errData?.detail?.message) detail = errData.detail.message;
+    } catch {}
+    throw new Error(detail);
+  }
+  return response.json();
+}
+
 export function resolveAgentOSPropertyUrl(
   propertyId?: string | null,
   rawUrl?: string | null

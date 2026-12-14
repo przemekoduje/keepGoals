@@ -140,6 +140,21 @@ def finalize_cloud_upload(blob_path: str, local_filename: str) -> tuple[str, str
     return blob.public_url, filepath, file_bytes
 
 
+def make_blob_public_only(blob_path: str) -> str:
+    """
+    Upublicznia plik wideo wysłany bezpośrednio przez Signed PUT URL bez pobierania go na Cloud Run
+    (idealne dla długich archiwalnych nagrań wideo z sesji Gemini Live).
+    """
+    bucket = _get_bucket()
+    if not bucket:
+        raise RuntimeError("Firebase Storage bucket nie jest skonfigurowany.")
+    blob = bucket.blob(blob_path)
+    if not blob.exists():
+        raise FileNotFoundError(f"Plik {blob_path} nie został znaleziony w Firebase Storage.")
+    blob.make_public()
+    return blob.public_url
+
+
 def sync_media_to_cloud_bg(
     note_id: str,
     uid: str,

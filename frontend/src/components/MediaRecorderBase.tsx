@@ -555,9 +555,10 @@ export const MediaRecorderBase: React.FC<MediaRecorderBaseProps> = ({
   // RENDER
   // ═══════════════════════════════════════════════════════════════════════════
 
-  if (isOpenExternal !== undefined && !isOpen) return null;
+  if (isOpenExternal !== undefined && !isOpen && !isLiveInspectorOpen) return null;
 
   return (
+    <>
     <div className="fixed bottom-6 right-6 flex-col items-end z-50 flex md:hidden">
       {isOpen && (
         <div className={`bg-white dark:bg-slate-800 shadow-xl border border-slate-100 dark:border-slate-700 p-4 mb-4 flex flex-col animate-in slide-in-from-bottom-5 transition-all duration-300 ${isVideoExpanded ? 'fixed inset-0 w-full h-full z-[100] m-0 rounded-none' : 'w-72 rounded-3xl'}`}>
@@ -715,7 +716,12 @@ export const MediaRecorderBase: React.FC<MediaRecorderBaseProps> = ({
           {recordState === 'inactive' && (
             <div className="flex flex-col space-y-2">
               <button
-                onClick={() => { setIsOpen(false); setIsLiveInspectorOpen(true); }}
+                type="button"
+                onClick={() => {
+                  cleanupAudioWarmup();
+                  setIsOpen(false);
+                  setIsLiveInspectorOpen(true);
+                }}
                 className="w-full py-3 bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-500 hover:to-teal-600 text-white rounded-xl text-xs font-extrabold shadow-md transition-all flex items-center justify-center space-x-2 active:scale-95"
               >
                 <Eye className="w-4 h-4 text-emerald-200" />
@@ -799,17 +805,8 @@ export const MediaRecorderBase: React.FC<MediaRecorderBaseProps> = ({
         </div>
       )}
 
-      {/* Dedykowany tryb inspekcji na żywo Gemini Live */}
-      <GeminiLiveInspector
-        isOpen={isLiveInspectorOpen}
-        onClose={() => setIsLiveInspectorOpen(false)}
-        onReportCreated={() => {
-          if (onUploadSuccess) onUploadSuccess();
-        }}
-      />
-
       {/* Przycisk aktywacji panelu (tylko gdy komponent nie jest sterowany z zewnątrz) */}
-      {!isOpen && isOpenExternal === undefined && (
+      {!isOpen && !isLiveInspectorOpen && isOpenExternal === undefined && (
         <button
           onClick={() => { setIsOpen(true); setMode('audio'); }}
           className="w-14 h-14 bg-[#143109] text-[#F7F7F7] hover:scale-105 transition-transform duration-200 rounded-full shadow-lg flex items-center justify-center border-2 border-white dark:border-slate-800"
@@ -820,5 +817,18 @@ export const MediaRecorderBase: React.FC<MediaRecorderBaseProps> = ({
         </button>
       )}
     </div>
+
+    {/* Dedykowany tryb inspekcji na żywo Gemini 4 Live (poza md:hidden, żeby obrót telefonu go nie ukrywał!) */}
+    <GeminiLiveInspector
+      isOpen={isLiveInspectorOpen}
+      onClose={() => {
+        setIsLiveInspectorOpen(false);
+        if (onCloseExternal) onCloseExternal();
+      }}
+      onReportCreated={() => {
+        if (onUploadSuccess) onUploadSuccess();
+      }}
+    />
+    </>
   );
 };
