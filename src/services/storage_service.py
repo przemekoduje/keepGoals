@@ -155,6 +155,103 @@ def make_blob_public_only(blob_path: str) -> str:
     return blob.public_url
 
 
+def upload_source_file_sync(
+    file_bytes: bytes,
+    filename: str,
+    content_type: str = "application/octet-stream",
+) -> tuple[str | None, str, str]:
+    """
+    Synchroniczny zapis pliku źródłowego (PDF, DOCX, zdjęcie, TXT) do Firebase Storage.
+    Zwraca (public_url, clean_mime, blob_path).
+    """
+    clean_mime = (content_type or "application/octet-stream").split(";")[0].strip() or "application/octet-stream"
+    blob_path = f"uploads/sources/{filename}"
+    try:
+        bucket = _get_bucket()
+        if not bucket:
+            print("[Storage Sync] Brak zainicjalizowanego bucketu Firebase Storage dla pliku źródłowego.")
+            return None, clean_mime, blob_path
+
+        blob = bucket.blob(blob_path)
+        blob.upload_from_string(file_bytes, content_type=clean_mime)
+        blob.make_public()
+        cloud_url = blob.public_url
+        print(f"[Storage Sync] Zapisano plik źródłowy w Firebase Storage: {cloud_url}")
+        return cloud_url, clean_mime, blob_path
+    except Exception as e:
+        print(f"[Storage Sync] Błąd uploadu pliku źródłowego do Firebase Storage ({e}).")
+        return None, clean_mime, blob_path
+
+
+def generate_signed_source_upload_url(filename: str, content_type: str) -> tuple[str, str, str]:
+    """
+    Generuje podpisany URL PUT (v4) do bezpośredniego uploadu dużych plików źródłowych (>20 MB, np. projekty PDF).
+    Zwraca (signed_put_url, public_url, blob_path).
+    """
+    bucket = _get_bucket()
+    if not bucket:
+        raise RuntimeError("Firebase Storage bucket nie jest skonfigurowany.")
+
+    clean_mime = (content_type or "application/pdf").split(";")[0].strip() or "application/pdf"
+    blob_path = f"uploads/sources/{filename}"
+    blob = bucket.blob(blob_path)
+    signed_url = blob.generate_signed_url(
+        version="v4",
+        expiration=timedelta(minutes=20),
+        method="PUT",
+        content_type=clean_mime,
+    )
+    public_url = f"https://storage.googleapis.com/{bucket.name}/{blob_path}"
+    return signed_url, public_url, blob_path
+
+
+def download_source_bytes(blob_path: str | None = None, fallback_url: str | None = None) -> bytes | None:
+    """
+    Pobiera binarną zawartość pliku źródłowego z Firebase Storage (lub lokalnego /uploads / URL)
+    na potrzeby multimodalnej analizy przez Google Gemini.
+    """
+    if blob_path:
+        try:
+            bucket = _get_bucket()
+            if bucket:
+                blob = bucket.blob(blob_path)
+                if blob.exists():
+                    return blob.download_as_bytes()
+        except Exception as e:
+            print(f"[Storage] Błąd pobierania bloba {blob_path}: {e}")
+
+    if fallback_url:
+        if fallback_url.startswith("/uploads/"):
+            local_path = "." + fallback_url
+            if os.path.exists(local_path):
+                with open(local_path, "rb") as f:
+                    return f.read()
+        elif fallback_url.startswith("http"):
+            try:
+                import urllib.request
+                with urllib.request.urlopen(fallback_url, timeout=30) as resp:
+                    return resp.read()
+            except Exception as e:
+                print(f"[Storage] Błąd pobierania URL {fallback_url}: {e}")
+    return None
+
+
+def delete_blob_if_exists(blob_path: str | None) -> None:
+    """Usuwa plik z Firebase Storage, jeśli istnieje."""
+    if not blob_path:
+        return
+    try:
+        bucket = _get_bucket()
+        if not bucket:
+            return
+        blob = bucket.blob(blob_path)
+        if blob.exists():
+            blob.delete()
+            print(f"[Storage] Usunięto blob: {blob_path}")
+    except Exception as e:
+        print(f"[Storage] Nie udało się usunąć bloba {blob_path}: {e}")
+
+
 def sync_media_to_cloud_bg(
     note_id: str,
     uid: str,

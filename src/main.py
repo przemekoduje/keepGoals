@@ -9,6 +9,7 @@ from src.routers.users import router as users_router
 from src.routers.projects import router as projects_router
 from src.routers.goals import router as goals_router
 from src.routers.live import router as live_router
+from src.routers.sources import router as sources_router
 
 app = FastAPI(title="KeepGoals API")
 
@@ -37,4 +38,5 @@ app.include_router(users_router)
 app.include_router(projects_router)
 app.include_router(goals_router)
 app.include_router(live_router)
+app.include_router(sources_router)
 

@@ -604,13 +604,17 @@ def ai_chat_note(
             detail={"message": f"Notatka o ID {note_id} nie została znaleziona."}
         )
     
+    from src.routers.sources import build_sources_text_context
+    sources_ctx = build_sources_text_context(db, uid, note_id)
+
     ai_response = chat_with_ai_about_note(
         note_content=note["content"], 
         chat_history=chat_request.messages,
         media_url=note.get("media_url"),
         media_type=note.get("media_type"),
         events=note.get("events"),
-        raw_transcript=note.get("raw_transcript")
+        raw_transcript=note.get("raw_transcript"),
+        sources_context=sources_ctx,
     )
     return {"response": ai_response}
 

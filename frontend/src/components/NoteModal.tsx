@@ -41,14 +41,37 @@ import {
   Images,
   Download,
   ArrowUpRight,
+  FileCheck2,
+  FolderOpen,
 } from "lucide-react";
 import { MarkdownRenderer, extractDocumentHeadings } from "./MarkdownRenderer";
 import { NoteAIChatModal } from "./NoteAIChatModal";
 import { HandoffModal } from "./HandoffModal";
 import { AgentOSExportModal } from "./AgentOSExportModal";
+import { NoteSourcesPanel } from "./NoteSourcesPanel";
+import type { GenerateProtocolOptions } from "./NoteSourcesPanel";
+import { GeneratedDocumentsView } from "./GeneratedDocumentsView";
 import { useAuth } from "../context/AuthContext";
-import { resolveAgentOSPropertyUrl, sendNoteEmail } from "../services/api";
-import type { Note, Project } from "../services/api";
+import {
+  resolveAgentOSPropertyUrl,
+  sendNoteEmail,
+  fetchNoteSources,
+  uploadNoteSourceFile,
+  updateNoteSourceFile,
+  deleteNoteSourceFile,
+  fetchGeneratedDocuments,
+  generateFinalDocument,
+  updateGeneratedDocument,
+  deleteGeneratedDocument,
+} from "../services/api";
+import type {
+  Note,
+  Project,
+  NoteSourceFile,
+  SourceCategory,
+  SourceScope,
+  GeneratedDocument,
+} from "../services/api";
 
 const API_URL = import.meta.env.VITE_API_URL || "";
 
@@ -73,7 +96,7 @@ interface ExtractedImage {
   alt: string;
 }
 
-type ActiveTab = "document" | "transcript" | "photos" | "events";
+type ActiveTab = "document" | "generated" | "sources" | "transcript" | "photos" | "events";
 
 function extractMarkdownImages(markdown: string): ExtractedImage[] {
   const results: ExtractedImage[] = [];
@@ -189,6 +212,172 @@ export const NoteModal: React.FC<NoteModalProps> = ({
 
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [customLightboxImage, setCustomLightboxImage] = useState<ExtractedImage | null>(null);
+
+  // Left panel sources & AI-generated final documents
+  const [noteSources, setNoteSources] = useState<NoteSourceFile[]>([]);
+  const [globalTemplates, setGlobalTemplates] = useState<NoteSourceFile[]>([]);
+  const [isLoadingSources, setIsLoadingSources] = useState(true);
+  const [isUploadingSource, setIsUploadingSource] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+
+  const [generatedDocs, setGeneratedDocs] = useState<GeneratedDocument[]>([]);
+  const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
+  const [isGeneratingDoc, setIsGeneratingDoc] = useState(false);
+  const [generateError, setGenerateError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setIsLoadingSources(true);
+    setUploadError(null);
+    setGenerateError(null);
+
+    Promise.all([
+      fetchNoteSources(note.id).catch(() => ({ note_sources: [], global_templates: [] })),
+      fetchGeneratedDocuments(note.id).catch(() => []),
+    ]).then(([sourcesRes, docsRes]) => {
+      if (cancelled) return;
+      setNoteSources(sourcesRes.note_sources || []);
+      setGlobalTemplates(sourcesRes.global_templates || []);
+      setGeneratedDocs(docsRes || []);
+      setSelectedDocId((docsRes && docsRes[0]?.id) || null);
+      setIsLoadingSources(false);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [note.id]);
+
+  const handleUploadSourceFiles = async (files: FileList | File[], scope: SourceScope) => {
+    const list = Array.from(files);
+    if (list.length === 0) return;
+    setIsUploadingSource(true);
+    setUploadError(null);
+    try {
+      for (const file of list) {
+        const created = await uploadNoteSourceFile(note.id, file, {
+          scope,
+          category: scope === "global_template" ? "template" : undefined,
+        });
+        if (created.scope === "global_template") {
+          setGlobalTemplates((prev) => [created, ...prev]);
+        } else {
+          setNoteSources((prev) => [created, ...prev]);
+        }
+      }
+    } catch (err: any) {
+      setUploadError(err?.message || "Nie udało się przesłać pliku.");
+    } finally {
+      setIsUploadingSource(false);
+    }
+  };
+
+  const handleToggleSourceInclude = async (source: NoteSourceFile) => {
+    const nextVal = !source.include_in_ai;
+    const applyLocal = (list: NoteSourceFile[]) =>
+      list.map((s) => (s.id === source.id ? { ...s, include_in_ai: nextVal } : s));
+
+    if (source.scope === "global_template") setGlobalTemplates(applyLocal);
+    else setNoteSources(applyLocal);
+
+    try {
+      await updateNoteSourceFile(note.id, source.id, source.scope, { include_in_ai: nextVal });
+    } catch (err) {
+      console.error("Błąd przełączania źródła AI:", err);
+    }
+  };
+
+  const handleChangeSourceCategory = async (source: NoteSourceFile, category: SourceCategory) => {
+    const applyLocal = (list: NoteSourceFile[]) =>
+      list.map((s) => (s.id === source.id ? { ...s, category } : s));
+
+    if (source.scope === "global_template") setGlobalTemplates(applyLocal);
+    else setNoteSources(applyLocal);
+
+    try {
+      await updateNoteSourceFile(note.id, source.id, source.scope, { category });
+    } catch (err) {
+      console.error("Błąd zmiany kategorii źródła:", err);
+    }
+  };
+
+  const handleToggleSourceScope = async (source: NoteSourceFile) => {
+    const targetScope: SourceScope =
+      source.scope === "global_template" ? "note" : "global_template";
+    try {
+      const updated = await updateNoteSourceFile(note.id, source.id, source.scope, {
+        scope: targetScope,
+        category: targetScope === "global_template" ? "template" : source.category,
+      });
+      if (source.scope === "global_template") {
+        setGlobalTemplates((prev) => prev.filter((s) => s.id !== source.id));
+        setNoteSources((prev) => [updated, ...prev]);
+      } else {
+        setNoteSources((prev) => prev.filter((s) => s.id !== source.id));
+        setGlobalTemplates((prev) => [updated, ...prev]);
+      }
+    } catch (err) {
+      console.error("Błąd przenoszenia źródła:", err);
+    }
+  };
+
+  const handleDeleteSourceFile = async (source: NoteSourceFile) => {
+    try {
+      await deleteNoteSourceFile(note.id, source.id, source.scope);
+      if (source.scope === "global_template") {
+        setGlobalTemplates((prev) => prev.filter((s) => s.id !== source.id));
+      } else {
+        setNoteSources((prev) => prev.filter((s) => s.id !== source.id));
+      }
+    } catch (err) {
+      console.error("Błąd usuwania źródła:", err);
+    }
+  };
+
+  const handleGenerateAnnualProtocol = async (options: GenerateProtocolOptions) => {
+    setIsGeneratingDoc(true);
+    setGenerateError(null);
+    setIsEditing(false);
+    setActiveTab("generated");
+    try {
+      const createdDoc = await generateFinalDocument(note.id, {
+        document_type: "annual_building_inspection",
+        source_ids: noteSources.filter((s) => s.include_in_ai).map((s) => s.id),
+        global_template_ids: globalTemplates.filter((t) => t.include_in_ai).map((t) => t.id),
+        inspector_name: options.inspector_name,
+        license_number: options.license_number,
+        inspection_date: options.inspection_date,
+        property_address: options.property_address,
+        custom_instructions: options.custom_instructions,
+      });
+      setGeneratedDocs((prev) => [createdDoc, ...prev]);
+      setSelectedDocId(createdDoc.id);
+      setActiveTab("generated");
+    } catch (err: any) {
+      setGenerateError(err?.message || "Nie udało się wygenerować protokołu.");
+    } finally {
+      setIsGeneratingDoc(false);
+    }
+  };
+
+  const handleUpdateGeneratedDoc = async (
+    docId: string,
+    updates: { title?: string; content?: string }
+  ) => {
+    const updated = await updateGeneratedDocument(note.id, docId, updates);
+    setGeneratedDocs((prev) => prev.map((d) => (d.id === docId ? updated : d)));
+  };
+
+  const handleDeleteGeneratedDoc = async (docId: string) => {
+    await deleteGeneratedDocument(note.id, docId);
+    setGeneratedDocs((prev) => {
+      const remaining = prev.filter((d) => d.id !== docId);
+      if (selectedDocId === docId) {
+        setSelectedDocId(remaining[0]?.id || null);
+      }
+      return remaining;
+    });
+  };
 
   const readingTimeMin = useMemo(() => {
     const plain = note.content
@@ -494,7 +683,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
   const activeLightboxImage =
     lightboxIndex !== null ? extractedImages[lightboxIndex] : customLightboxImage;
 
-  const showTocRail = documentHeadings.length >= 2 && !isEditing;
+  const totalSourcesCount = noteSources.length + globalTemplates.length;
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-white dark:bg-[#191A1A] text-neutral-900 dark:text-neutral-100 overflow-hidden animate-in fade-in duration-150">
@@ -693,55 +882,30 @@ export const NoteModal: React.FC<NoteModalProps> = ({
 
       {/* Full-Width 3-Zone Perplexity Workspace */}
       <div className="flex-1 flex min-h-0 overflow-hidden w-full">
-        {/* LEFT RAIL: Slim Sticky Table of Contents (xl+ desktop when >= 2 headings) */}
-        {showTocRail && (
-          <aside className="hidden xl:flex flex-col w-[230px] shrink-0 border-r border-neutral-200/70 dark:border-neutral-800/80 overflow-y-auto px-4 py-6 bg-white dark:bg-[#191A1A]">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400 dark:text-neutral-500 px-2 mb-3">
-              Spis treści
-            </div>
-            <nav className="space-y-0.5 flex-1">
-              {documentHeadings.map((h) => {
-                const isActive = activeHeadingId === h.id;
-                return (
-                  <button
-                    key={h.id}
-                    type="button"
-                    onClick={() => scrollToHeading(h.id)}
-                    className={`w-full text-left py-1.5 rounded-lg text-[13px] leading-snug transition-colors cursor-pointer truncate ${
-                      h.level === 3 ? "pl-5 pr-2" : "px-2"
-                    } ${
-                      isActive
-                        ? "text-[#20808D] dark:text-[#2AB3C6] font-medium bg-[#20808D]/8"
-                        : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100/70 dark:hover:bg-neutral-800/50"
-                    }`}
-                    title={h.text}
-                  >
-                    {h.text}
-                  </button>
-                );
-              })}
-            </nav>
-
-            {checklistStats.total > 0 && (
-              <div className="mt-6 pt-4 border-t border-neutral-100 dark:border-neutral-800 px-2">
-                <div className="flex items-center justify-between text-xs text-neutral-500 dark:text-neutral-400 mb-1.5">
-                  <span>Lista kontrolna</span>
-                  <span className="font-semibold text-neutral-800 dark:text-neutral-200">
-                    {checklistStats.done}/{checklistStats.total}
-                  </span>
-                </div>
-                <div className="h-1.5 bg-neutral-100 dark:bg-neutral-800 rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-[#20808D] rounded-full transition-all duration-300"
-                    style={{
-                      width: `${Math.round((checklistStats.done / checklistStats.total) * 100)}%`,
-                    }}
-                  />
-                </div>
-              </div>
-            )}
-          </aside>
-        )}
+        {/* LEFT RAIL: Sources for AI + Final Document Generator + Collapsible TOC */}
+        <aside className="hidden lg:flex flex-col w-[275px] xl:w-[300px] shrink-0 border-r border-neutral-200/80 dark:border-neutral-800 bg-[#FAFAFA] dark:bg-[#141515] overflow-hidden">
+          <NoteSourcesPanel
+            noteSources={noteSources}
+            globalTemplates={globalTemplates}
+            isLoadingSources={isLoadingSources}
+            isUploading={isUploadingSource}
+            uploadError={uploadError}
+            onUploadFiles={handleUploadSourceFiles}
+            onToggleInclude={handleToggleSourceInclude}
+            onChangeCategory={handleChangeSourceCategory}
+            onToggleScope={handleToggleSourceScope}
+            onDeleteSource={handleDeleteSourceFile}
+            onPreviewImage={openLightboxBySrc}
+            isGenerating={isGeneratingDoc}
+            generateError={generateError}
+            onGenerateAnnualProtocol={handleGenerateAnnualProtocol}
+            defaultPropertyTitle={note.title || ""}
+            headings={isEditing ? [] : documentHeadings}
+            activeHeadingId={activeHeadingId}
+            onSelectHeading={scrollToHeading}
+            checklistStats={checklistStats}
+          />
+        </aside>
 
         {/* CENTER WORKSPACE: Full-Width Clean Editorial Canvas */}
         <main
@@ -978,7 +1142,53 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                 }`}
               >
                 <FileText className="w-4 h-4" />
-                <span>Dokument</span>
+                <span>Notatka</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setIsEditing(false);
+                  setActiveTab("generated");
+                }}
+                className={`inline-flex items-center gap-2 pb-2.5 text-sm font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+                  activeTab === "generated"
+                    ? "border-[#20808D] text-neutral-900 dark:text-white"
+                    : "border-transparent text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200"
+                }`}
+              >
+                {isGeneratingDoc ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-[#20808D]" />
+                ) : (
+                  <FileCheck2 className="w-4 h-4" />
+                )}
+                <span>Dokumenty AI</span>
+                {generatedDocs.length > 0 && (
+                  <span className="text-xs px-1.5 py-0.5 rounded-full bg-[#20808D]/12 text-[#20808D] dark:text-[#2AB3C6] font-semibold">
+                    {generatedDocs.length}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setIsEditing(false);
+                  setActiveTab("sources");
+                }}
+                className={`lg:hidden inline-flex items-center gap-2 pb-2.5 text-sm font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+                  activeTab === "sources"
+                    ? "border-[#20808D] text-neutral-900 dark:text-white"
+                    : "border-transparent text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200"
+                }`}
+              >
+                <FolderOpen className="w-4 h-4" />
+                <span>Źródła</span>
+                {totalSourcesCount > 0 && (
+                  <span className="text-xs px-1.5 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300">
+                    {totalSourcesCount}
+                  </span>
+                )}
               </button>
 
               {hasTranscript && (
@@ -1346,6 +1556,42 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                     </div>
                   </button>
                 ))}
+              </div>
+            )}
+
+            {/* TAB: AI GENERATED FINAL DOCUMENTS */}
+            {activeTab === "generated" && (
+              <GeneratedDocumentsView
+                documents={generatedDocs}
+                selectedDocId={selectedDocId}
+                onSelectDoc={setSelectedDocId}
+                onUpdateDocument={handleUpdateGeneratedDoc}
+                onDeleteDocument={handleDeleteGeneratedDoc}
+                onImageClick={openLightboxBySrc}
+                isGenerating={isGeneratingDoc}
+              />
+            )}
+
+            {/* TAB: MOBILE SOURCES PANEL */}
+            {activeTab === "sources" && (
+              <div className="lg:hidden -mx-5 sm:-mx-8 bg-[#FAFAFA] dark:bg-[#141515] border-y border-neutral-200/80 dark:border-neutral-800">
+                <NoteSourcesPanel
+                  noteSources={noteSources}
+                  globalTemplates={globalTemplates}
+                  isLoadingSources={isLoadingSources}
+                  isUploading={isUploadingSource}
+                  uploadError={uploadError}
+                  onUploadFiles={handleUploadSourceFiles}
+                  onToggleInclude={handleToggleSourceInclude}
+                  onChangeCategory={handleChangeSourceCategory}
+                  onToggleScope={handleToggleSourceScope}
+                  onDeleteSource={handleDeleteSourceFile}
+                  onPreviewImage={openLightboxBySrc}
+                  isGenerating={isGeneratingDoc}
+                  generateError={generateError}
+                  onGenerateAnnualProtocol={handleGenerateAnnualProtocol}
+                  defaultPropertyTitle={note.title || ""}
+                />
               </div>
             )}
 

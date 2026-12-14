@@ -1,0 +1,1042 @@
+from __future__ import annotations
+
+import base64
+import io
+import json
+import mimetypes
+import re
+import time
+import urllib.error
+import urllib.request
+import uuid
+import xml.etree.ElementTree as ET
+import zipfile
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from pydantic import BaseModel, Field
+
+from src.auth import verify_token
+from src.crud import get_note, get_notes_ref
+from src.database import get_db
+from src.services.ai_service import get_candidate_gemini_keys
+from src.services.storage_service import (
+    delete_blob_if_exists,
+    download_source_bytes,
+    generate_signed_source_upload_url,
+    make_blob_public_only,
+    save_media_file_local,
+    upload_source_file_sync,
+)
+
+router = APIRouter(prefix="/api/v1/notes", tags=["sources"])
+
+VALID_CATEGORIES = {
+    "previous_protocol",
+    "template",
+    "project_pdf",
+    "photo",
+    "other",
+}
+
+CATEGORY_LABELS_PL = {
+    "previous_protocol": "Poprzedni protokół",
+    "template": "Wzór dokumentu",
+    "project_pdf": "Projekt / Dokumentacja PDF",
+    "photo": "Dodatkowe zdjęcie",
+    "other": "Inny załącznik",
+}
+
+DOCUMENT_TYPES = {
+    "annual_building_inspection": {
+        "label": "Roczny protokół przeglądu budowlanego",
+        "subtitle": "Okresowa kontrola roczna (art. 62 ust. 1 pkt 1 Prawa budowlanego)",
+    }
+}
+
+MAX_INLINE_FILE_BYTES = 14 * 1024 * 1024
+MAX_TOTAL_INLINE_BYTES = 18 * 1024 * 1024
+MAX_EXTRACTED_TEXT_CHARS = 45000
+
+
+def _get_note_sources_ref(db, uid: str, note_id: str):
+    return get_notes_ref(db, uid).document(note_id).collection("sources")
+
+
+def _get_global_templates_ref(db, uid: str):
+    return db.collection("users").document(uid).collection("source_templates")
+
+
+def _get_generated_docs_ref(db, uid: str, note_id: str):
+    return get_notes_ref(db, uid).document(note_id).collection("generated_documents")
+
+
+def _serialize_dt(val: Any) -> str:
+    if isinstance(val, datetime):
+        return val.isoformat()
+    if hasattr(val, "isoformat"):
+        return val.isoformat()
+    return str(val or datetime.now(timezone.utc).isoformat())
+
+
+def _infer_category(filename: str, mime_type: str) -> str:
+    lower_name = (filename or "").lower()
+    lower_mime = (mime_type or "").lower()
+    if lower_mime.startswith("image/") or any(
+        lower_name.endswith(ext) for ext in (".jpg", ".jpeg", ".png", ".webp", ".heic", ".gif")
+    ):
+        return "photo"
+    if any(k in lower_name for k in ("wzor", "wzór", "szablon", "template", "formularz", "druk")):
+        return "template"
+    if any(k in lower_name for k in ("protok", "przegl", "kontrol", "inspekc")):
+        return "previous_protocol"
+    if lower_mime == "application/pdf" or lower_name.endswith(".pdf"):
+        return "project_pdf"
+    return "other"
+
+
+def _extract_docx_text(file_bytes: bytes) -> str:
+    """
+    Wydobywa tekst (akapity i tabele) z pliku .docx przy użyciu wyłącznie biblioteki standardowej Pythona.
+    """
+    parts: List[str] = []
+    w_ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+    def extract_xml_body(xml_bytes: bytes) -> str:
+        root = ET.fromstring(xml_bytes)
+        lines: List[str] = []
+        body = root.find(f".//{w_ns}body")
+        target = body if body is not None else root
+
+        for child in list(target):
+            tag = child.tag
+            if tag == f"{w_ns}p":
+                texts = [t.text for t in child.iter(f"{w_ns}t") if t.text]
+                line = "".join(texts).strip()
+                if line:
+                    lines.append(line)
+            elif tag == f"{w_ns}tbl":
+                rows_md: List[str] = []
+                for tr in child.findall(f".//{w_ns}tr"):
+                    cells: List[str] = []
+                    for tc in tr.findall(f".//{w_ns}tc"):
+                        cell_texts = [
+                            "".join(t.text for t in p.iter(f"{w_ns}t") if t.text).strip()
+                            for p in tc.findall(f".//{w_ns}p")
+                        ]
+                        cell_str = " ".join(c for c in cell_texts if c).replace("|", "/")
+                        cells.append(cell_str)
+                    if any(cells):
+                        rows_md.append("| " + " | ".join(cells) + " |")
+                if rows_md:
+                    lines.append("\n".join(rows_md))
+        return "\n".join(lines)
+
+    try:
+        with zipfile.ZipFile(io.BytesIO(file_bytes)) as zf:
+            xml_names = sorted(
+                n
+                for n in zf.namelist()
+                if n == "word/document.xml"
+                or n.startswith("word/header")
+                or n.startswith("word/footer")
+            )
+            # Put headers first, then main document, then footers
+            ordered = (
+                [n for n in xml_names if n.startswith("word/header")]
+                + [n for n in xml_names if n == "word/document.xml"]
+                + [n for n in xml_names if n.startswith("word/footer")]
+            )
+            for name in ordered:
+                try:
+                    extracted = extract_xml_body(zf.read(name))
+                    if extracted.strip():
+                        parts.append(extracted.strip())
+                except Exception:
+                    continue
+    except Exception as e:
+        print(f"[Sources] Błąd ekstrakcji DOCX: {e}")
+        return ""
+
+    return "\n\n".join(parts)[:MAX_EXTRACTED_TEXT_CHARS]
+
+
+def extract_text_from_source(file_bytes: bytes, filename: str, mime_type: str) -> str:
+    lower_name = (filename or "").lower()
+    lower_mime = (mime_type or "").lower()
+
+    if lower_name.endswith(".docx") or "wordprocessingml" in lower_mime:
+        return _extract_docx_text(file_bytes)
+
+    if (
+        lower_mime.startswith("text/")
+        or lower_mime in ("application/json", "application/xml")
+        or any(
+            lower_name.endswith(ext)
+            for ext in (".txt", ".md", ".markdown", ".csv", ".json", ".xml", ".html", ".htm")
+        )
+    ):
+        for enc in ("utf-8", "cp1250", "latin-1"):
+            try:
+                return file_bytes.decode(enc)[:MAX_EXTRACTED_TEXT_CHARS]
+            except Exception:
+                continue
+
+    return ""
+
+
+def _upload_to_gemini_files_api(api_key: str, file_bytes: bytes, mime_type: str, display_name: str) -> Optional[str]:
+    """
+    Wgrywa duży plik (np. PDF > 14 MB) do Gemini Files API (resumable upload) i zwraca file_uri.
+    """
+    try:
+        init_url = f"https://generativelanguage.googleapis.com/upload/v1beta/files?key={api_key}"
+        init_body = json.dumps({"file": {"display_name": display_name[:120]}}).encode("utf-8")
+        init_req = urllib.request.Request(
+            init_url,
+            data=init_body,
+            headers={
+                "X-Goog-Upload-Protocol": "resumable",
+                "X-Goog-Upload-Command": "start",
+                "X-Goog-Upload-Header-Content-Length": str(len(file_bytes)),
+                "X-Goog-Upload-Header-Content-Type": mime_type,
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(init_req, timeout=30) as resp:
+            upload_url = resp.headers.get("X-Goog-Upload-URL") or resp.headers.get("x-goog-upload-url")
+        if not upload_url:
+            return None
+
+        upload_req = urllib.request.Request(
+            upload_url,
+            data=file_bytes,
+            headers={
+                "Content-Length": str(len(file_bytes)),
+                "X-Goog-Upload-Offset": "0",
+                "X-Goog-Upload-Command": "upload, finalize",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(upload_req, timeout=120) as resp:
+            info = json.loads(resp.read().decode("utf-8"))
+
+        file_obj = info.get("file") or info
+        file_name = file_obj.get("name")
+        file_uri = file_obj.get("uri")
+        state = file_obj.get("state")
+
+        if file_name and state == "PROCESSING":
+            for _ in range(15):
+                time.sleep(1.5)
+                poll_url = f"https://generativelanguage.googleapis.com/v1beta/{file_name}?key={api_key}"
+                with urllib.request.urlopen(poll_url, timeout=15) as p_resp:
+                    p_info = json.loads(p_resp.read().decode("utf-8"))
+                if p_info.get("state") == "ACTIVE":
+                    return p_info.get("uri") or file_uri
+                if p_info.get("state") == "FAILED":
+                    return None
+        return file_uri
+    except Exception as e:
+        print(f"[Sources Gemini Files] Błąd uploadu pliku {display_name}: {e}")
+        return None
+
+
+def _serialize_source(doc_id: str, data: Dict[str, Any], scope: str) -> Dict[str, Any]:
+    return {
+        "id": doc_id,
+        "scope": scope,
+        "name": data.get("name") or "Plik",
+        "category": data.get("category") or "other",
+        "mime_type": data.get("mime_type") or "application/octet-stream",
+        "size_bytes": int(data.get("size_bytes") or 0),
+        "url": data.get("url") or "",
+        "blob_path": data.get("blob_path") or "",
+        "include_in_ai": bool(data.get("include_in_ai", True)),
+        "has_extracted_text": bool(data.get("extracted_text")),
+        "created_at": _serialize_dt(data.get("created_at")),
+    }
+
+
+def _serialize_generated_doc(doc_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "id": doc_id,
+        "document_type": data.get("document_type") or "annual_building_inspection",
+        "document_type_label": data.get("document_type_label")
+        or DOCUMENT_TYPES.get(data.get("document_type", ""), {}).get(
+            "label", "Dokument końcowy"
+        ),
+        "title": data.get("title") or "Dokument końcowy",
+        "content": data.get("content") or "",
+        "used_sources": data.get("used_sources") or [],
+        "used_template_name": data.get("used_template_name"),
+        "custom_instructions": data.get("custom_instructions") or "",
+        "model_used": data.get("model_used") or "",
+        "created_at": _serialize_dt(data.get("created_at")),
+        "updated_at": _serialize_dt(data.get("updated_at") or data.get("created_at")),
+    }
+
+
+def get_sources_for_note(db, uid: str, note_id: str) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    note_sources: List[Dict[str, Any]] = []
+    for doc in _get_note_sources_ref(db, uid, note_id).stream():
+        d = doc.to_dict() or {}
+        d["_id"] = doc.id
+        note_sources.append(d)
+
+    global_templates: List[Dict[str, Any]] = []
+    for doc in _get_global_templates_ref(db, uid).stream():
+        d = doc.to_dict() or {}
+        d["_id"] = doc.id
+        global_templates.append(d)
+
+    def sort_key(item: Dict[str, Any]) -> str:
+        return _serialize_dt(item.get("created_at"))
+
+    note_sources.sort(key=sort_key, reverse=True)
+    global_templates.sort(key=sort_key, reverse=True)
+    return note_sources, global_templates
+
+
+def build_sources_text_context(db, uid: str, note_id: str) -> str:
+    """
+    Buduje zwięzły kontekst tekstowy z wybranych plików w lewym panelu notatki
+    na potrzeby czatu AI (NoteAIChatModal).
+    """
+    try:
+        note_sources, global_templates = get_sources_for_note(db, uid, note_id)
+    except Exception:
+        return ""
+
+    selected = [s for s in note_sources if s.get("include_in_ai", True)] + [
+        t for t in global_templates if t.get("include_in_ai", True)
+    ]
+    if not selected:
+        return ""
+
+    blocks: List[str] = [
+        "[ZAŁĄCZONE PLIKI ŹRÓDŁOWE Z LEWEGO PANELU (DOSTĘPNE DLA AI)]:"
+    ]
+    total_chars = 0
+    for src in selected:
+        cat_label = CATEGORY_LABELS_PL.get(src.get("category", "other"), "Załącznik")
+        name = src.get("name", "Plik")
+        url = src.get("url", "")
+        mime = src.get("mime_type", "")
+        text = (src.get("extracted_text") or "").strip()
+
+        header = f"- {name} (Kategoria: {cat_label}, Typ: {mime}, URL: {url})"
+        if text and total_chars < 28000:
+            snippet = text[:8000]
+            total_chars += len(snippet)
+            blocks.append(f"{header}\n  Treść pliku:\n{snippet}")
+        else:
+            blocks.append(header)
+
+    return "\n\n".join(blocks)
+
+
+# ─── Pydantic Models ──────────────────────────────────────────────────────────
+
+class SignedSourceUploadRequest(BaseModel):
+    filename: str
+    content_type: str = "application/pdf"
+    category: Optional[str] = None
+    scope: str = "note"  # note | global_template
+
+
+class SourceFromUrlRequest(BaseModel):
+    blob_path: str
+    filename: str
+    content_type: str = "application/pdf"
+    size_bytes: int = 0
+    category: Optional[str] = None
+    scope: str = "note"
+
+
+class SourceUpdateRequest(BaseModel):
+    include_in_ai: Optional[bool] = None
+    category: Optional[str] = None
+    name: Optional[str] = None
+    scope: Optional[str] = None  # note | global_template
+
+
+class GenerateDocumentRequest(BaseModel):
+    document_type: str = Field(default="annual_building_inspection")
+    source_ids: Optional[List[str]] = None
+    global_template_ids: Optional[List[str]] = None
+    inspector_name: Optional[str] = ""
+    license_number: Optional[str] = ""
+    inspection_date: Optional[str] = ""
+    property_address: Optional[str] = ""
+    custom_instructions: Optional[str] = ""
+
+
+class GeneratedDocumentUpdateRequest(BaseModel):
+    title: Optional[str] = None
+    content: Optional[str] = None
+
+
+# ─── Source File Endpoints ────────────────────────────────────────────────────
+
+@router.get("/{note_id}/sources")
+def list_note_sources(
+    note_id: str,
+    user: dict = Depends(verify_token),
+    db=Depends(get_db),
+):
+    uid = user["uid"]
+    note = get_note(db, uid, note_id)
+    if not note:
+        raise HTTPException(status_code=404, detail="Notatka nie została znaleziona.")
+
+    note_sources, global_templates = get_sources_for_note(db, uid, note_id)
+    return {
+        "note_sources": [_serialize_source(s["_id"], s, "note") for s in note_sources],
+        "global_templates": [
+            _serialize_source(t["_id"], t, "global_template") for t in global_templates
+        ],
+    }
+
+
+@router.post("/{note_id}/sources/upload", status_code=status.HTTP_201_CREATED)
+async def upload_note_source(
+    note_id: str,
+    file: UploadFile = File(...),
+    category: Optional[str] = Form(None),
+    scope: str = Form("note"),
+    user: dict = Depends(verify_token),
+    db=Depends(get_db),
+):
+    uid = user["uid"]
+    note = get_note(db, uid, note_id)
+    if not note:
+        raise HTTPException(status_code=404, detail="Notatka nie została znaleziona.")
+
+    file_bytes = await file.read()
+    if not file_bytes:
+        raise HTTPException(status_code=400, detail="Przesłany plik jest pusty.")
+
+    original_name = (file.filename or "plik").strip()
+    ext = original_name.rsplit(".", 1)[-1].lower() if "." in original_name else "bin"
+    ext = re.sub(r"[^a-z0-9]", "", ext)[:10] or "bin"
+    stored_filename = f"{uuid.uuid4()}.{ext}"
+
+    guessed_mime, _ = mimetypes.guess_type(original_name)
+    raw_mime = file.content_type or guessed_mime or "application/octet-stream"
+    if raw_mime == "application/octet-stream" and guessed_mime:
+        raw_mime = guessed_mime
+
+    resolved_category = (
+        category if category in VALID_CATEGORIES else _infer_category(original_name, raw_mime)
+    )
+    resolved_scope = "global_template" if scope == "global_template" else "note"
+
+    cloud_url, clean_mime, blob_path = upload_source_file_sync(
+        file_bytes, stored_filename, raw_mime
+    )
+    if not cloud_url:
+        _, local_url = save_media_file_local(file_bytes, stored_filename)
+        cloud_url = local_url
+
+    extracted_text = extract_text_from_source(file_bytes, original_name, clean_mime)
+
+    record = {
+        "name": original_name,
+        "category": resolved_category,
+        "mime_type": clean_mime,
+        "size_bytes": len(file_bytes),
+        "url": cloud_url,
+        "blob_path": blob_path,
+        "extracted_text": extracted_text,
+        "include_in_ai": True,
+        "created_at": datetime.now(timezone.utc),
+    }
+
+    col_ref = (
+        _get_global_templates_ref(db, uid)
+        if resolved_scope == "global_template"
+        else _get_note_sources_ref(db, uid, note_id)
+    )
+    doc_ref = col_ref.document()
+    doc_ref.set(record)
+
+    return _serialize_source(doc_ref.id, record, resolved_scope)
+
+
+@router.post("/{note_id}/sources/upload-url")
+def request_source_upload_url(
+    note_id: str,
+    req: SignedSourceUploadRequest,
+    user: dict = Depends(verify_token),
+    db=Depends(get_db),
+):
+    uid = user["uid"]
+    note = get_note(db, uid, note_id)
+    if not note:
+        raise HTTPException(status_code=404, detail="Notatka nie została znaleziona.")
+
+    ext = req.filename.rsplit(".", 1)[-1].lower() if "." in req.filename else "pdf"
+    ext = re.sub(r"[^a-z0-9]", "", ext)[:10] or "pdf"
+    stored_filename = f"{uuid.uuid4()}.{ext}"
+    clean_mime = (req.content_type or "application/pdf").split(";")[0].strip() or "application/pdf"
+
+    try:
+        signed_url, public_url, blob_path = generate_signed_source_upload_url(
+            stored_filename, clean_mime
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Błąd generowania adresu uploadu: {e}")
+
+    return {
+        "signed_url": signed_url,
+        "public_url": public_url,
+        "blob_path": blob_path,
+        "content_type": clean_mime,
+    }
+
+
+@router.post("/{note_id}/sources/from-url", status_code=status.HTTP_201_CREATED)
+def finalize_source_from_url(
+    note_id: str,
+    req: SourceFromUrlRequest,
+    user: dict = Depends(verify_token),
+    db=Depends(get_db),
+):
+    uid = user["uid"]
+    note = get_note(db, uid, note_id)
+    if not note:
+        raise HTTPException(status_code=404, detail="Notatka nie została znaleziona.")
+
+    try:
+        public_url = make_blob_public_only(req.blob_path)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Nie udało się sfinalizować pliku: {e}")
+
+    clean_mime = (req.content_type or "application/pdf").split(";")[0].strip()
+    resolved_category = (
+        req.category
+        if req.category in VALID_CATEGORIES
+        else _infer_category(req.filename, clean_mime)
+    )
+    resolved_scope = "global_template" if req.scope == "global_template" else "note"
+
+    extracted_text = ""
+    if (
+        req.filename.lower().endswith((".docx", ".txt", ".md", ".csv"))
+        and req.size_bytes <= 15 * 1024 * 1024
+    ):
+        raw = download_source_bytes(req.blob_path, public_url)
+        if raw:
+            extracted_text = extract_text_from_source(raw, req.filename, clean_mime)
+
+    record = {
+        "name": req.filename.strip() or "Plik",
+        "category": resolved_category,
+        "mime_type": clean_mime,
+        "size_bytes": req.size_bytes,
+        "url": public_url,
+        "blob_path": req.blob_path,
+        "extracted_text": extracted_text,
+        "include_in_ai": True,
+        "created_at": datetime.now(timezone.utc),
+    }
+
+    col_ref = (
+        _get_global_templates_ref(db, uid)
+        if resolved_scope == "global_template"
+        else _get_note_sources_ref(db, uid, note_id)
+    )
+    doc_ref = col_ref.document()
+    doc_ref.set(record)
+    return _serialize_source(doc_ref.id, record, resolved_scope)
+
+
+@router.patch("/{note_id}/sources/{source_id}")
+def update_note_source(
+    note_id: str,
+    source_id: str,
+    req: SourceUpdateRequest,
+    current_scope: str = Query(default="note"),
+    user: dict = Depends(verify_token),
+    db=Depends(get_db),
+):
+    uid = user["uid"]
+    src_col = (
+        _get_global_templates_ref(db, uid)
+        if current_scope == "global_template"
+        else _get_note_sources_ref(db, uid, note_id)
+    )
+    doc_ref = src_col.document(source_id)
+    snap = doc_ref.get()
+    if not snap.exists:
+        raise HTTPException(status_code=404, detail="Plik źródłowy nie został znaleziony.")
+
+    data = snap.to_dict() or {}
+    updates: Dict[str, Any] = {}
+    if req.include_in_ai is not None:
+        updates["include_in_ai"] = req.include_in_ai
+    if req.category is not None and req.category in VALID_CATEGORIES:
+        updates["category"] = req.category
+    if req.name is not None and req.name.strip():
+        updates["name"] = req.name.strip()
+
+    target_scope = req.scope if req.scope in ("note", "global_template") else current_scope
+    merged = {**data, **updates}
+
+    if target_scope != current_scope:
+        dest_col = (
+            _get_global_templates_ref(db, uid)
+            if target_scope == "global_template"
+            else _get_note_sources_ref(db, uid, note_id)
+        )
+        new_ref = dest_col.document(source_id)
+        new_ref.set(merged)
+        doc_ref.delete()
+        return _serialize_source(source_id, merged, target_scope)
+
+    if updates:
+        doc_ref.update(updates)
+    return _serialize_source(source_id, merged, current_scope)
+
+
+@router.delete("/{note_id}/sources/{source_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_note_source(
+    note_id: str,
+    source_id: str,
+    scope: str = Query(default="note"),
+    user: dict = Depends(verify_token),
+    db=Depends(get_db),
+):
+    uid = user["uid"]
+    col_ref = (
+        _get_global_templates_ref(db, uid)
+        if scope == "global_template"
+        else _get_note_sources_ref(db, uid, note_id)
+    )
+    doc_ref = col_ref.document(source_id)
+    snap = doc_ref.get()
+    if not snap.exists:
+        raise HTTPException(status_code=404, detail="Plik źródłowy nie został znaleziony.")
+    data = snap.to_dict() or {}
+    delete_blob_if_exists(data.get("blob_path"))
+    doc_ref.delete()
+    return None
+
+
+# ─── Final AI Document Generator Endpoints ────────────────────────────────────
+
+def _build_annual_inspection_prompt(
+    note: Dict[str, Any],
+    req: GenerateDocumentRequest,
+    has_template: bool,
+    template_names: List[str],
+    source_manifest_lines: List[str],
+) -> str:
+    today_str = req.inspection_date or datetime.now(timezone.utc).strftime("%d.%m.%Y")
+    inspector_info_lines = []
+    if req.inspector_name:
+        inspector_info_lines.append(f"- Osoba przeprowadzająca kontrolę: {req.inspector_name}")
+    if req.license_number:
+        inspector_info_lines.append(f"- Numer uprawnień budowlanych / przynależność do izby: {req.license_number}")
+    if req.property_address:
+        inspector_info_lines.append(f"- Adres / nazwa obiektu: {req.property_address}")
+    inspector_info_lines.append(f"- Data kontroli: {today_str}")
+    inspector_block = "\n".join(inspector_info_lines)
+
+    if has_template:
+        structure_directive = (
+            f"KLUCZOWA ZASADA SZABLONU: Użytkownik załączył własny WZÓR DOKUMENTU ({', '.join(template_names)}). "
+            "MUSISZ DOKŁADNIE odwzorować układ sekcji, numerację, nazwy pól, tabele oraz styl formalny tego wzoru, "
+            "wypełniając każde pole na podstawie danych z bieżącego przeglądu, transkrypcji, zdjęć, projektów PDF i poprzednich protokołów. "
+            "Nie pomijaj żadnego punktu z załączonego wzoru!"
+        )
+    else:
+        structure_directive = """Użytkownik nie załączył własnego wzoru — przygotuj kompletny, formalny i gotowy do druku/podpisu **Roczny protokół okresowej kontroli stanu technicznego obiektu budowlanego** zgodny z **art. 62 ust. 1 pkt 1 ustawy z dnia 7 lipca 1994 r. – Prawo budowlane**, zawierający dokładnie poniższe sekcje:
+
+# PROTOKÓŁ OKRESOWEJ KONTROLI ROCZNEJ STANU TECHNICZNEGO OBIEKTU BUDOWLANEGO
+*(przeprowadzonej na podstawie art. 62 ust. 1 pkt 1 ustawy z dnia 7 lipca 1994 r. – Prawo budowlane)*
+
+## 1. Dane identyfikacyjne obiektu budowlanego
+(Tabela: Nazwa/rodzaj obiektu, Adres lokalizacji, Właściciel / Zarządca, Nr działki / KW, Rok budowy, Liczba kondygnacji, Konstrukcja, Powierzchnia użytkowa / zabudowy — dane pobierz z notatki, projektu PDF lub poprzedniego protokołu; brakujące oznacz `[do uzupełnienia]`).
+
+## 2. Podstawa prawna, data i zakres kontroli
+(Podstawa prawna art. 62 ust. 1 pkt 1 PB, data przeprowadzenia kontroli, warunki pogodowe jeśli wspomniane, osoby uczestniczące, zakres kontroli).
+
+## 3. Dane osoby przeprowadzającej kontrolę
+(Imię i nazwisko, nr uprawnień budowlanych, specjalność, przynależność do OIIB).
+
+## 4. Realizacja zaleceń z poprzedniego protokołu kontroli
+(Jeśli załączono poprzedni protokół — wypisz zalecenia z poprzedniej kontroli oraz status ich realizacji na podstawie bieżących oględzin; jeśli brak poprzedniego protokołu — wpisz stosowną adnotację `[do weryfikacji / brak poprzedniego protokołu]`).
+
+## 5. Ocena stanu technicznego elementów budynku i budowli narażonych na szkodliwe wpływy atmosferyczne i niszczące działania czynników (art. 62 ust. 1 pkt 1 lit. a)
+(Przejrzysta tabela Markdown: `Element obiektu | Ocena stanu (Dobry / Zadowalający / Niezadowalający / Awaryjny / Nie dotyczy) | Opis stanu i stwierdzone nieprawidłowości` obejmująca m.in.: fundamenty i cokoły, ściany zewnętrzne i elewacja, dach i pokrycie dachowe, obróbki blacharskie, rynny i rury spustowe, kominy ponad dachem, balkony/loggie/tarasy/balustrady, stolarka okienna i drzwiowa zewnętrzna, schody zewnętrzne/wejściowe, opaska i odwodnienie terenu, części wspólne).
+
+## 6. Ocena instalacji i urządzeń służących ochronie środowiska (art. 62 ust. 1 pkt 1 lit. b)
+(Tabela lub punkty: odprowadzanie ścieków/kanalizacja, gospodarka odpadami/altana śmietnikowa, separatory/odwodnienie deszczowe, szczelność zbiorników, źródło ciepła — zgodnie z materiałami).
+
+## 7. Instalacje gazowe oraz przewody kominowe (dymowe, spalinowe i wentylacyjne) (art. 62 ust. 1 pkt 1 lit. c)
+(Stan wizualny, adnotacja o konieczności/aktualności odrębnych protokołów kominiarskich i szczelności instalacji gazowej, jeśli nie wykonano pomiarów).
+
+## 8. Zestawienie stwierdzonych usterek i nieprawidłowości
+(Tabela Markdown: `Lp. | Lokalizacja / Element | Opis usterki | Pilność (Krytyczna / Pilna / Planowa) | Zalecany sposób usunięcia | Zalecany termin`).
+
+## 9. Wnioski i zalecenia pokontrolne
+(Konkretna numerowana lista prac konserwacyjnych, naprawczych lub remontowych z priorytetami i terminami; wyraźne rozróżnienie zaleceń pilnych od planowych).
+
+## 10. Orzeczenie o stanie technicznym i przydatności obiektu do użytkowania
+(Jednoznaczne formalne orzeczenie inżynierskie zgodne z Prawem budowlanym: czy obiekt nadaje się do dalszego bezpiecznego użytkowania / nadaje się pod warunkiem wykonania zaleceń w podanych terminach / wymaga niezwłocznego zabezpieczenia — wraz ze wskazaniem terminu kolejnej kontroli rocznej).
+
+## 11. Wykaz analizowanych dokumentów i dokumentacji fotograficznej
+(Lista wszystkich przeanalizowanych załączników: poprzednie protokoły, projekty PDF, dodatkowe zdjęcia oraz zdjęcia wykonane podczas inspekcji — jeśli w notatce/załącznikach są obrazy, uwzględnij je czytelnie).
+
+## 12. Podpisy i pieczęcie
+(Blok podpisów: Osoba przeprowadzająca kontrolę + pieczęć i nr uprawnień, Właściciel / Zarządca obiektu, Data sporządzenia protokołu)."""
+
+    extra_block = (
+        f"\nDODATKOWE WYTYCZNE UŻYTKOWNIKA:\n{req.custom_instructions.strip()}\n"
+        if req.custom_instructions and req.custom_instructions.strip()
+        else ""
+    )
+
+    manifest_text = "\n".join(source_manifest_lines) if source_manifest_lines else "(brak dodatkowych załączników)"
+
+    prompt = f"""Jesteś doświadczonym polskim inżynierem budownictwa z uprawnieniami konstrukcyjno-budowlanymi, sporządzającym formalną dokumentację techniczną obiektów budowlanych.
+
+Twoim zadaniem jest przygotowanie kompletnego, rzetelnego dokumentu końcowego: **Roczny protokół przeglądu budowlanego** w czystym, estetycznym formacie Markdown.
+
+DANE PODSTAWOWE PRZEKAZANE PRZEZ INSPEKTORA:
+{inspector_block}
+{extra_block}
+
+WYKAZ ZAŁĄCZONYCH MATERIAŁÓW ŹRÓDŁOWYCH DO ANALIZY:
+{manifest_text}
+
+ZASADY KRYTYCZNE:
+1. Przeanalizuj WSZYSTKIE dostarczone źródła: bieżącą notatkę z oględzin, surową transkrypcję, załączone pliki PDF (poprzednie protokoły, projekty budowlane, wzory), pliki DOCX/TXT oraz załączone zdjęcia.
+2. NIGDY nie zmyślaj faktów, pomiarów, numerów ksiąg wieczystych, dat ani nazwisk. Jeśli danej informacji nie ma w żadnym ze źródeł, wpisz dokładnie `[do uzupełnienia]`.
+3. Jeśli załączono poprzedni protokół — aktywnie porównaj jego ustalenia i zalecenia z bieżącym przeglądem!
+4. Jeśli załączono dodatkowe zdjęcia — przeanalizuj co na nich widać i wpleć te obserwacje w oceny techniczne oraz tabelę usterek.
+5. Pisz formalnym, precyzyjnym językiem inżynierskim i prawnym (Prawo budowlane), po polsku.
+6. Zwróć WYŁĄCZNIE gotową treść protokołu w Markdown (bez żadnych komentarzy wstępnych typu „Oto wygenerowany protokół...” i bez otaczania całości blokiem ```markdown).
+
+{structure_directive}
+
+--- BIEŻĄCA NOTATKA Z PRZEGLĄDU / OGLĘDZIN ---
+Tytuł notatki: {note.get("title") or "Bez tytułu"}
+Data utworzenia: {_serialize_dt(note.get("created_at"))}
+
+Treść notatki:
+{note.get("content") or "(brak treści)"}
+"""
+    if note.get("raw_transcript"):
+        prompt += f"\n\n--- SUROWA TRANSKRYPCJA Z NAGRANIA / GEMINI LIVE ---\n{note.get('raw_transcript')[:30000]}\n"
+
+    return prompt
+
+
+def _call_gemini_multimodal_generate(parts: List[Dict[str, Any]], uploaded_file_names_by_key: Optional[Dict[str, List[str]]] = None) -> tuple[str, str]:
+    """
+    Wywołuje natywne Gemini REST generateContent (wspiera natywnie PDF, obrazy i długi output).
+    Zwraca (wygenerowany_tekst, użyty_model).
+    """
+    candidates = get_candidate_gemini_keys()
+    if not candidates:
+        raise RuntimeError("Brak skonfigurowanego klucza GEMINI_API_KEY.")
+
+    models = ["gemini-3.5-flash-lite", "gemini-flash-latest", "gemini-flash-lite-latest"]
+    last_err: Optional[Exception] = None
+
+    for key in candidates:
+        for model in models:
+            try:
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
+                payload = {
+                    "contents": [{"role": "user", "parts": parts}],
+                    "generationConfig": {
+                        "temperature": 0.25,
+                        "maxOutputTokens": 16384,
+                    },
+                }
+                req = urllib.request.Request(
+                    url,
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=180) as resp:
+                    result = json.loads(resp.read().decode("utf-8"))
+
+                cand_list = result.get("candidates") or []
+                if cand_list:
+                    out_parts = cand_list[0].get("content", {}).get("parts", [])
+                    text = "".join(p.get("text", "") for p in out_parts).strip()
+                    if text:
+                        # Remove accidental markdown fence wrapper if model returned one
+                        if text.startswith("```markdown"):
+                            text = re.sub(r"^```markdown\s*", "", text)
+                            text = re.sub(r"\s*```$", "", text)
+                        elif text.startswith("```"):
+                            text = re.sub(r"^```\s*", "", text)
+                            text = re.sub(r"\s*```$", "", text)
+                        return text.strip(), model
+            except urllib.error.HTTPError as e:
+                err_body = ""
+                try:
+                    err_body = e.read().decode("utf-8", errors="ignore")[:300]
+                except Exception:
+                    pass
+                last_err = RuntimeError(f"Gemini HTTP {e.code} ({model}): {err_body}")
+                print(f"[Sources Generate] {last_err}")
+                if e.code in (401, 403):
+                    break  # Try next API key
+                continue
+            except Exception as e:
+                last_err = e
+                print(f"[Sources Generate] Błąd ({model}): {e}")
+                continue
+
+    raise RuntimeError(f"Nie udało się wygenerować dokumentu w Gemini: {last_err}")
+
+
+@router.get("/{note_id}/documents")
+def list_generated_documents(
+    note_id: str,
+    user: dict = Depends(verify_token),
+    db=Depends(get_db),
+):
+    uid = user["uid"]
+    note = get_note(db, uid, note_id)
+    if not note:
+        raise HTTPException(status_code=404, detail="Notatka nie została znaleziona.")
+
+    docs: List[Dict[str, Any]] = []
+    for snap in _get_generated_docs_ref(db, uid, note_id).stream():
+        docs.append(_serialize_generated_doc(snap.id, snap.to_dict() or {}))
+    docs.sort(key=lambda d: d["created_at"], reverse=True)
+    return docs
+
+
+@router.post("/{note_id}/documents/generate", status_code=status.HTTP_201_CREATED)
+def generate_final_document(
+    note_id: str,
+    req: GenerateDocumentRequest,
+    user: dict = Depends(verify_token),
+    db=Depends(get_db),
+):
+    uid = user["uid"]
+    note = get_note(db, uid, note_id)
+    if not note:
+        raise HTTPException(status_code=404, detail="Notatka nie została znaleziona.")
+
+    if req.document_type not in DOCUMENT_TYPES:
+        raise HTTPException(status_code=400, detail=f"Nieznany typ dokumentu: {req.document_type}")
+
+    note_sources, global_templates = get_sources_for_note(db, uid, note_id)
+
+    # Filter sources according to explicit IDs or include_in_ai flag
+    if req.source_ids is not None:
+        id_set = set(req.source_ids)
+        selected_note_sources = [s for s in note_sources if s["_id"] in id_set]
+    else:
+        selected_note_sources = [s for s in note_sources if s.get("include_in_ai", True)]
+
+    if req.global_template_ids is not None:
+        tid_set = set(req.global_template_ids)
+        selected_global = [t for t in global_templates if t["_id"] in tid_set]
+    else:
+        selected_global = [t for t in global_templates if t.get("include_in_ai", True)]
+
+    all_selected = selected_note_sources + selected_global
+
+    template_names = [
+        s.get("name", "Wzór")
+        for s in all_selected
+        if s.get("category") == "template"
+    ]
+    has_template = len(template_names) > 0
+
+    source_manifest_lines = []
+    used_sources_meta = []
+    for s in all_selected:
+        cat = s.get("category") or "other"
+        cat_label = CATEGORY_LABELS_PL.get(cat, "Załącznik")
+        name = s.get("name") or "Plik"
+        url = s.get("url") or ""
+        source_manifest_lines.append(f"- [{cat_label}] {name} (URL: {url})")
+        used_sources_meta.append(
+            {
+                "id": s["_id"],
+                "name": name,
+                "category": cat,
+                "url": url,
+            }
+        )
+
+    base_prompt = _build_annual_inspection_prompt(
+        note=note,
+        req=req,
+        has_template=has_template,
+        template_names=template_names,
+        source_manifest_lines=source_manifest_lines,
+    )
+
+    # Build multimodal Gemini parts
+    parts: List[Dict[str, Any]] = [{"text": base_prompt}]
+    inline_bytes_used = 0
+    candidate_keys = get_candidate_gemini_keys()
+    # Pick working key for Files API fallback if large PDFs appear
+    files_api_key = candidate_keys[-1] if candidate_keys else ""
+
+    for s in all_selected:
+        cat = s.get("category") or "other"
+        cat_label = CATEGORY_LABELS_PL.get(cat, "Załącznik")
+        name = s.get("name") or "Plik"
+        mime = (s.get("mime_type") or "application/octet-stream").split(";")[0].strip().lower()
+        extracted_text = (s.get("extracted_text") or "").strip()
+
+        if extracted_text:
+            parts.append(
+                {
+                    "text": (
+                        f"\n--- TREŚĆ ZAŁĄCZNIKA [{cat_label}] NAZWA: {name} ---\n"
+                        f"{extracted_text[:30000]}\n"
+                    )
+                }
+            )
+            continue
+
+        # Multimodal native support for PDFs and images
+        is_pdf = mime == "application/pdf" or name.lower().endswith(".pdf")
+        is_image = mime.startswith("image/") or any(
+            name.lower().endswith(ext) for ext in (".jpg", ".jpeg", ".png", ".webp")
+        )
+        if not (is_pdf or is_image):
+            continue
+
+        raw_bytes = download_source_bytes(s.get("blob_path"), s.get("url"))
+        if not raw_bytes:
+            parts.append(
+                {
+                    "text": f"\n[UWAGA: Nie udało się pobrać pliku {name} ({cat_label}) z magazynu.]\n"
+                }
+            )
+            continue
+
+        effective_mime = "application/pdf" if is_pdf else (mime if mime.startswith("image/") else "image/jpeg")
+        parts.append(
+            {
+                "text": (
+                    f"\n--- ZAŁĄCZNIK MULTIMODALNY [{cat_label}] NAZWA: {name} "
+                    f"(URL: {s.get('url') or ''}) ---"
+                )
+            }
+        )
+
+        if (
+            len(raw_bytes) <= MAX_INLINE_FILE_BYTES
+            and (inline_bytes_used + len(raw_bytes)) <= MAX_TOTAL_INLINE_BYTES
+        ):
+            inline_bytes_used += len(raw_bytes)
+            parts.append(
+                {
+                    "inline_data": {
+                        "mime_type": effective_mime,
+                        "data": base64.b64encode(raw_bytes).decode("utf-8"),
+                    }
+                }
+            )
+        elif files_api_key:
+            file_uri = None
+            for k in candidate_keys:
+                file_uri = _upload_to_gemini_files_api(k, raw_bytes, effective_mime, name)
+                if file_uri:
+                    break
+            if file_uri:
+                parts.append(
+                    {
+                        "file_data": {
+                            "mime_type": effective_mime,
+                            "file_uri": file_uri,
+                        }
+                    }
+                )
+
+    try:
+        generated_md, model_used = _call_gemini_multimodal_generate(parts)
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Błąd generowania dokumentu przez AI: {e}",
+        )
+
+    doc_type_label = DOCUMENT_TYPES[req.document_type]["label"]
+    subject_label = (
+        req.property_address.strip()
+        if req.property_address and req.property_address.strip()
+        else (note.get("title") or "Obiekt budowlany")
+    )
+    year_str = datetime.now(timezone.utc).strftime("%Y")
+    doc_title = f"{doc_type_label} — {subject_label} ({year_str})"
+
+    now = datetime.now(timezone.utc)
+    doc_record = {
+        "document_type": req.document_type,
+        "document_type_label": doc_type_label,
+        "title": doc_title,
+        "content": generated_md,
+        "used_sources": used_sources_meta,
+        "used_template_name": template_names[0] if template_names else None,
+        "custom_instructions": req.custom_instructions or "",
+        "model_used": model_used,
+        "created_at": now,
+        "updated_at": now,
+    }
+
+    doc_ref = _get_generated_docs_ref(db, uid, note_id).document()
+    doc_ref.set(doc_record)
+
+    return _serialize_generated_doc(doc_ref.id, doc_record)
+
+
+@router.patch("/{note_id}/documents/{doc_id}")
+def update_generated_document(
+    note_id: str,
+    doc_id: str,
+    req: GeneratedDocumentUpdateRequest,
+    user: dict = Depends(verify_token),
+    db=Depends(get_db),
+):
+    uid = user["uid"]
+    doc_ref = _get_generated_docs_ref(db, uid, note_id).document(doc_id)
+    snap = doc_ref.get()
+    if not snap.exists:
+        raise HTTPException(status_code=404, detail="Wygenerowany dokument nie został znaleziony.")
+
+    updates: Dict[str, Any] = {"updated_at": datetime.now(timezone.utc)}
+    if req.title is not None and req.title.strip():
+        updates["title"] = req.title.strip()
+    if req.content is not None:
+        updates["content"] = req.content
+
+    doc_ref.update(updates)
+    merged = {**(snap.to_dict() or {}), **updates}
+    return _serialize_generated_doc(doc_id, merged)
+
+
+@router.delete("/{note_id}/documents/{doc_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_generated_document(
+    note_id: str,
+    doc_id: str,
+    user: dict = Depends(verify_token),
+    db=Depends(get_db),
+):
+    uid = user["uid"]
+    doc_ref = _get_generated_docs_ref(db, uid, note_id).document(doc_id)
+    snap = doc_ref.get()
+    if not snap.exists:
+        raise HTTPException(status_code=404, detail="Wygenerowany dokument nie został znaleziony.")
+    doc_ref.delete()
+    return None

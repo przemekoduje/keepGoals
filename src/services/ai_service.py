@@ -514,7 +514,7 @@ def extract_video_frames(video_path: str, num_frames: int = 6) -> list[str]:
         print(f"Błąd ekstrakcji klatek wideo (cv2): {e}")
     return frames_b64
 
-def chat_with_ai_about_note(note_content: str, chat_history: list, media_url: str = None, media_type: str = None, events: list = None, raw_transcript: str = None) -> str:
+def chat_with_ai_about_note(note_content: str, chat_history: list, media_url: str = None, media_type: str = None, events: list = None, raw_transcript: str = None, sources_context: str = None) -> str:
     """
     Prowadzi konwersację z AI (Google Gemini) na temat podanej notatki.
     """
@@ -533,6 +533,9 @@ def chat_with_ai_about_note(note_content: str, chat_history: list, media_url: st
             
         if raw_transcript:
             system_prompt += f"\n\n[SUROWA TRANSKRYPCJA Z NAGRANIA (DLA PEŁNEGO KONTEKSTU)]:\n{raw_transcript}"
+
+        if sources_context:
+            system_prompt += f"\n\n{sources_context}"
             
         if media_url and media_type:
             if media_type.startswith("audio"):

@@ -1128,3 +1128,259 @@ export async function sendNoteToAgentOS(noteId: string): Promise<Note> {
   return response.json();
 }
 
+// ─── Pliki źródłowe dla AI & Generator Dokumentów Końcowych ───────────────────
+
+export type SourceCategory =
+  | "previous_protocol"
+  | "template"
+  | "project_pdf"
+  | "photo"
+  | "other";
+
+export type SourceScope = "note" | "global_template";
+
+export interface NoteSourceFile {
+  id: string;
+  scope: SourceScope;
+  name: string;
+  category: SourceCategory;
+  mime_type: string;
+  size_bytes: number;
+  url: string;
+  blob_path?: string;
+  include_in_ai: boolean;
+  has_extracted_text?: boolean;
+  created_at: string;
+}
+
+export interface NoteSourcesResponse {
+  note_sources: NoteSourceFile[];
+  global_templates: NoteSourceFile[];
+}
+
+export interface GeneratedDocumentSourceRef {
+  id: string;
+  name: string;
+  category: SourceCategory;
+  url?: string;
+}
+
+export interface GeneratedDocument {
+  id: string;
+  document_type: string;
+  document_type_label: string;
+  title: string;
+  content: string;
+  used_sources: GeneratedDocumentSourceRef[];
+  used_template_name?: string | null;
+  custom_instructions?: string;
+  model_used?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export async function fetchNoteSources(noteId: string): Promise<NoteSourcesResponse> {
+  const headers = await getAuthHeaders();
+  const response = await fetch(`${API_URL}/api/v1/notes/${noteId}/sources`, {
+    method: "GET",
+    headers,
+  });
+  if (!response.ok) {
+    throw new Error(`Błąd pobierania plików źródłowych (${response.status})`);
+  }
+  return response.json();
+}
+
+export async function uploadNoteSourceFile(
+  noteId: string,
+  file: File,
+  options?: { category?: SourceCategory; scope?: SourceScope }
+): Promise<NoteSourceFile> {
+  const LARGE_FILE_THRESHOLD = 18 * 1024 * 1024;
+  const scope = options?.scope || "note";
+
+  if (file.size > LARGE_FILE_THRESHOLD) {
+    const jsonHeaders = await getAuthHeaders();
+    const urlRes = await fetch(`${API_URL}/api/v1/notes/${noteId}/sources/upload-url`, {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({
+        filename: file.name,
+        content_type: file.type || "application/pdf",
+        category: options?.category,
+        scope,
+      }),
+    });
+    if (!urlRes.ok) {
+      throw new Error(`Błąd inicjalizacji przesyłania dużego pliku (${urlRes.status})`);
+    }
+    const { signed_url, blob_path, content_type } = await urlRes.json();
+
+    const putRes = await fetch(signed_url, {
+      method: "PUT",
+      headers: { "Content-Type": content_type },
+      body: file,
+    });
+    if (!putRes.ok) {
+      throw new Error(`Błąd zapisu dużego pliku w chmurze (${putRes.status})`);
+    }
+
+    const finRes = await fetch(`${API_URL}/api/v1/notes/${noteId}/sources/from-url`, {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({
+        blob_path,
+        filename: file.name,
+        content_type,
+        size_bytes: file.size,
+        category: options?.category,
+        scope,
+      }),
+    });
+    if (!finRes.ok) {
+      throw new Error(`Błąd finalizacji pliku źródłowego (${finRes.status})`);
+    }
+    return finRes.json();
+  }
+
+  const headers = await getAuthHeaders(true);
+  const formData = new FormData();
+  formData.append("file", file);
+  if (options?.category) {
+    formData.append("category", options.category);
+  }
+  formData.append("scope", scope);
+
+  const response = await fetch(`${API_URL}/api/v1/notes/${noteId}/sources/upload`, {
+    method: "POST",
+    headers,
+    body: formData,
+  });
+  if (!response.ok) {
+    let detail = `Błąd przesyłania pliku (${response.status})`;
+    try {
+      const errData = await response.json();
+      if (errData?.detail) detail = typeof errData.detail === "string" ? errData.detail : detail;
+    } catch {}
+    throw new Error(detail);
+  }
+  return response.json();
+}
+
+export async function updateNoteSourceFile(
+  noteId: string,
+  sourceId: string,
+  currentScope: SourceScope,
+  updates: {
+    include_in_ai?: boolean;
+    category?: SourceCategory;
+    name?: string;
+    scope?: SourceScope;
+  }
+): Promise<NoteSourceFile> {
+  const headers = await getAuthHeaders();
+  const response = await fetch(
+    `${API_URL}/api/v1/notes/${noteId}/sources/${sourceId}?current_scope=${encodeURIComponent(currentScope)}`,
+    {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify(updates),
+    }
+  );
+  if (!response.ok) {
+    throw new Error(`Błąd aktualizacji pliku źródłowego (${response.status})`);
+  }
+  return response.json();
+}
+
+export async function deleteNoteSourceFile(
+  noteId: string,
+  sourceId: string,
+  scope: SourceScope
+): Promise<void> {
+  const headers = await getAuthHeaders();
+  const response = await fetch(
+    `${API_URL}/api/v1/notes/${noteId}/sources/${sourceId}?scope=${encodeURIComponent(scope)}`,
+    {
+      method: "DELETE",
+      headers,
+    }
+  );
+  if (!response.ok) {
+    throw new Error(`Błąd usuwania pliku źródłowego (${response.status})`);
+  }
+}
+
+export async function fetchGeneratedDocuments(noteId: string): Promise<GeneratedDocument[]> {
+  const headers = await getAuthHeaders();
+  const response = await fetch(`${API_URL}/api/v1/notes/${noteId}/documents`, {
+    method: "GET",
+    headers,
+  });
+  if (!response.ok) {
+    throw new Error(`Błąd pobierania wygenerowanych dokumentów (${response.status})`);
+  }
+  return response.json();
+}
+
+export async function generateFinalDocument(
+  noteId: string,
+  payload: {
+    document_type?: string;
+    source_ids?: string[];
+    global_template_ids?: string[];
+    inspector_name?: string;
+    license_number?: string;
+    inspection_date?: string;
+    property_address?: string;
+    custom_instructions?: string;
+  }
+): Promise<GeneratedDocument> {
+  const headers = await getAuthHeaders();
+  const response = await fetch(`${API_URL}/api/v1/notes/${noteId}/documents/generate`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      document_type: "annual_building_inspection",
+      ...payload,
+    }),
+  });
+  if (!response.ok) {
+    let detail = `Błąd generowania dokumentu (${response.status})`;
+    try {
+      const errData = await response.json();
+      if (errData?.detail) detail = typeof errData.detail === "string" ? errData.detail : detail;
+    } catch {}
+    throw new Error(detail);
+  }
+  return response.json();
+}
+
+export async function updateGeneratedDocument(
+  noteId: string,
+  docId: string,
+  updates: { title?: string; content?: string }
+): Promise<GeneratedDocument> {
+  const headers = await getAuthHeaders();
+  const response = await fetch(`${API_URL}/api/v1/notes/${noteId}/documents/${docId}`, {
+    method: "PATCH",
+    headers,
+    body: JSON.stringify(updates),
+  });
+  if (!response.ok) {
+    throw new Error(`Błąd zapisu dokumentu (${response.status})`);
+  }
+  return response.json();
+}
+
+export async function deleteGeneratedDocument(noteId: string, docId: string): Promise<void> {
+  const headers = await getAuthHeaders();
+  const response = await fetch(`${API_URL}/api/v1/notes/${noteId}/documents/${docId}`, {
+    method: "DELETE",
+    headers,
+  });
+  if (!response.ok) {
+    throw new Error(`Błąd usuwania dokumentu (${response.status})`);
+  }
+}
+
