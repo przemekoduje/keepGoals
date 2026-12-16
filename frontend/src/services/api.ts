@@ -53,6 +53,7 @@ export interface Note {
   agentos_property_id?: string;
   agentos_property_url?: string;
   agentos_synced_at?: string;
+  inspection_type?: InspectionProtocolType | string;
 }
 
 export interface Project {
@@ -1056,6 +1057,7 @@ export async function uploadLiveArchiveVideo(
 
 export async function saveLiveInspectionReport(payload: {
   property_label?: string;
+  inspection_type?: InspectionProtocolType;
   checklist: LiveChecklistItemPayload[];
   defects: LiveDefectPayload[];
   photos: LiveEvidencePhotoPayload[];
@@ -1130,6 +1132,13 @@ export async function sendNoteToAgentOS(noteId: string): Promise<Note> {
 
 // ─── Pliki źródłowe dla AI & Generator Dokumentów Końcowych ───────────────────
 
+export type InspectionProtocolType =
+  | "annual_building_inspection"
+  | "five_year_building_inspection"
+  | "gas_installation_inspection"
+  | "chimney_inspection"
+  | "electrical_inspection";
+
 export type SourceCategory =
   | "previous_protocol"
   | "template"
@@ -1149,6 +1158,7 @@ export interface NoteSourceFile {
   url: string;
   blob_path?: string;
   include_in_ai: boolean;
+  template_for_type?: InspectionProtocolType | null;
   has_extracted_text?: boolean;
   created_at: string;
 }
@@ -1194,7 +1204,11 @@ export async function fetchNoteSources(noteId: string): Promise<NoteSourcesRespo
 export async function uploadNoteSourceFile(
   noteId: string,
   file: File,
-  options?: { category?: SourceCategory; scope?: SourceScope }
+  options?: {
+    category?: SourceCategory;
+    scope?: SourceScope;
+    template_for_type?: InspectionProtocolType | null;
+  }
 ): Promise<NoteSourceFile> {
   const LARGE_FILE_THRESHOLD = 18 * 1024 * 1024;
   const scope = options?.scope || "note";
@@ -1209,6 +1223,7 @@ export async function uploadNoteSourceFile(
         content_type: file.type || "application/pdf",
         category: options?.category,
         scope,
+        template_for_type: options?.template_for_type || undefined,
       }),
     });
     if (!urlRes.ok) {
@@ -1235,6 +1250,7 @@ export async function uploadNoteSourceFile(
         size_bytes: file.size,
         category: options?.category,
         scope,
+        template_for_type: options?.template_for_type || undefined,
       }),
     });
     if (!finRes.ok) {
@@ -1250,6 +1266,9 @@ export async function uploadNoteSourceFile(
     formData.append("category", options.category);
   }
   formData.append("scope", scope);
+  if (options?.template_for_type) {
+    formData.append("template_for_type", options.template_for_type);
+  }
 
   const response = await fetch(`${API_URL}/api/v1/notes/${noteId}/sources/upload`, {
     method: "POST",
@@ -1276,6 +1295,7 @@ export async function updateNoteSourceFile(
     category?: SourceCategory;
     name?: string;
     scope?: SourceScope;
+    template_for_type?: InspectionProtocolType | "";
   }
 ): Promise<NoteSourceFile> {
   const headers = await getAuthHeaders();
@@ -1326,13 +1346,15 @@ export async function fetchGeneratedDocuments(noteId: string): Promise<Generated
 export async function generateFinalDocument(
   noteId: string,
   payload: {
-    document_type?: string;
+    document_type?: InspectionProtocolType | string;
     source_ids?: string[];
     global_template_ids?: string[];
     inspector_name?: string;
     license_number?: string;
     inspection_date?: string;
     property_address?: string;
+    device_info?: string;
+    extra_param?: string;
     custom_instructions?: string;
   }
 ): Promise<GeneratedDocument> {

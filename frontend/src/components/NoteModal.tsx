@@ -51,6 +51,7 @@ import { AgentOSExportModal } from "./AgentOSExportModal";
 import { NoteSourcesPanel } from "./NoteSourcesPanel";
 import type { GenerateProtocolOptions } from "./NoteSourcesPanel";
 import { GeneratedDocumentsView } from "./GeneratedDocumentsView";
+import { getProtocolMeta } from "../services/inspectionTemplate";
 import { useAuth } from "../context/AuthContext";
 import {
   resolveAgentOSPropertyUrl,
@@ -71,6 +72,7 @@ import type {
   SourceCategory,
   SourceScope,
   GeneratedDocument,
+  InspectionProtocolType,
 } from "../services/api";
 
 const API_URL = import.meta.env.VITE_API_URL || "";
@@ -214,6 +216,9 @@ export const NoteModal: React.FC<NoteModalProps> = ({
   const [customLightboxImage, setCustomLightboxImage] = useState<ExtractedImage | null>(null);
 
   // Left panel sources & AI-generated final documents
+  const [selectedProtocolType, setSelectedProtocolType] = useState<InspectionProtocolType>(
+    () => getProtocolMeta(note.inspection_type).id
+  );
   const [noteSources, setNoteSources] = useState<NoteSourceFile[]>([]);
   const [globalTemplates, setGlobalTemplates] = useState<NoteSourceFile[]>([]);
   const [isLoadingSources, setIsLoadingSources] = useState(true);
@@ -224,6 +229,10 @@ export const NoteModal: React.FC<NoteModalProps> = ({
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
   const [isGeneratingDoc, setIsGeneratingDoc] = useState(false);
   const [generateError, setGenerateError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSelectedProtocolType(getProtocolMeta(note.inspection_type).id);
+  }, [note.id, note.inspection_type]);
 
   useEffect(() => {
     let cancelled = false;
@@ -248,7 +257,11 @@ export const NoteModal: React.FC<NoteModalProps> = ({
     };
   }, [note.id]);
 
-  const handleUploadSourceFiles = async (files: FileList | File[], scope: SourceScope) => {
+  const handleUploadSourceFiles = async (
+    files: FileList | File[],
+    scope: SourceScope,
+    templateForType?: InspectionProtocolType | null
+  ) => {
     const list = Array.from(files);
     if (list.length === 0) return;
     setIsUploadingSource(true);
@@ -258,6 +271,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
         const created = await uploadNoteSourceFile(note.id, file, {
           scope,
           category: scope === "global_template" ? "template" : undefined,
+          template_for_type: templateForType || undefined,
         });
         if (created.scope === "global_template") {
           setGlobalTemplates((prev) => [created, ...prev]);
@@ -301,6 +315,26 @@ export const NoteModal: React.FC<NoteModalProps> = ({
     }
   };
 
+  const handleChangeTemplateTarget = async (
+    source: NoteSourceFile,
+    targetType: InspectionProtocolType | ""
+  ) => {
+    const resolved = targetType || null;
+    const applyLocal = (list: NoteSourceFile[]) =>
+      list.map((s) => (s.id === source.id ? { ...s, template_for_type: resolved } : s));
+
+    if (source.scope === "global_template") setGlobalTemplates(applyLocal);
+    else setNoteSources(applyLocal);
+
+    try {
+      await updateNoteSourceFile(note.id, source.id, source.scope, {
+        template_for_type: targetType,
+      });
+    } catch (err) {
+      console.error("Błąd przypisania typu wzoru:", err);
+    }
+  };
+
   const handleToggleSourceScope = async (source: NoteSourceFile) => {
     const targetScope: SourceScope =
       source.scope === "global_template" ? "note" : "global_template";
@@ -308,6 +342,10 @@ export const NoteModal: React.FC<NoteModalProps> = ({
       const updated = await updateNoteSourceFile(note.id, source.id, source.scope, {
         scope: targetScope,
         category: targetScope === "global_template" ? "template" : source.category,
+        template_for_type:
+          targetScope === "global_template" && !source.template_for_type
+            ? selectedProtocolType
+            : undefined,
       });
       if (source.scope === "global_template") {
         setGlobalTemplates((prev) => prev.filter((s) => s.id !== source.id));
@@ -334,20 +372,30 @@ export const NoteModal: React.FC<NoteModalProps> = ({
     }
   };
 
-  const handleGenerateAnnualProtocol = async (options: GenerateProtocolOptions) => {
+  const handleGenerateProtocol = async (options: GenerateProtocolOptions) => {
     setIsGeneratingDoc(true);
     setGenerateError(null);
     setIsEditing(false);
     setActiveTab("generated");
     try {
+      const isApplicable = (s: NoteSourceFile) =>
+        s.include_in_ai &&
+        !(
+          s.category === "template" &&
+          s.template_for_type &&
+          s.template_for_type !== options.document_type
+        );
+
       const createdDoc = await generateFinalDocument(note.id, {
-        document_type: "annual_building_inspection",
-        source_ids: noteSources.filter((s) => s.include_in_ai).map((s) => s.id),
-        global_template_ids: globalTemplates.filter((t) => t.include_in_ai).map((t) => t.id),
+        document_type: options.document_type,
+        source_ids: noteSources.filter(isApplicable).map((s) => s.id),
+        global_template_ids: globalTemplates.filter(isApplicable).map((t) => t.id),
         inspector_name: options.inspector_name,
         license_number: options.license_number,
         inspection_date: options.inspection_date,
         property_address: options.property_address,
+        device_info: options.device_info,
+        extra_param: options.extra_param,
         custom_instructions: options.custom_instructions,
       });
       setGeneratedDocs((prev) => [createdDoc, ...prev]);
@@ -893,12 +941,15 @@ export const NoteModal: React.FC<NoteModalProps> = ({
             onUploadFiles={handleUploadSourceFiles}
             onToggleInclude={handleToggleSourceInclude}
             onChangeCategory={handleChangeSourceCategory}
+            onChangeTemplateTarget={handleChangeTemplateTarget}
             onToggleScope={handleToggleSourceScope}
             onDeleteSource={handleDeleteSourceFile}
             onPreviewImage={openLightboxBySrc}
+            selectedProtocolType={selectedProtocolType}
+            onChangeProtocolType={setSelectedProtocolType}
             isGenerating={isGeneratingDoc}
             generateError={generateError}
-            onGenerateAnnualProtocol={handleGenerateAnnualProtocol}
+            onGenerateProtocol={handleGenerateProtocol}
             defaultPropertyTitle={note.title || ""}
             headings={isEditing ? [] : documentHeadings}
             activeHeadingId={activeHeadingId}
@@ -1584,12 +1635,15 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                   onUploadFiles={handleUploadSourceFiles}
                   onToggleInclude={handleToggleSourceInclude}
                   onChangeCategory={handleChangeSourceCategory}
+                  onChangeTemplateTarget={handleChangeTemplateTarget}
                   onToggleScope={handleToggleSourceScope}
                   onDeleteSource={handleDeleteSourceFile}
                   onPreviewImage={openLightboxBySrc}
+                  selectedProtocolType={selectedProtocolType}
+                  onChangeProtocolType={setSelectedProtocolType}
                   isGenerating={isGeneratingDoc}
                   generateError={generateError}
-                  onGenerateAnnualProtocol={handleGenerateAnnualProtocol}
+                  onGenerateProtocol={handleGenerateProtocol}
                   defaultPropertyTitle={note.title || ""}
                 />
               </div>

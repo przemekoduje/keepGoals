@@ -21,6 +21,7 @@ from src.auth import verify_token
 from src.crud import get_note, get_notes_ref
 from src.database import get_db
 from src.services.ai_service import get_candidate_gemini_keys
+from src.services.inspection_protocols import INSPECTION_PROTOCOLS, build_protocol_prompt
 from src.services.storage_service import (
     delete_blob_if_exists,
     download_source_bytes,
@@ -48,12 +49,7 @@ CATEGORY_LABELS_PL = {
     "other": "Inny załącznik",
 }
 
-DOCUMENT_TYPES = {
-    "annual_building_inspection": {
-        "label": "Roczny protokół przeglądu budowlanego",
-        "subtitle": "Okresowa kontrola roczna (art. 62 ust. 1 pkt 1 Prawa budowlanego)",
-    }
-}
+DOCUMENT_TYPES = INSPECTION_PROTOCOLS
 
 MAX_INLINE_FILE_BYTES = 14 * 1024 * 1024
 MAX_TOTAL_INLINE_BYTES = 18 * 1024 * 1024
@@ -255,6 +251,7 @@ def _serialize_source(doc_id: str, data: Dict[str, Any], scope: str) -> Dict[str
         "url": data.get("url") or "",
         "blob_path": data.get("blob_path") or "",
         "include_in_ai": bool(data.get("include_in_ai", True)),
+        "template_for_type": data.get("template_for_type") or None,
         "has_extracted_text": bool(data.get("extracted_text")),
         "created_at": _serialize_dt(data.get("created_at")),
     }
@@ -345,6 +342,7 @@ class SignedSourceUploadRequest(BaseModel):
     content_type: str = "application/pdf"
     category: Optional[str] = None
     scope: str = "note"  # note | global_template
+    template_for_type: Optional[str] = None
 
 
 class SourceFromUrlRequest(BaseModel):
@@ -354,6 +352,7 @@ class SourceFromUrlRequest(BaseModel):
     size_bytes: int = 0
     category: Optional[str] = None
     scope: str = "note"
+    template_for_type: Optional[str] = None
 
 
 class SourceUpdateRequest(BaseModel):
@@ -361,6 +360,7 @@ class SourceUpdateRequest(BaseModel):
     category: Optional[str] = None
     name: Optional[str] = None
     scope: Optional[str] = None  # note | global_template
+    template_for_type: Optional[str] = None  # "" clears to all types
 
 
 class GenerateDocumentRequest(BaseModel):
@@ -371,6 +371,8 @@ class GenerateDocumentRequest(BaseModel):
     license_number: Optional[str] = ""
     inspection_date: Optional[str] = ""
     property_address: Optional[str] = ""
+    device_info: Optional[str] = ""
+    extra_param: Optional[str] = ""
     custom_instructions: Optional[str] = ""
 
 
@@ -407,6 +409,7 @@ async def upload_note_source(
     file: UploadFile = File(...),
     category: Optional[str] = Form(None),
     scope: str = Form("note"),
+    template_for_type: Optional[str] = Form(None),
     user: dict = Depends(verify_token),
     db=Depends(get_db),
 ):
@@ -443,6 +446,10 @@ async def upload_note_source(
 
     extracted_text = extract_text_from_source(file_bytes, original_name, clean_mime)
 
+    resolved_template_for = (
+        template_for_type if template_for_type in INSPECTION_PROTOCOLS else None
+    )
+
     record = {
         "name": original_name,
         "category": resolved_category,
@@ -452,6 +459,7 @@ async def upload_note_source(
         "blob_path": blob_path,
         "extracted_text": extracted_text,
         "include_in_ai": True,
+        "template_for_type": resolved_template_for,
         "created_at": datetime.now(timezone.utc),
     }
 
@@ -532,6 +540,10 @@ def finalize_source_from_url(
         if raw:
             extracted_text = extract_text_from_source(raw, req.filename, clean_mime)
 
+    resolved_template_for = (
+        req.template_for_type if req.template_for_type in INSPECTION_PROTOCOLS else None
+    )
+
     record = {
         "name": req.filename.strip() or "Plik",
         "category": resolved_category,
@@ -541,6 +553,7 @@ def finalize_source_from_url(
         "blob_path": req.blob_path,
         "extracted_text": extracted_text,
         "include_in_ai": True,
+        "template_for_type": resolved_template_for,
         "created_at": datetime.now(timezone.utc),
     }
 
@@ -582,6 +595,10 @@ def update_note_source(
         updates["category"] = req.category
     if req.name is not None and req.name.strip():
         updates["name"] = req.name.strip()
+    if req.template_for_type is not None:
+        updates["template_for_type"] = (
+            req.template_for_type if req.template_for_type in INSPECTION_PROTOCOLS else None
+        )
 
     target_scope = req.scope if req.scope in ("note", "global_template") else current_scope
     merged = {**data, **updates}
@@ -627,114 +644,6 @@ def delete_note_source(
 
 
 # ─── Final AI Document Generator Endpoints ────────────────────────────────────
-
-def _build_annual_inspection_prompt(
-    note: Dict[str, Any],
-    req: GenerateDocumentRequest,
-    has_template: bool,
-    template_names: List[str],
-    source_manifest_lines: List[str],
-) -> str:
-    today_str = req.inspection_date or datetime.now(timezone.utc).strftime("%d.%m.%Y")
-    inspector_info_lines = []
-    if req.inspector_name:
-        inspector_info_lines.append(f"- Osoba przeprowadzająca kontrolę: {req.inspector_name}")
-    if req.license_number:
-        inspector_info_lines.append(f"- Numer uprawnień budowlanych / przynależność do izby: {req.license_number}")
-    if req.property_address:
-        inspector_info_lines.append(f"- Adres / nazwa obiektu: {req.property_address}")
-    inspector_info_lines.append(f"- Data kontroli: {today_str}")
-    inspector_block = "\n".join(inspector_info_lines)
-
-    if has_template:
-        structure_directive = (
-            f"KLUCZOWA ZASADA SZABLONU: Użytkownik załączył własny WZÓR DOKUMENTU ({', '.join(template_names)}). "
-            "MUSISZ DOKŁADNIE odwzorować układ sekcji, numerację, nazwy pól, tabele oraz styl formalny tego wzoru, "
-            "wypełniając każde pole na podstawie danych z bieżącego przeglądu, transkrypcji, zdjęć, projektów PDF i poprzednich protokołów. "
-            "Nie pomijaj żadnego punktu z załączonego wzoru!"
-        )
-    else:
-        structure_directive = """Użytkownik nie załączył własnego wzoru — przygotuj kompletny, formalny i gotowy do druku/podpisu **Roczny protokół okresowej kontroli stanu technicznego obiektu budowlanego** zgodny z **art. 62 ust. 1 pkt 1 ustawy z dnia 7 lipca 1994 r. – Prawo budowlane**, zawierający dokładnie poniższe sekcje:
-
-# PROTOKÓŁ OKRESOWEJ KONTROLI ROCZNEJ STANU TECHNICZNEGO OBIEKTU BUDOWLANEGO
-*(przeprowadzonej na podstawie art. 62 ust. 1 pkt 1 ustawy z dnia 7 lipca 1994 r. – Prawo budowlane)*
-
-## 1. Dane identyfikacyjne obiektu budowlanego
-(Tabela: Nazwa/rodzaj obiektu, Adres lokalizacji, Właściciel / Zarządca, Nr działki / KW, Rok budowy, Liczba kondygnacji, Konstrukcja, Powierzchnia użytkowa / zabudowy — dane pobierz z notatki, projektu PDF lub poprzedniego protokołu; brakujące oznacz `[do uzupełnienia]`).
-
-## 2. Podstawa prawna, data i zakres kontroli
-(Podstawa prawna art. 62 ust. 1 pkt 1 PB, data przeprowadzenia kontroli, warunki pogodowe jeśli wspomniane, osoby uczestniczące, zakres kontroli).
-
-## 3. Dane osoby przeprowadzającej kontrolę
-(Imię i nazwisko, nr uprawnień budowlanych, specjalność, przynależność do OIIB).
-
-## 4. Realizacja zaleceń z poprzedniego protokołu kontroli
-(Jeśli załączono poprzedni protokół — wypisz zalecenia z poprzedniej kontroli oraz status ich realizacji na podstawie bieżących oględzin; jeśli brak poprzedniego protokołu — wpisz stosowną adnotację `[do weryfikacji / brak poprzedniego protokołu]`).
-
-## 5. Ocena stanu technicznego elementów budynku i budowli narażonych na szkodliwe wpływy atmosferyczne i niszczące działania czynników (art. 62 ust. 1 pkt 1 lit. a)
-(Przejrzysta tabela Markdown: `Element obiektu | Ocena stanu (Dobry / Zadowalający / Niezadowalający / Awaryjny / Nie dotyczy) | Opis stanu i stwierdzone nieprawidłowości` obejmująca m.in.: fundamenty i cokoły, ściany zewnętrzne i elewacja, dach i pokrycie dachowe, obróbki blacharskie, rynny i rury spustowe, kominy ponad dachem, balkony/loggie/tarasy/balustrady, stolarka okienna i drzwiowa zewnętrzna, schody zewnętrzne/wejściowe, opaska i odwodnienie terenu, części wspólne).
-
-## 6. Ocena instalacji i urządzeń służących ochronie środowiska (art. 62 ust. 1 pkt 1 lit. b)
-(Tabela lub punkty: odprowadzanie ścieków/kanalizacja, gospodarka odpadami/altana śmietnikowa, separatory/odwodnienie deszczowe, szczelność zbiorników, źródło ciepła — zgodnie z materiałami).
-
-## 7. Instalacje gazowe oraz przewody kominowe (dymowe, spalinowe i wentylacyjne) (art. 62 ust. 1 pkt 1 lit. c)
-(Stan wizualny, adnotacja o konieczności/aktualności odrębnych protokołów kominiarskich i szczelności instalacji gazowej, jeśli nie wykonano pomiarów).
-
-## 8. Zestawienie stwierdzonych usterek i nieprawidłowości
-(Tabela Markdown: `Lp. | Lokalizacja / Element | Opis usterki | Pilność (Krytyczna / Pilna / Planowa) | Zalecany sposób usunięcia | Zalecany termin`).
-
-## 9. Wnioski i zalecenia pokontrolne
-(Konkretna numerowana lista prac konserwacyjnych, naprawczych lub remontowych z priorytetami i terminami; wyraźne rozróżnienie zaleceń pilnych od planowych).
-
-## 10. Orzeczenie o stanie technicznym i przydatności obiektu do użytkowania
-(Jednoznaczne formalne orzeczenie inżynierskie zgodne z Prawem budowlanym: czy obiekt nadaje się do dalszego bezpiecznego użytkowania / nadaje się pod warunkiem wykonania zaleceń w podanych terminach / wymaga niezwłocznego zabezpieczenia — wraz ze wskazaniem terminu kolejnej kontroli rocznej).
-
-## 11. Wykaz analizowanych dokumentów i dokumentacji fotograficznej
-(Lista wszystkich przeanalizowanych załączników: poprzednie protokoły, projekty PDF, dodatkowe zdjęcia oraz zdjęcia wykonane podczas inspekcji — jeśli w notatce/załącznikach są obrazy, uwzględnij je czytelnie).
-
-## 12. Podpisy i pieczęcie
-(Blok podpisów: Osoba przeprowadzająca kontrolę + pieczęć i nr uprawnień, Właściciel / Zarządca obiektu, Data sporządzenia protokołu)."""
-
-    extra_block = (
-        f"\nDODATKOWE WYTYCZNE UŻYTKOWNIKA:\n{req.custom_instructions.strip()}\n"
-        if req.custom_instructions and req.custom_instructions.strip()
-        else ""
-    )
-
-    manifest_text = "\n".join(source_manifest_lines) if source_manifest_lines else "(brak dodatkowych załączników)"
-
-    prompt = f"""Jesteś doświadczonym polskim inżynierem budownictwa z uprawnieniami konstrukcyjno-budowlanymi, sporządzającym formalną dokumentację techniczną obiektów budowlanych.
-
-Twoim zadaniem jest przygotowanie kompletnego, rzetelnego dokumentu końcowego: **Roczny protokół przeglądu budowlanego** w czystym, estetycznym formacie Markdown.
-
-DANE PODSTAWOWE PRZEKAZANE PRZEZ INSPEKTORA:
-{inspector_block}
-{extra_block}
-
-WYKAZ ZAŁĄCZONYCH MATERIAŁÓW ŹRÓDŁOWYCH DO ANALIZY:
-{manifest_text}
-
-ZASADY KRYTYCZNE:
-1. Przeanalizuj WSZYSTKIE dostarczone źródła: bieżącą notatkę z oględzin, surową transkrypcję, załączone pliki PDF (poprzednie protokoły, projekty budowlane, wzory), pliki DOCX/TXT oraz załączone zdjęcia.
-2. NIGDY nie zmyślaj faktów, pomiarów, numerów ksiąg wieczystych, dat ani nazwisk. Jeśli danej informacji nie ma w żadnym ze źródeł, wpisz dokładnie `[do uzupełnienia]`.
-3. Jeśli załączono poprzedni protokół — aktywnie porównaj jego ustalenia i zalecenia z bieżącym przeglądem!
-4. Jeśli załączono dodatkowe zdjęcia — przeanalizuj co na nich widać i wpleć te obserwacje w oceny techniczne oraz tabelę usterek.
-5. Pisz formalnym, precyzyjnym językiem inżynierskim i prawnym (Prawo budowlane), po polsku.
-6. Zwróć WYŁĄCZNIE gotową treść protokołu w Markdown (bez żadnych komentarzy wstępnych typu „Oto wygenerowany protokół...” i bez otaczania całości blokiem ```markdown).
-
-{structure_directive}
-
---- BIEŻĄCA NOTATKA Z PRZEGLĄDU / OGLĘDZIN ---
-Tytuł notatki: {note.get("title") or "Bez tytułu"}
-Data utworzenia: {_serialize_dt(note.get("created_at"))}
-
-Treść notatki:
-{note.get("content") or "(brak treści)"}
-"""
-    if note.get("raw_transcript"):
-        prompt += f"\n\n--- SUROWA TRANSKRYPCJA Z NAGRANIA / GEMINI LIVE ---\n{note.get('raw_transcript')[:30000]}\n"
-
-    return prompt
 
 
 def _call_gemini_multimodal_generate(parts: List[Dict[str, Any]], uploaded_file_names_by_key: Optional[Dict[str, List[str]]] = None) -> tuple[str, str]:
@@ -849,7 +758,16 @@ def generate_final_document(
     else:
         selected_global = [t for t in global_templates if t.get("include_in_ai", True)]
 
-    all_selected = selected_note_sources + selected_global
+    # Skip templates explicitly tagged for a different protocol type
+    all_selected = [
+        s
+        for s in (selected_note_sources + selected_global)
+        if not (
+            s.get("category") == "template"
+            and s.get("template_for_type")
+            and s.get("template_for_type") != req.document_type
+        )
+    ]
 
     template_names = [
         s.get("name", "Wzór")
@@ -875,12 +793,20 @@ def generate_final_document(
             }
         )
 
-    base_prompt = _build_annual_inspection_prompt(
+    base_prompt = build_protocol_prompt(
+        protocol_type=req.document_type,
         note=note,
-        req=req,
+        inspector_name=req.inspector_name or "",
+        license_number=req.license_number or "",
+        inspection_date=req.inspection_date or "",
+        property_address=req.property_address or "",
+        device_info=req.device_info or "",
+        extra_param=req.extra_param or "",
+        custom_instructions=req.custom_instructions or "",
         has_template=has_template,
         template_names=template_names,
         source_manifest_lines=source_manifest_lines,
+        created_at_str=_serialize_dt(note.get("created_at")),
     )
 
     # Build multimodal Gemini parts

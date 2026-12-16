@@ -94,6 +94,7 @@ class TranscriptTurnPayload(BaseModel):
 
 class LiveReportRequest(BaseModel):
     property_label: Optional[str] = ""
+    inspection_type: Optional[str] = "annual_building_inspection"
     checklist: List[ChecklistItemPayload] = []
     defects: List[DefectPayload] = []
     photos: List[EvidencePhotoPayload] = []
@@ -259,13 +260,20 @@ def save_live_inspection_report(
     z checklistą, wszystkimi usterkami, trwałymi zdjęciami dowodowymi w Firebase Storage
     oraz transkrypcją rozmowy z Gemini 4 Live (gotową do transferu do AgentOS).
     """
+    from src.services.inspection_protocols import get_protocol_definition
+
     uid = user["uid"]
     now_local = datetime.datetime.now().strftime("%d.%m.%Y %H:%M")
     prop_label = (req.property_label or "").strip()
+    proto = get_protocol_definition(req.inspection_type or "annual_building_inspection")
+    proto_label = proto["label"] if proto else "Przegląd techniczny"
+    proto_legal = proto["legal_basis"] if proto else "Prawo budowlane"
+    resolved_inspection_type = proto["id"] if proto else "annual_building_inspection"
+
     title = (
-        f"Protokół przeglądu: {prop_label}"
+        f"{proto_label}: {prop_label}"
         if prop_label
-        else f"Protokół przeglądu technicznego ({now_local})"
+        else f"{proto_label} ({now_local})"
     )
 
     ok_count = sum(1 for c in req.checklist if c.status == "ok")
@@ -287,8 +295,9 @@ def save_live_inspection_report(
     }
 
     lines = [
-        "# Protokół Przeglądu Technicznego Nieruchomości",
+        f"# {proto_label}",
         "",
+        f"**Podstawa prawna:** {proto_legal}",
         f"**Data przeglądu:** {now_local}",
         "**Tryb:** Gemini 4 Live (wideo + głos w czasie rzeczywistym)",
     ]
@@ -379,13 +388,14 @@ def save_live_inspection_report(
     note_in = NoteCreate(
         title=title,
         content=markdown_content,
-        note_type="generic",
+        note_type="technical_inspection",
         is_pinned=True,
         raw_transcript=raw_transcript or None,
         is_real_estate=req.is_real_estate,
         media_url=req.media_url or None,
         media_type=req.media_type or None,
         processing_status="completed",
+        inspection_type=resolved_inspection_type,
     )
     created_note = create_note(db, uid, note_in)
 

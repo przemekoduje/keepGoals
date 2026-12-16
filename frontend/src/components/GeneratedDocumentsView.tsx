@@ -12,6 +12,7 @@ import {
   FileText,
 } from "lucide-react";
 import { MarkdownRenderer } from "./MarkdownRenderer";
+import { getProtocolMeta } from "../services/inspectionTemplate";
 import type { GeneratedDocument } from "../services/api";
 
 interface GeneratedDocumentsViewProps {
@@ -156,7 +157,7 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
           AI analizuje notatkę i załączone źródła...
         </div>
         <p className="text-xs text-neutral-500 max-w-md">
-          Tworzenie kompletnego rocznego protokołu przeglądu budowlanego (może potrwać 15–40 s przy
+          Tworzenie kompletnego protokołu przeglądu budowlanego (może potrwać 15–40 s przy
           dużych plikach PDF i zdjęciach).
         </p>
       </div>
@@ -173,12 +174,9 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
           Brak wygenerowanych dokumentów końcowych
         </div>
         <p className="text-xs text-neutral-500 dark:text-neutral-400 max-w-md leading-relaxed">
-          Dodaj pliki źródłowe w lewym panelu (poprzednie protokoły, projekty PDF, dodatkowe
-          zdjęcia lub własny wzór dokumentu) i kliknij{" "}
-          <strong className="text-neutral-700 dark:text-neutral-200">
-            Generuj roczny protokół
-          </strong>
-          .
+          Wybierz typ protokołu w lewym panelu (roczny, 5-letni, gazowy, kominiarski lub
+          elektryczny), opcjonalnie dodaj pliki źródłowe i kliknij{" "}
+          <strong className="text-neutral-700 dark:text-neutral-200">Generuj</strong>.
         </p>
       </div>
     );
@@ -191,18 +189,22 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
         <div className="flex flex-wrap items-center gap-2 pb-3 border-b border-neutral-200/70 dark:border-neutral-800">
           {documents.map((doc) => {
             const isActive = doc.id === activeDoc.id;
+            const meta = getProtocolMeta(doc.document_type);
             return (
               <button
                 key={doc.id}
                 type="button"
                 onClick={() => onSelectDoc(doc.id)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer max-w-[280px] truncate ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer max-w-[320px] ${
                   isActive
                     ? "bg-[#20808D]/10 border-[#20808D] text-[#20808D] dark:text-[#2AB3C6]"
                     : "bg-white dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:border-neutral-300"
                 }`}
               >
                 <FileText className="w-3.5 h-3.5 shrink-0" />
+                <span className="text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 shrink-0">
+                  {meta.shortLabel}
+                </span>
                 <span className="truncate">{doc.title}</span>
               </button>
             );

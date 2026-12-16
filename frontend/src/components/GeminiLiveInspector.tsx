@@ -17,12 +17,15 @@ import {
   type LiveEvidencePhotoPayload,
   type LiveTranscriptTurnPayload,
   type LiveUsageSummary,
+  type InspectionProtocolType,
 } from '../services/api';
 import { LiveAudioEngine } from '../services/liveAudioEngine';
 import {
-  DEFAULT_INSPECTION_CHECKLIST,
+  INSPECTION_PROTOCOL_LIST,
   INSPECTION_TOOL_DECLARATIONS,
   buildInspectionSystemInstruction,
+  getChecklistForProtocol,
+  getProtocolMeta,
 } from '../services/inspectionTemplate';
 import {
   Loader2,
@@ -118,8 +121,10 @@ function computeTurnCostUsd(usage: UsageMetadata): {
   return { inputTokens, outputTokens, costUsd };
 }
 
-function cloneDefaultChecklist(): LiveChecklistItemPayload[] {
-  return DEFAULT_INSPECTION_CHECKLIST.map((item) => ({ ...item }));
+function cloneDefaultChecklist(
+  protocolType: InspectionProtocolType = 'annual_building_inspection'
+): LiveChecklistItemPayload[] {
+  return getChecklistForProtocol(protocolType);
 }
 
 function nowTimeStr(): string {
@@ -155,6 +160,9 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
 }) => {
   // ─── Stan sesji i konfiguracji ───────────────────────────────────────────
   const [connState, setConnState] = useState<ConnectionState>('setup');
+  const [inspectionType, setInspectionType] = useState<InspectionProtocolType>(
+    'annual_building_inspection'
+  );
   const [propertyLabel, setPropertyLabel] = useState('');
   const [proactiveVideo, setProactiveVideo] = useState(true);
   const [autoRecordVideo, setAutoRecordVideo] = useState(true);
@@ -790,7 +798,11 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
           systemInstruction: {
             parts: [
               {
-                text: buildInspectionSystemInstruction(checklistRef.current, propertyLabel),
+                text: buildInspectionSystemInstruction(
+                  checklistRef.current,
+                  propertyLabel,
+                  inspectionType
+                ),
               },
             ],
           },
@@ -1164,6 +1176,7 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
 
       await saveLiveInspectionReport({
         property_label: propertyLabel.trim(),
+        inspection_type: inspectionType,
         checklist,
         defects,
         photos,
@@ -1176,7 +1189,7 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
       });
 
       // Reset stanu na następną sesję
-      setChecklist(cloneDefaultChecklist());
+      setChecklist(cloneDefaultChecklist(inspectionType));
       setDefects([]);
       setPhotos([]);
       setTranscript([]);
@@ -1388,7 +1401,55 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
               </div>
             </div>
 
-            <div className="space-y-2.5">
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                  Rodzaj przeglądu (Prawo budowlane — art. 62)
+                </label>
+                <div className="grid grid-cols-1 gap-1.5">
+                  {INSPECTION_PROTOCOL_LIST.map((proto) => {
+                    const isSelected = inspectionType === proto.id;
+                    return (
+                      <button
+                        key={proto.id}
+                        type="button"
+                        onClick={() => {
+                          setInspectionType(proto.id);
+                          setChecklist(cloneDefaultChecklist(proto.id));
+                        }}
+                        className={`w-full text-left px-3 py-2 rounded-xl border transition-all flex items-center justify-between gap-2 ${
+                          isSelected
+                            ? 'bg-emerald-500/15 border-emerald-400 text-white shadow-sm'
+                            : 'bg-slate-800/70 border-slate-700/80 text-slate-300 hover:border-slate-600'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold leading-snug truncate">
+                            {proto.label}
+                          </div>
+                          <div className="text-[10px] text-slate-400 truncate">
+                            {proto.legalBasis}
+                          </div>
+                        </div>
+                        <span
+                          className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded-md shrink-0 ${
+                            isSelected
+                              ? 'bg-emerald-500 text-slate-950'
+                              : 'bg-slate-700/80 text-slate-300'
+                          }`}
+                        >
+                          {proto.cycle}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="mt-1.5 text-[10px] text-emerald-300/90">
+                  Checklista załadowana dla: <strong>{getProtocolMeta(inspectionType).shortLabel}</strong> (
+                  {checklist.length} pkt)
+                </p>
+              </div>
+
               <div>
                 <label className="block text-xs font-semibold text-slate-300 mb-1">
                   Adres lub nazwa nieruchomości (opcjonalnie)

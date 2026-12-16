@@ -97,6 +97,7 @@ class NoteBase(BaseModel):
     agentos_property_id: Optional[str] = Field(default=None, description="ID utworzonej nieruchomości w AgentOS")
     agentos_property_url: Optional[str] = Field(default=None, description="Bezpośredni link do kartoteki w AgentOS")
     agentos_synced_at: Optional[str] = Field(default=None, description="Data przekazania notatki do AgentOS")
+    inspection_type: Optional[str] = Field(default=None, description="Typ przeglądu budowlanego (art. 62 PB)")
 
 class NoteCreate(NoteBase):
     pass
@@ -123,6 +124,7 @@ class NoteUpdate(BaseModel):
     agentos_property_id: Optional[str] = Field(default=None, description="ID nieruchomości w AgentOS")
     agentos_property_url: Optional[str] = Field(default=None, description="Link do nieruchomości w AgentOS")
     agentos_synced_at: Optional[str] = Field(default=None, description="Data przekazania do AgentOS")
+    inspection_type: Optional[str] = Field(default=None, description="Opcjonalna zmiana typu przeglądu budowlanego")
 
 class NoteOrderUpdate(BaseModel):
     id: str

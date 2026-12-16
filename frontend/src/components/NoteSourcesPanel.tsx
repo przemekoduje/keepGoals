@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Upload,
   FileText,
@@ -17,7 +17,16 @@ import {
   AlertCircle,
   ClipboardCheck,
 } from "lucide-react";
-import type { NoteSourceFile, SourceCategory, SourceScope } from "../services/api";
+import type {
+  InspectionProtocolType,
+  NoteSourceFile,
+  SourceCategory,
+  SourceScope,
+} from "../services/api";
+import {
+  INSPECTION_PROTOCOL_LIST,
+  getProtocolMeta,
+} from "../services/inspectionTemplate";
 import type { DocumentHeading } from "./MarkdownRenderer";
 
 export const CATEGORY_OPTIONS: { value: SourceCategory; label: string; short: string }[] = [
@@ -29,10 +38,13 @@ export const CATEGORY_OPTIONS: { value: SourceCategory; label: string; short: st
 ];
 
 export interface GenerateProtocolOptions {
+  document_type: InspectionProtocolType;
   inspector_name: string;
   license_number: string;
   inspection_date: string;
   property_address: string;
+  device_info: string;
+  extra_param: string;
   custom_instructions: string;
 }
 
@@ -42,22 +54,39 @@ interface NoteSourcesPanelProps {
   isLoadingSources: boolean;
   isUploading: boolean;
   uploadError: string | null;
-  onUploadFiles: (files: FileList | File[], scope: SourceScope) => Promise<void>;
+  onUploadFiles: (
+    files: FileList | File[],
+    scope: SourceScope,
+    templateForType?: InspectionProtocolType | null
+  ) => Promise<void>;
   onToggleInclude: (source: NoteSourceFile) => Promise<void>;
   onChangeCategory: (source: NoteSourceFile, category: SourceCategory) => Promise<void>;
+  onChangeTemplateTarget: (
+    source: NoteSourceFile,
+    targetType: InspectionProtocolType | ""
+  ) => Promise<void>;
   onToggleScope: (source: NoteSourceFile) => Promise<void>;
   onDeleteSource: (source: NoteSourceFile) => Promise<void>;
   onPreviewImage: (src: string, alt?: string) => void;
   // Document generator
+  selectedProtocolType: InspectionProtocolType;
+  onChangeProtocolType: (type: InspectionProtocolType) => void;
   isGenerating: boolean;
   generateError: string | null;
-  onGenerateAnnualProtocol: (options: GenerateProtocolOptions) => Promise<void>;
+  onGenerateProtocol: (options: GenerateProtocolOptions) => Promise<void>;
   defaultPropertyTitle?: string;
   // Optional TOC
   headings?: DocumentHeading[];
   activeHeadingId?: string | null;
   onSelectHeading?: (id: string) => void;
   checklistStats?: { done: number; total: number };
+}
+
+interface SavedProtocolProfile {
+  inspector_name: string;
+  license_number: string;
+  device_info: string;
+  extra_param: string;
 }
 
 function formatBytes(bytes: number): string {
@@ -67,20 +96,52 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-const STORAGE_INSPECTOR_KEY = "keepgoals_inspector_profile_v1";
+const STORAGE_PROFILES_KEY = "keepgoals_inspector_profiles_v2";
+const LEGACY_PROFILE_KEY = "keepgoals_inspector_profile_v1";
 
-function loadInspectorDefaults(): { inspector_name: string; license_number: string } {
+function loadProfileForProtocol(protocolType: InspectionProtocolType): SavedProtocolProfile {
   try {
-    const raw = localStorage.getItem(STORAGE_INSPECTOR_KEY);
+    const raw = localStorage.getItem(STORAGE_PROFILES_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw);
+      const map = JSON.parse(raw);
+      if (map && map[protocolType]) {
+        return {
+          inspector_name: map[protocolType].inspector_name || "",
+          license_number: map[protocolType].license_number || "",
+          device_info: map[protocolType].device_info || "",
+          extra_param: map[protocolType].extra_param || "",
+        };
+      }
+    }
+    // Fallback to legacy v1 for building inspections
+    const legacyRaw = localStorage.getItem(LEGACY_PROFILE_KEY);
+    if (legacyRaw) {
+      const legacy = JSON.parse(legacyRaw);
       return {
-        inspector_name: parsed.inspector_name || "",
-        license_number: parsed.license_number || "",
+        inspector_name: legacy.inspector_name || "",
+        license_number:
+          protocolType === "annual_building_inspection" ||
+          protocolType === "five_year_building_inspection"
+            ? legacy.license_number || ""
+            : "",
+        device_info: "",
+        extra_param: "",
       };
     }
   } catch {}
-  return { inspector_name: "", license_number: "" };
+  return { inspector_name: "", license_number: "", device_info: "", extra_param: "" };
+}
+
+function saveProfileForProtocol(
+  protocolType: InspectionProtocolType,
+  profile: SavedProtocolProfile
+) {
+  try {
+    const raw = localStorage.getItem(STORAGE_PROFILES_KEY);
+    const map = raw ? JSON.parse(raw) : {};
+    map[protocolType] = profile;
+    localStorage.setItem(STORAGE_PROFILES_KEY, JSON.stringify(map));
+  } catch {}
 }
 
 export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
@@ -92,12 +153,15 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
   onUploadFiles,
   onToggleInclude,
   onChangeCategory,
+  onChangeTemplateTarget,
   onToggleScope,
   onDeleteSource,
   onPreviewImage,
+  selectedProtocolType,
+  onChangeProtocolType,
   isGenerating,
   generateError,
-  onGenerateAnnualProtocol,
+  onGenerateProtocol,
   defaultPropertyTitle = "",
   headings = [],
   activeHeadingId,
@@ -110,25 +174,49 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
   const [showGenOptions, setShowGenOptions] = useState(false);
   const [showToc, setShowToc] = useState(true);
 
-  const savedProfile = loadInspectorDefaults();
-  const [inspectorName, setInspectorName] = useState(savedProfile.inspector_name);
-  const [licenseNumber, setLicenseNumber] = useState(savedProfile.license_number);
+  const protocolMeta = getProtocolMeta(selectedProtocolType);
+
+  const initialProfile = loadProfileForProtocol(selectedProtocolType);
+  const [inspectorName, setInspectorName] = useState(initialProfile.inspector_name);
+  const [licenseNumber, setLicenseNumber] = useState(initialProfile.license_number);
+  const [deviceInfo, setDeviceInfo] = useState(initialProfile.device_info);
+  const [extraParam, setExtraParam] = useState(initialProfile.extra_param);
   const [propertyAddress, setPropertyAddress] = useState(defaultPropertyTitle);
   const [inspectionDate, setInspectionDate] = useState(
     new Date().toISOString().slice(0, 10)
   );
   const [customInstructions, setCustomInstructions] = useState("");
 
-  const selectedNoteCount = noteSources.filter((s) => s.include_in_ai).length;
-  const selectedGlobalCount = globalTemplates.filter((t) => t.include_in_ai).length;
-  const totalSelectedSources = selectedNoteCount + selectedGlobalCount;
-  const activeTemplate = [...noteSources, ...globalTemplates].find(
-    (s) => s.include_in_ai && s.category === "template"
+  // Load saved profile whenever the user switches protocol type
+  useEffect(() => {
+    const p = loadProfileForProtocol(selectedProtocolType);
+    setInspectorName(p.inspector_name);
+    setLicenseNumber(p.license_number);
+    setDeviceInfo(p.device_info);
+    setExtraParam(p.extra_param);
+  }, [selectedProtocolType]);
+
+  const isSourceApplicable = (s: NoteSourceFile) =>
+    !(
+      s.category === "template" &&
+      s.template_for_type &&
+      s.template_for_type !== selectedProtocolType
+    );
+
+  const activeSourcesForCurrent = [...noteSources, ...globalTemplates].filter(
+    (s) => s.include_in_ai && isSourceApplicable(s)
   );
+  const totalSelectedSources = activeSourcesForCurrent.length;
+
+  const activeTemplate = activeSourcesForCurrent.find((s) => s.category === "template");
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
-      onUploadFiles(e.target.files, uploadAsGlobalTemplate ? "global_template" : "note");
+      onUploadFiles(
+        e.target.files,
+        uploadAsGlobalTemplate ? "global_template" : "note",
+        uploadAsGlobalTemplate ? selectedProtocolType : null
+      );
       e.target.value = "";
     }
   };
@@ -138,26 +226,30 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
     e.stopPropagation();
     setIsDragging(false);
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      onUploadFiles(e.dataTransfer.files, uploadAsGlobalTemplate ? "global_template" : "note");
+      onUploadFiles(
+        e.dataTransfer.files,
+        uploadAsGlobalTemplate ? "global_template" : "note",
+        uploadAsGlobalTemplate ? selectedProtocolType : null
+      );
     }
   };
 
   const handleGenerateClick = async () => {
-    try {
-      localStorage.setItem(
-        STORAGE_INSPECTOR_KEY,
-        JSON.stringify({
-          inspector_name: inspectorName.trim(),
-          license_number: licenseNumber.trim(),
-        })
-      );
-    } catch {}
+    saveProfileForProtocol(selectedProtocolType, {
+      inspector_name: inspectorName.trim(),
+      license_number: licenseNumber.trim(),
+      device_info: deviceInfo.trim(),
+      extra_param: extraParam.trim(),
+    });
 
-    await onGenerateAnnualProtocol({
+    await onGenerateProtocol({
+      document_type: selectedProtocolType,
       inspector_name: inspectorName.trim(),
       license_number: licenseNumber.trim(),
       inspection_date: inspectionDate,
       property_address: propertyAddress.trim(),
+      device_info: deviceInfo.trim(),
+      extra_param: extraParam.trim(),
       custom_instructions: customInstructions.trim(),
     });
   };
@@ -206,15 +298,22 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
     const isImage =
       (source.mime_type || "").toLowerCase().startsWith("image/") ||
       /\.(jpg|jpeg|png|webp)$/i.test(source.name);
+    const applicable = isSourceApplicable(source);
+    const isTemplate = source.category === "template" || source.scope === "global_template";
 
     return (
       <div
         key={`${source.scope}-${source.id}`}
         className={`group rounded-xl border px-2.5 py-2 transition-colors ${
-          source.include_in_ai
+          source.include_in_ai && applicable
             ? "bg-white dark:bg-[#1D1E1E] border-neutral-200/90 dark:border-neutral-800"
-            : "bg-neutral-50/60 dark:bg-neutral-900/30 border-neutral-200/50 dark:border-neutral-800/50 opacity-65"
+            : "bg-neutral-50/60 dark:bg-neutral-900/30 border-neutral-200/50 dark:border-neutral-800/50 opacity-55"
         }`}
+        title={
+          !applicable
+            ? `Ten wzór jest przypisany do: ${getProtocolMeta(source.template_for_type).shortLabel} (pominięty przy: ${protocolMeta.shortLabel})`
+            : undefined
+        }
       >
         <div className="flex items-start gap-2">
           {/* Include-in-AI Checkbox */}
@@ -251,7 +350,7 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
             {renderFileIcon(source)}
           </button>
 
-          {/* Name & Meta */}
+          {/* Name & Controls */}
           <div className="min-w-0 flex-1">
             <button
               type="button"
@@ -272,7 +371,7 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
               <select
                 value={source.category}
                 onChange={(e) => onChangeCategory(source, e.target.value as SourceCategory)}
-                className="text-[11px] bg-neutral-100 dark:bg-neutral-800/90 text-neutral-600 dark:text-neutral-300 rounded-md px-1.5 py-0.5 border-none outline-none cursor-pointer max-w-[125px] truncate"
+                className="text-[11px] bg-neutral-100 dark:bg-neutral-800/90 text-neutral-600 dark:text-neutral-300 rounded-md px-1.5 py-0.5 border-none outline-none cursor-pointer max-w-[120px] truncate"
                 title="Rola pliku dla AI"
               >
                 {CATEGORY_OPTIONS.map((opt) => (
@@ -327,6 +426,35 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
                 </button>
               </div>
             </div>
+
+            {/* Template-to-protocol binding dropdown */}
+            {isTemplate && (
+              <div className="mt-1.5 flex items-center gap-1">
+                <span className="text-[10px] text-neutral-400 shrink-0">Dla:</span>
+                <select
+                  value={source.template_for_type || ""}
+                  onChange={(e) =>
+                    onChangeTemplateTarget(
+                      source,
+                      e.target.value as InspectionProtocolType | ""
+                    )
+                  }
+                  className={`text-[10px] rounded px-1.5 py-0.5 border outline-none cursor-pointer flex-1 min-w-0 truncate ${
+                    source.template_for_type === selectedProtocolType
+                      ? "bg-[#20808D]/10 border-[#20808D]/40 text-[#20808D] dark:text-[#2AB3C6] font-medium"
+                      : "bg-neutral-50 dark:bg-neutral-900 border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300"
+                  }`}
+                  title="Przypisz wzór do konkretnego typu przeglądu"
+                >
+                  <option value="">Wszystkie typy</option>
+                  {INSPECTION_PROTOCOL_LIST.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.shortLabel}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -335,7 +463,6 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
 
   return (
     <div className="flex flex-col h-full text-neutral-800 dark:text-neutral-100">
-      {/* Scrollable Sources & TOC area */}
       <div className="flex-1 overflow-y-auto p-4 space-y-5">
         {/* SECTION 1: SOURCES FOR AI */}
         <section className="space-y-3">
@@ -400,7 +527,7 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
               onChange={(e) => setUploadAsGlobalTemplate(e.target.checked)}
               className="rounded border-neutral-300 dark:border-neutral-600 accent-[#20808D] w-3.5 h-3.5 cursor-pointer"
             />
-            <span>Zapisz wrzucane jako wspólny wzór</span>
+            <span>Zapisz jako wspólny wzór ({protocolMeta.shortLabel})</span>
           </label>
 
           {uploadError && (
@@ -410,7 +537,6 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
             </div>
           )}
 
-          {/* Note-specific sources */}
           {isLoadingSources ? (
             <div className="flex items-center gap-2 text-xs text-neutral-400 py-2">
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -439,54 +565,82 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
 
               {noteSources.length === 0 && globalTemplates.length === 0 && (
                 <p className="text-[11px] text-neutral-400 dark:text-neutral-500 leading-relaxed px-0.5">
-                  Wrzuć poprzedni protokół, projekt budowlany PDF, dodatkowe zdjęcia albo własny wzór
-                  dokumentu — AI uwzględni je przy tworzeniu protokołu.
+                  Wrzuć poprzednie protokoły, projekty PDF, zdjęcia miernika/obiektu albo własny
+                  wzór dokumentu — AI użyje ich w wybranym protokole.
                 </p>
               )}
             </div>
           )}
         </section>
 
-        {/* SECTION 2: FINAL DOCUMENT GENERATOR */}
+        {/* SECTION 2: FINAL DOCUMENT GENERATOR (5 STATUTORY PROTOCOLS) */}
         <section className="pt-4 border-t border-neutral-200/80 dark:border-neutral-800 space-y-2.5">
-          <div className="flex items-center gap-1.5">
-            <ClipboardCheck className="w-3.5 h-3.5 text-[#20808D]" />
-            <h2 className="text-[11px] font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
-              Dokument końcowy AI
-            </h2>
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-1.5">
+              <ClipboardCheck className="w-3.5 h-3.5 text-[#20808D]" />
+              <h2 className="text-[11px] font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                Dokument końcowy AI
+              </h2>
+            </div>
+            <span className="text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded bg-[#20808D]/10 text-[#20808D] dark:text-[#2AB3C6]">
+              {protocolMeta.cycle}
+            </span>
           </div>
 
           <div className="rounded-xl bg-white dark:bg-[#1D1E1E] border border-neutral-200/90 dark:border-neutral-800 p-3 space-y-2.5">
-            <div>
-              <div className="text-xs font-semibold text-neutral-900 dark:text-neutral-100 leading-snug">
-                Roczny protokół przeglądu budowlanego
-              </div>
-              <div className="text-[11px] text-neutral-400 mt-0.5">
-                art. 62 ust. 1 pkt 1 Prawa budowlanego
+            {/* Protocol Type Selector */}
+            <div className="space-y-1">
+              <label className="block text-[10px] font-semibold uppercase tracking-wider text-neutral-400">
+                Typ protokołu (Prawo budowlane)
+              </label>
+              <select
+                value={selectedProtocolType}
+                onChange={(e) =>
+                  onChangeProtocolType(e.target.value as InspectionProtocolType)
+                }
+                className="w-full px-2.5 py-2 text-xs font-semibold rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 text-neutral-900 dark:text-neutral-100 outline-none focus:border-[#20808D] cursor-pointer"
+              >
+                {INSPECTION_PROTOCOL_LIST.map((proto) => (
+                  <option key={proto.id} value={proto.id}>
+                    {proto.label}
+                  </option>
+                ))}
+              </select>
+              <div className="text-[11px] text-neutral-400 leading-snug">
+                {protocolMeta.legalBasis}
               </div>
             </div>
 
-            <div className="text-[11px] text-neutral-500 dark:text-neutral-400 space-y-1">
+            <div className="text-[11px] text-neutral-500 dark:text-neutral-400 space-y-1 pt-0.5">
               <div className="flex items-center justify-between">
                 <span>Kontekst dla AI:</span>
                 <span className="font-medium text-neutral-700 dark:text-neutral-200">
-                  Notatka + {totalSelectedSources} {totalSelectedSources === 1 ? "plik" : "pliki"}
+                  Notatka + {totalSelectedSources}{" "}
+                  {totalSelectedSources === 1 ? "plik" : "pliki"}
                 </span>
               </div>
-              {activeTemplate && (
+              {activeTemplate ? (
                 <div className="text-[11px] text-[#20808D] dark:text-[#2AB3C6] truncate">
                   ✓ Wzór: {activeTemplate.name}
+                </div>
+              ) : (
+                <div className="text-[11px] text-neutral-400">
+                  Ustawowy wzór domyślny ({protocolMeta.shortLabel})
                 </div>
               )}
             </div>
 
-            {/* Expandable Inspector Details */}
+            {/* Expandable Per-Type Inspector & Device Details */}
             <button
               type="button"
               onClick={() => setShowGenOptions(!showGenOptions)}
               className="w-full flex items-center justify-between text-[11px] font-medium text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200 py-1 cursor-pointer"
             >
-              <span>Dane inspektora i uwagi</span>
+              <span>
+                {protocolMeta.hasDeviceField
+                  ? "Uprawnienia, miernik i uwagi"
+                  : "Dane inspektora i uwagi"}
+              </span>
               {showGenOptions ? (
                 <ChevronUp className="w-3.5 h-3.5" />
               ) : (
@@ -496,40 +650,99 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
 
             {showGenOptions && (
               <div className="space-y-2 pt-1">
-                <input
-                  type="text"
-                  value={propertyAddress}
-                  onChange={(e) => setPropertyAddress(e.target.value)}
-                  placeholder="Adres / nazwa obiektu"
-                  className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 outline-none focus:border-[#20808D]"
-                />
-                <input
-                  type="text"
-                  value={inspectorName}
-                  onChange={(e) => setInspectorName(e.target.value)}
-                  placeholder="Imię i nazwisko kontrolującego"
-                  className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 outline-none focus:border-[#20808D]"
-                />
-                <input
-                  type="text"
-                  value={licenseNumber}
-                  onChange={(e) => setLicenseNumber(e.target.value)}
-                  placeholder="Nr uprawnień budowlanych / OIIB"
-                  className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 outline-none focus:border-[#20808D]"
-                />
-                <input
-                  type="date"
-                  value={inspectionDate}
-                  onChange={(e) => setInspectionDate(e.target.value)}
-                  className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 outline-none focus:border-[#20808D]"
-                />
-                <textarea
-                  rows={2}
-                  value={customInstructions}
-                  onChange={(e) => setCustomInstructions(e.target.value)}
-                  placeholder="Dodatkowe wytyczne dla AI (opcjonalnie)..."
-                  className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 outline-none focus:border-[#20808D] resize-none"
-                />
+                <div>
+                  <label className="block text-[10px] text-neutral-400 mb-0.5">
+                    Adres / nazwa obiektu
+                  </label>
+                  <input
+                    type="text"
+                    value={propertyAddress}
+                    onChange={(e) => setPropertyAddress(e.target.value)}
+                    placeholder="np. Gliwice, ul. Ordona 5"
+                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 outline-none focus:border-[#20808D]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[10px] text-neutral-400 mb-0.5">
+                    Osoba kontrolująca
+                  </label>
+                  <input
+                    type="text"
+                    value={inspectorName}
+                    onChange={(e) => setInspectorName(e.target.value)}
+                    placeholder={protocolMeta.inspectorPlaceholder}
+                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 outline-none focus:border-[#20808D]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[10px] text-neutral-400 mb-0.5">
+                    {protocolMeta.licenseLabel}
+                  </label>
+                  <input
+                    type="text"
+                    value={licenseNumber}
+                    onChange={(e) => setLicenseNumber(e.target.value)}
+                    placeholder={protocolMeta.licensePlaceholder}
+                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 outline-none focus:border-[#20808D]"
+                  />
+                </div>
+
+                {protocolMeta.hasDeviceField && (
+                  <div>
+                    <label className="block text-[10px] text-neutral-400 mb-0.5">
+                      {protocolMeta.deviceLabel}
+                    </label>
+                    <input
+                      type="text"
+                      value={deviceInfo}
+                      onChange={(e) => setDeviceInfo(e.target.value)}
+                      placeholder={protocolMeta.devicePlaceholder}
+                      className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 outline-none focus:border-[#20808D]"
+                    />
+                  </div>
+                )}
+
+                {protocolMeta.extraParamLabel && (
+                  <div>
+                    <label className="block text-[10px] text-neutral-400 mb-0.5">
+                      {protocolMeta.extraParamLabel}
+                    </label>
+                    <input
+                      type="text"
+                      value={extraParam}
+                      onChange={(e) => setExtraParam(e.target.value)}
+                      placeholder={protocolMeta.extraParamPlaceholder}
+                      className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 outline-none focus:border-[#20808D]"
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-[10px] text-neutral-400 mb-0.5">
+                    Data kontroli
+                  </label>
+                  <input
+                    type="date"
+                    value={inspectionDate}
+                    onChange={(e) => setInspectionDate(e.target.value)}
+                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 outline-none focus:border-[#20808D]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[10px] text-neutral-400 mb-0.5">
+                    Dodatkowe wytyczne (opcjonalnie)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={customInstructions}
+                    onChange={(e) => setCustomInstructions(e.target.value)}
+                    placeholder="np. szczególne uwagi, zalecenia inwestora..."
+                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 outline-none focus:border-[#20808D] resize-none"
+                  />
+                </div>
               </div>
             )}
 
@@ -553,7 +766,7 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
               ) : (
                 <>
                   <Sparkles className="w-3.5 h-3.5" />
-                  <span>Generuj roczny protokół</span>
+                  <span>Generuj: {protocolMeta.shortLabel}</span>
                 </>
               )}
             </button>
