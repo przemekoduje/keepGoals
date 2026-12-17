@@ -288,6 +288,8 @@ def build_protocol_prompt(
     license_number: str,
     inspection_date: str,
     property_address: str,
+    protocol_number: str,
+    cover_photo_url: str,
     device_info: str,
     extra_param: str,
     custom_instructions: str,
@@ -300,8 +302,12 @@ def build_protocol_prompt(
     today_str = inspection_date or datetime.now(timezone.utc).strftime("%d.%m.%Y")
 
     inspector_lines = [f"- Rodzaj przeglądu: {proto['label']} ({proto['legal_basis']})"]
+    if protocol_number:
+        inspector_lines.append(f"- Numer protokołu: {protocol_number}")
     if property_address:
         inspector_lines.append(f"- Adres / nazwa obiektu: {property_address}")
+    if cover_photo_url:
+        inspector_lines.append(f"- Zdjęcie tytułowe obiektu (URL): {cover_photo_url}")
     inspector_lines.append(f"- Data kontroli: {today_str}")
     if inspector_name:
         inspector_lines.append(f"- Osoba przeprowadzająca kontrolę: {inspector_name}")
@@ -313,6 +319,25 @@ def build_protocol_prompt(
         inspector_lines.append(f"- Parametr techniczny instalacji (układ sieci / rodzaj gazu): {extra_param}")
 
     inspector_block = "\n".join(inspector_lines)
+
+    cover_page_directive = ""
+    if protocol_number or cover_photo_url:
+        cover_parts = ["STRONA TYTUŁOWA PROTOKOŁU (OBOWIĄZKOWO NA SAMEJ GÓRZE DOKUMENTU):"]
+        if protocol_number:
+            cover_parts.append(
+                f"- Umieść wyraźnie numer protokołu: **{protocol_number}** zaraz w nagłówku / pod tytułem protokołu."
+            )
+        if property_address:
+            cover_parts.append(
+                f"- Umieść wyraźnie adres / nazwę obiektu: **{property_address}**."
+            )
+        if cover_photo_url:
+            alt_label = property_address or "Zdjęcie obiektu"
+            cover_parts.append(
+                f"- ZARAZ POD adresem obiektu i numerem protokołu na stronie tytułowej wstaw dokładnie to zdjęcie w Markdown (nie modyfikuj ani jednego znaku w URL!):\n"
+                f"  `![{alt_label}]({cover_photo_url})`"
+            )
+        cover_page_directive = "\n" + "\n".join(cover_parts) + "\n"
 
     if has_template:
         structure_directive = (
@@ -346,7 +371,7 @@ Twoim zadaniem jest przygotowanie kompletnego, rzetelnego dokumentu końcowego: 
 
 DANE PODSTAWOWE PRZEKAZANE PRZEZ KONTROLUJĄCEGO:
 {inspector_block}
-{extra_block}
+{cover_page_directive}{extra_block}
 
 WYKAZ ZAŁĄCZONYCH MATERIAŁÓW ŹRÓDŁOWYCH DO ANALIZY:
 {manifest_text}

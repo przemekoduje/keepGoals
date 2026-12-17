@@ -371,6 +371,8 @@ class GenerateDocumentRequest(BaseModel):
     license_number: Optional[str] = ""
     inspection_date: Optional[str] = ""
     property_address: Optional[str] = ""
+    protocol_number: Optional[str] = ""
+    cover_photo_url: Optional[str] = ""
     device_info: Optional[str] = ""
     extra_param: Optional[str] = ""
     custom_instructions: Optional[str] = ""
@@ -800,6 +802,8 @@ def generate_final_document(
         license_number=req.license_number or "",
         inspection_date=req.inspection_date or "",
         property_address=req.property_address or "",
+        protocol_number=(req.protocol_number or "").strip(),
+        cover_photo_url=(req.cover_photo_url or "").strip(),
         device_info=req.device_info or "",
         extra_param=req.extra_param or "",
         custom_instructions=req.custom_instructions or "",
@@ -898,6 +902,23 @@ def generate_final_document(
             detail=f"Błąd generowania dokumentu przez AI: {e}",
         )
 
+    cover_url = (req.cover_photo_url or "").strip()
+    proto_num = (req.protocol_number or "").strip()
+    if cover_url and cover_url not in generated_md:
+        alt_text = (req.property_address or "").strip() or "Zdjęcie obiektu"
+        img_md = f"\n![{alt_text}]({cover_url})\n"
+        # Wstaw zdjęcie tytułowe tuż przed pierwszą sekcją ## lub po pierwszym nagłówku #
+        m_sec = re.search(r"\n##\s+", generated_md)
+        if m_sec:
+            idx = m_sec.start()
+            generated_md = generated_md[:idx].rstrip() + "\n" + img_md + "\n" + generated_md[idx:].lstrip("\n")
+        else:
+            lines_md = generated_md.splitlines()
+            if lines_md and lines_md[0].startswith("#"):
+                generated_md = lines_md[0] + "\n" + img_md + "\n" + "\n".join(lines_md[1:])
+            else:
+                generated_md = img_md + "\n" + generated_md
+
     doc_type_label = DOCUMENT_TYPES[req.document_type]["label"]
     subject_label = (
         req.property_address.strip()
@@ -905,12 +926,18 @@ def generate_final_document(
         else (note.get("title") or "Obiekt budowlany")
     )
     year_str = datetime.now(timezone.utc).strftime("%Y")
-    doc_title = f"{doc_type_label} — {subject_label} ({year_str})"
+    doc_title = (
+        f"Nr {proto_num} — {doc_type_label} — {subject_label}"
+        if proto_num
+        else f"{doc_type_label} — {subject_label} ({year_str})"
+    )
 
     now = datetime.now(timezone.utc)
     doc_record = {
         "document_type": req.document_type,
         "document_type_label": doc_type_label,
+        "protocol_number": proto_num or None,
+        "cover_photo_url": cover_url or None,
         "title": doc_title,
         "content": generated_md,
         "used_sources": used_sources_meta,

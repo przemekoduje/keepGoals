@@ -394,6 +394,8 @@ export const NoteModal: React.FC<NoteModalProps> = ({
         license_number: options.license_number,
         inspection_date: options.inspection_date,
         property_address: options.property_address,
+        protocol_number: options.protocol_number,
+        cover_photo_url: options.cover_photo_url,
         device_info: options.device_info,
         extra_param: options.extra_param,
         custom_instructions: options.custom_instructions,
@@ -951,6 +953,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
             generateError={generateError}
             onGenerateProtocol={handleGenerateProtocol}
             defaultPropertyTitle={note.title || ""}
+            notePhotos={extractedImages}
             headings={isEditing ? [] : documentHeadings}
             activeHeadingId={activeHeadingId}
             onSelectHeading={scrollToHeading}
@@ -1645,6 +1648,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                   generateError={generateError}
                   onGenerateProtocol={handleGenerateProtocol}
                   defaultPropertyTitle={note.title || ""}
+                  notePhotos={extractedImages}
                 />
               </div>
             )}

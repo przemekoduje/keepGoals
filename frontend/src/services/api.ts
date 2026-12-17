@@ -1387,6 +1387,8 @@ export async function generateFinalDocument(
     license_number?: string;
     inspection_date?: string;
     property_address?: string;
+    protocol_number?: string;
+    cover_photo_url?: string;
     device_info?: string;
     extra_param?: string;
     custom_instructions?: string;
