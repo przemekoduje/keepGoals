@@ -16,6 +16,7 @@ from src.crud import create_note, get_notes_ref
 from src.schemas import NoteCreate, NoteResponse
 from src.services.ai_service import get_candidate_gemini_keys
 from src.services.storage_service import (
+    normalize_image_for_web,
     upload_photo_to_cloud_sync,
     save_media_file_local,
     upload_media_to_cloud_sync,
@@ -201,8 +202,11 @@ async def upload_live_inspection_photo(
             detail={"message": "Pusty plik zdjęcia."},
         )
 
-    mime = (file.content_type or "image/jpeg").split(";")[0].strip() or "image/jpeg"
-    ext = "png" if "png" in mime else "webp" if "webp" in mime else "jpg"
+    file_bytes, mime, ext = normalize_image_for_web(
+        file_bytes,
+        filename=file.filename or "",
+        content_type=file.content_type or "image/jpeg",
+    )
     filename = f"live_{uuid.uuid4().hex[:12]}.{ext}"
 
     cloud_url, _ = upload_photo_to_cloud_sync(file_bytes, filename, mime)

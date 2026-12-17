@@ -27,6 +27,7 @@ from src.services.storage_service import (
     download_source_bytes,
     generate_signed_source_upload_url,
     make_blob_public_only,
+    normalize_image_for_web,
     save_media_file_local,
     upload_source_file_sync,
 )
@@ -439,6 +440,13 @@ async def upload_note_source(
     )
     resolved_scope = "global_template" if scope == "global_template" else "note"
 
+    # Automatyczna konwersja zdjęć HEIC/HEIF (np. z iPhone'a) do standardowego JPEG
+    if resolved_category == "photo" or raw_mime.lower().startswith("image/") or ext in ("heic", "heif"):
+        file_bytes, raw_mime, norm_ext = normalize_image_for_web(
+            file_bytes, filename=original_name, content_type=raw_mime
+        )
+        stored_filename = f"{uuid.uuid4()}.{norm_ext}"
+
     cloud_url, clean_mime, blob_path = upload_source_file_sync(
         file_bytes, stored_filename, raw_mime
     )
@@ -657,58 +665,84 @@ def _call_gemini_multimodal_generate(parts: List[Dict[str, Any]], uploaded_file_
     if not candidates:
         raise RuntimeError("Brak skonfigurowanego klucza GEMINI_API_KEY.")
 
-    models = ["gemini-3.5-flash-lite", "gemini-flash-latest", "gemini-flash-lite-latest"]
+    models = [
+        "gemini-3.5-flash-lite",
+        "gemini-2.5-flash",
+        "gemini-flash-latest",
+        "gemini-flash-lite-latest",
+        "gemini-2.5-pro",
+    ]
     last_err: Optional[Exception] = None
+    saw_high_demand = False
 
     for key in candidates:
+        key_invalid = False
         for model in models:
-            try:
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
-                payload = {
-                    "contents": [{"role": "user", "parts": parts}],
-                    "generationConfig": {
-                        "temperature": 0.25,
-                        "maxOutputTokens": 16384,
-                    },
-                }
-                req = urllib.request.Request(
-                    url,
-                    data=json.dumps(payload).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
-                    method="POST",
-                )
-                with urllib.request.urlopen(req, timeout=180) as resp:
-                    result = json.loads(resp.read().decode("utf-8"))
-
-                cand_list = result.get("candidates") or []
-                if cand_list:
-                    out_parts = cand_list[0].get("content", {}).get("parts", [])
-                    text = "".join(p.get("text", "") for p in out_parts).strip()
-                    if text:
-                        # Remove accidental markdown fence wrapper if model returned one
-                        if text.startswith("```markdown"):
-                            text = re.sub(r"^```markdown\s*", "", text)
-                            text = re.sub(r"\s*```$", "", text)
-                        elif text.startswith("```"):
-                            text = re.sub(r"^```\s*", "", text)
-                            text = re.sub(r"\s*```$", "", text)
-                        return text.strip(), model
-            except urllib.error.HTTPError as e:
-                err_body = ""
+            if key_invalid:
+                break
+            for attempt in range(2):
                 try:
-                    err_body = e.read().decode("utf-8", errors="ignore")[:300]
-                except Exception:
-                    pass
-                last_err = RuntimeError(f"Gemini HTTP {e.code} ({model}): {err_body}")
-                print(f"[Sources Generate] {last_err}")
-                if e.code in (401, 403):
-                    break  # Try next API key
-                continue
-            except Exception as e:
-                last_err = e
-                print(f"[Sources Generate] Błąd ({model}): {e}")
-                continue
+                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
+                    payload = {
+                        "contents": [{"role": "user", "parts": parts}],
+                        "generationConfig": {
+                            "temperature": 0.25,
+                            "maxOutputTokens": 16384,
+                        },
+                    }
+                    req = urllib.request.Request(
+                        url,
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=180) as resp:
+                        result = json.loads(resp.read().decode("utf-8"))
 
+                    cand_list = result.get("candidates") or []
+                    if cand_list:
+                        out_parts = cand_list[0].get("content", {}).get("parts", [])
+                        text = "".join(p.get("text", "") for p in out_parts).strip()
+                        if text:
+                            # Remove accidental markdown fence wrapper if model returned one
+                            if text.startswith("```markdown"):
+                                text = re.sub(r"^```markdown\s*", "", text)
+                                text = re.sub(r"\s*```$", "", text)
+                            elif text.startswith("```"):
+                                text = re.sub(r"^```\s*", "", text)
+                                text = re.sub(r"\s*```$", "", text)
+                            return text.strip(), model
+                    break
+                except urllib.error.HTTPError as e:
+                    err_body = ""
+                    try:
+                        err_body = e.read().decode("utf-8", errors="ignore")[:300]
+                    except Exception:
+                        pass
+                    last_err = RuntimeError(f"Gemini HTTP {e.code} ({model}): {err_body}")
+                    print(f"[Sources Generate] {last_err}")
+                    if e.code in (401, 403) or (
+                        e.code == 400
+                        and any(tok in err_body for tok in ("API key not valid", "API_KEY_INVALID", "ACCESS_TOKEN_TYPE_UNSUPPORTED"))
+                    ):
+                        key_invalid = True
+                        break  # Try next API key
+                    if e.code in (429, 503):
+                        saw_high_demand = True
+                        if attempt == 0:
+                            time.sleep(2.5)
+                            continue
+                    break
+                except Exception as e:
+                    last_err = e
+                    print(f"[Sources Generate] Błąd ({model}): {e}")
+                    break
+
+    if saw_high_demand:
+        raise RuntimeError(
+            "Serwery Google Gemini są chwilowo przeciążone (HTTP 503 / 429). "
+            "Odczekaj 10–15 sekund i kliknij „Generuj” ponownie."
+        )
     raise RuntimeError(f"Nie udało się wygenerować dokumentu w Gemini: {last_err}")
 
 

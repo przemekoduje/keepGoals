@@ -30,6 +30,66 @@ def save_media_file_local(file_bytes: bytes, filename: str) -> tuple[str, str]:
     return filepath, f"/uploads/{filename}"
 
 
+def normalize_image_for_web(
+    file_bytes: bytes,
+    filename: str = "",
+    content_type: str = "image/jpeg",
+) -> tuple[bytes, str, str]:
+    """
+    Konwertuje zdjęcia HEIC/HEIF (np. z iPhone'a) oraz nietypowe formaty na standardowy
+    JPEG (image/jpeg) z zachowaniem poprawnej orientacji EXIF, aby przeglądarki
+    (Chrome/Edge/Firefox) oraz PDF zawsze poprawnie wyświetlały miniaturę.
+    Zwraca (bytes, content_type, extension).
+    """
+    clean_mime = (content_type or "").split(";")[0].strip().lower()
+    lower_name = (filename or "").lower()
+    header = file_bytes[:32] if file_bytes else b""
+
+    is_heic = (
+        "heic" in clean_mime
+        or "heif" in clean_mime
+        or lower_name.endswith((".heic", ".heif"))
+        or (len(header) >= 12 and header[4:8] == b"ftyp" and any(
+            brand in header[8:24] for brand in (b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1")
+        ))
+    )
+
+    if is_heic:
+        try:
+            import io
+            from PIL import Image, ImageOps
+            import pillow_heif
+
+            pillow_heif.register_heif_opener()
+            with Image.open(io.BytesIO(file_bytes)) as img:
+                img = ImageOps.exif_transpose(img)
+                if img.mode not in ("RGB", "L"):
+                    img = img.convert("RGB")
+                elif img.mode == "L":
+                    img = img.convert("RGB")
+                out = io.BytesIO()
+                img.save(out, format="JPEG", quality=88, optimize=True)
+                converted = out.getvalue()
+                print(f"[Storage] Skonwertowano HEIC -> JPEG ({len(file_bytes)} B -> {len(converted)} B)")
+                return converted, "image/jpeg", "jpg"
+        except Exception as e:
+            print(f"[Storage] Ostrzeżenie: nie udało się skonwertować HEIC -> JPEG: {e}")
+
+    # Rozpoznaj poprawny MIME po sygnaturze bajtów, jeśli przeglądarka wysłała application/octet-stream
+    if header.startswith(b"\xff\xd8\xff"):
+        return file_bytes, "image/jpeg", "jpg"
+    if header.startswith(b"\x89PNG\r\n\x1a\n"):
+        return file_bytes, "image/png", "png"
+    if len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WEBP":
+        return file_bytes, "image/webp", "webp"
+
+    if "png" in clean_mime or lower_name.endswith(".png"):
+        return file_bytes, "image/png", "png"
+    if "webp" in clean_mime or lower_name.endswith(".webp"):
+        return file_bytes, "image/webp", "webp"
+    return file_bytes, "image/jpeg", "jpg"
+
+
 def upload_photo_to_cloud_sync(file_bytes: bytes, filename: str, content_type: str = "image/jpeg") -> tuple[str | None, str]:
     """
     Synchroniczny zapis zdjęcia wykonanego podczas nagrywania wideo do Firebase Storage.

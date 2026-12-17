@@ -7,3 +7,5 @@ pytest
 httpx
 aiofiles
 python-multipart
+pillow
+pillow-heif
