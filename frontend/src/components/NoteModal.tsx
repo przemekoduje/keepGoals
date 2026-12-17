@@ -51,6 +51,7 @@ import { AgentOSExportModal } from "./AgentOSExportModal";
 import { NoteSourcesPanel } from "./NoteSourcesPanel";
 import type { GenerateProtocolOptions } from "./NoteSourcesPanel";
 import { GeneratedDocumentsView } from "./GeneratedDocumentsView";
+import { VideoFramePickerPanel, type NoteVideoSource } from "./VideoFramePickerPanel";
 import { getProtocolMeta } from "../services/inspectionTemplate";
 import { useAuth } from "../context/AuthContext";
 import {
@@ -208,6 +209,26 @@ export const NoteModal: React.FC<NoteModalProps> = ({
 
   // Extracted content metadata
   const extractedImages = useMemo(() => extractMarkdownImages(note.content), [note.content]);
+  const noteVideos = useMemo<NoteVideoSource[]>(() => {
+    const list: NoteVideoSource[] = [];
+    const seen = new Set<string>();
+    if (isVideo && resolvedMediaUrl) {
+      list.push({ url: resolvedMediaUrl, name: "Główne nagranie wideo" });
+      seen.add(resolvedMediaUrl);
+    }
+    const regex = /\[([^\]]+)\]\((https?:\/\/[^)\s]+\.(?:mp4|mov|webm|m4v)(?:\?[^)\s]*)?)\)/gi;
+    let match: RegExpExecArray | null;
+    const text = note.content || "";
+    while ((match = regex.exec(text)) !== null) {
+      const label = (match[1] || "").trim() || `Wideo ${list.length + 1}`;
+      const url = (match[2] || "").trim();
+      if (url && !seen.has(url)) {
+        list.push({ url, name: label });
+        seen.add(url);
+      }
+    }
+    return list;
+  }, [isVideo, resolvedMediaUrl, note.content]);
   const documentHeadings = useMemo(() => extractDocumentHeadings(note.content), [note.content]);
   const checklistStats = useMemo(() => getChecklistStats(note.content), [note.content]);
   const hasTranscript = Boolean(isAudio || isVideo || note.raw_transcript);
@@ -284,6 +305,14 @@ export const NoteModal: React.FC<NoteModalProps> = ({
     } finally {
       setIsUploadingSource(false);
     }
+  };
+
+  const handleApproveVideoFrame = async (file: File) => {
+    const created = await uploadNoteSourceFile(note.id, file, {
+      scope: "note",
+      category: "photo",
+    });
+    setNoteSources((prev) => [created, ...prev]);
   };
 
   const handleToggleSourceInclude = async (source: NoteSourceFile) => {
@@ -1824,6 +1853,15 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                 })}
               </div>
             </section>
+          )}
+
+          {/* 2b. Video Frame Picker Tool (Propozycje zdjęć z wideo + przesuwanie klatek) */}
+          {noteVideos.length > 0 && (
+            <VideoFramePickerPanel
+              videos={noteVideos}
+              onApproveFrame={handleApproveVideoFrame}
+              onPreviewImage={openLightboxBySrc}
+            />
           )}
 
           {/* 3. Ask AI Trigger Card (Perplexity Follow-up Style) */}
