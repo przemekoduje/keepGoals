@@ -1085,6 +1085,40 @@ export async function saveLiveInspectionReport(payload: {
   return response.json();
 }
 
+export interface ManualInspectionVideoPayload {
+  name: string;
+  media_url: string;
+  media_type: string;
+}
+
+export async function saveManualInspectionReport(payload: {
+  property_label?: string;
+  inspection_type?: InspectionProtocolType;
+  notes_text?: string;
+  raw_transcript?: string;
+  photos: LiveEvidencePhotoPayload[];
+  videos: ManualInspectionVideoPayload[];
+  project_id?: string;
+  is_real_estate?: boolean;
+}): Promise<Note> {
+  const headers = await getAuthHeaders();
+  const response = await fetch(`${API_URL}/api/v1/live/manual-report`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    let detail = `Błąd zapisywania własnej notatki z przeglądu (${response.status})`;
+    try {
+      const errData = await response.json();
+      if (errData?.detail?.message) detail = errData.detail.message;
+      else if (typeof errData?.detail === "string") detail = errData.detail;
+    } catch {}
+    throw new Error(detail);
+  }
+  return response.json();
+}
+
 export function resolveAgentOSPropertyUrl(
   propertyId?: string | null,
   rawUrl?: string | null

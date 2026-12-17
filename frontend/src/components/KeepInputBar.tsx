@@ -1,8 +1,9 @@
 import React, { useState, useRef, useEffect } from "react";
-import { Building2, Camera, X } from "lucide-react";
+import { Building2, Camera, ClipboardPlus, X } from "lucide-react";
 import { createNote, uploadAudio, uploadVideo, uploadNotePhotos } from "../services/api";
 import type { Note } from "../services/api";
 import { GeminiLiveInspector } from "./GeminiLiveInspector";
+import { ManualInspectionModal } from "./ManualInspectionModal";
 import { AgentOSExportModal } from "./AgentOSExportModal";
 
 interface LocalCapturedPhoto {
@@ -30,6 +31,7 @@ interface ListItem {
 export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId }) => {
   const [isExpanded, setIsExpanded] = useState(false);
   const [isLiveInspectorOpen, setIsLiveInspectorOpen] = useState(false);
+  const [isManualInspectionOpen, setIsManualInspectionOpen] = useState(false);
   const [inputMode, setInputMode] = useState<InputMode>("text");
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
@@ -678,6 +680,18 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
               </svg>
             </button>
 
+            {/* Własna notatka z przeglądu budowlanego (tryb testowy / bez AI) */}
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                setIsManualInspectionOpen(true);
+              }}
+              className="p-2 text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40 rounded-full transition-colors"
+              title="Własna notatka z przeglądu budowlanego (transkrypcja, wideo, zdjęcia — bez AI)"
+            >
+              <ClipboardPlus className="w-6 h-6" />
+            </button>
+
             {/* Video / Gemini Live Inspector Button */}
             <button
               onClick={(e) => {
@@ -1126,6 +1140,14 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
         isOpen={isLiveInspectorOpen}
         onClose={() => setIsLiveInspectorOpen(false)}
         onReportCreated={onSuccess}
+      />
+
+      {/* Własna notatka z przeglądu budowlanego (import materiałów — bez AI) */}
+      <ManualInspectionModal
+        isOpen={isManualInspectionOpen}
+        onClose={() => setIsManualInspectionOpen(false)}
+        onCreated={() => onSuccess()}
+        projectId={projectId}
       />
 
       {/* Potwierdzenie wysyłki nowo utworzonej notatki nieruchomościowej do AgentOS */}

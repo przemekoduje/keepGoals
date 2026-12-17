@@ -92,6 +92,23 @@ class TranscriptTurnPayload(BaseModel):
     time: str = ""
 
 
+class ManualVideoPayload(BaseModel):
+    name: str = "Wideo z przeglądu"
+    media_url: str
+    media_type: str = "video/mp4"
+
+
+class ManualInspectionReportRequest(BaseModel):
+    property_label: Optional[str] = ""
+    inspection_type: Optional[str] = "annual_building_inspection"
+    notes_text: Optional[str] = ""
+    raw_transcript: Optional[str] = ""
+    photos: List[EvidencePhotoPayload] = []
+    videos: List[ManualVideoPayload] = []
+    project_id: Optional[str] = None
+    is_real_estate: bool = False
+
+
 class LiveReportRequest(BaseModel):
     property_label: Optional[str] = ""
     inspection_type: Optional[str] = "annual_building_inspection"
@@ -418,5 +435,125 @@ def save_live_inspection_report(
             })
         except Exception as e:
             print(f"[Live Report] Ostrzeżenie zapisu captured_photos: {e}")
+
+    return created_note
+
+
+@router.post("/manual-report", response_model=NoteResponse, status_code=status.HTTP_201_CREATED)
+def save_manual_inspection_report(
+    req: ManualInspectionReportRequest,
+    user: dict = Depends(verify_token),
+    db=Depends(get_db),
+):
+    """
+    Tworzy notatkę własną z przeglądu budowlanego (tryb testowy / import bez użycia AI):
+    z wybranym typem przeglądu, transkrypcją audio, materiałami wideo oraz zdjęciami.
+    """
+    from src.services.inspection_protocols import get_protocol_definition
+
+    uid = user["uid"]
+    now_local = datetime.datetime.now().strftime("%d.%m.%Y %H:%M")
+    prop_label = (req.property_label or "").strip()
+    notes_text = (req.notes_text or "").strip()
+    raw_transcript = (req.raw_transcript or "").strip()
+
+    proto = get_protocol_definition(req.inspection_type or "annual_building_inspection")
+    proto_label = proto["label"] if proto else "Przegląd budowlany"
+    proto_legal = proto["legal_basis"] if proto else "Prawo budowlane"
+    resolved_inspection_type = proto["id"] if proto else "annual_building_inspection"
+
+    title = (
+        f"{proto_label}: {prop_label}"
+        if prop_label
+        else f"{proto_label} (notatka własna • {now_local})"
+    )
+
+    primary_video = req.videos[0] if req.videos else None
+
+    lines = [
+        f"# {proto_label}",
+        "",
+        f"**Podstawa prawna:** {proto_legal}",
+        f"**Data utworzenia:** {now_local}",
+        "**Tryb:** Notatka własna z przeglądu (import materiałów — bez AI)",
+    ]
+    if prop_label:
+        lines.append(f"**Obiekt / Lokalizacja:** {prop_label}")
+
+    summary_parts = []
+    if raw_transcript:
+        summary_parts.append(f"Transkrypcja: **{len(raw_transcript):,} znaków**")
+    if req.videos:
+        summary_parts.append(f"Wideo: **{len(req.videos)}**")
+    if req.photos:
+        summary_parts.append(f"Zdjęcia: **{len(req.photos)}**")
+    if summary_parts:
+        lines.append(f"**Załączone materiały:** {' • '.join(summary_parts)}")
+    lines.append("")
+
+    if notes_text:
+        lines.append("## 📝 Uwagi i notatki z oględzin")
+        lines.append("")
+        lines.append(notes_text)
+        lines.append("")
+
+    if req.videos:
+        lines.append(f"## 🎥 Materiały wideo z przeglądu ({len(req.videos)})")
+        lines.append("")
+        for idx, vid in enumerate(req.videos, start=1):
+            vid_name = (vid.name or f"Wideo {idx}").strip()
+            badge = " *(główne nagranie w odtwarzaczu powyżej)*" if idx == 1 else ""
+            lines.append(f"- [{vid_name}]({vid.media_url}){badge}")
+        lines.append("")
+
+    if req.photos:
+        lines.append(f"## 📷 Dokumentacja fotograficzna ({len(req.photos)})")
+        lines.append("")
+        for idx, p in enumerate(req.photos, start=1):
+            if not p.url:
+                continue
+            room_prefix = f"{p.room.strip()}: " if p.room and p.room.strip() else ""
+            cap = f"{room_prefix}{(p.caption or '').strip()}".strip() or f"Zdjęcie {idx}"
+            lines.append(f"![{cap}]({p.url})")
+            lines.append("")
+
+    if raw_transcript:
+        lines.append("## 🎙️ Transkrypcja audio z przeglądu")
+        lines.append("")
+        lines.append(raw_transcript)
+        lines.append("")
+
+    markdown_content = "\n".join(lines).strip()
+
+    note_in = NoteCreate(
+        title=title,
+        content=markdown_content,
+        note_type="technical_inspection",
+        project_id=req.project_id or None,
+        project_ids=[req.project_id] if req.project_id else [],
+        is_pinned=True,
+        raw_transcript=raw_transcript or None,
+        is_real_estate=req.is_real_estate,
+        media_url=primary_video.media_url if primary_video else None,
+        media_type=primary_video.media_type if primary_video else None,
+        processing_status="completed",
+        inspection_type=resolved_inspection_type,
+    )
+    created_note = create_note(db, uid, note_in)
+
+    all_captured = []
+    seen = set()
+    for idx, p in enumerate(req.photos, start=1):
+        if p.url and p.url not in seen:
+            all_captured.append({"url": p.url, "caption": (p.caption or "").strip() or f"Zdjęcie {idx}"})
+            seen.add(p.url)
+
+    if all_captured and created_note.get("id"):
+        try:
+            get_notes_ref(db, uid).document(created_note["id"]).update({
+                "captured_photos": all_captured,
+            })
+        except Exception as e:
+            print(f"[Manual Report] Ostrzeżenie zapisu captured_photos: {e}")
 
     return created_note
