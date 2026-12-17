@@ -1855,10 +1855,20 @@ export const NoteModal: React.FC<NoteModalProps> = ({
             </section>
           )}
 
-          {/* 2b. Video Frame Picker Tool (Propozycje zdjęć z wideo + przesuwanie klatek) */}
-          {noteVideos.length > 0 && (
+          {/* 2b. Video Frame Picker Tool (Propozycje tematów z protokołu -> klatki ze wszystkich mediów -> przesuwanie + zatwierdzenie) */}
+          {(noteVideos.length > 0 || extractedImages.length > 0) && (
             <VideoFramePickerPanel
+              noteId={note.id}
+              protocolContent={
+                (generatedDocs.find((d) => d.id === selectedDocId) || generatedDocs[0])
+                  ?.content || ""
+              }
+              protocolType={selectedProtocolType}
               videos={noteVideos}
+              existingPhotos={extractedImages.map((img) => ({
+                url: img.src,
+                label: img.alt,
+              }))}
               onApproveFrame={handleApproveVideoFrame}
               onPreviewImage={openLightboxBySrc}
             />

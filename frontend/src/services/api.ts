@@ -1442,3 +1442,83 @@ export async function deleteGeneratedDocument(noteId: string, docId: string): Pr
   }
 }
 
+export interface ProtocolPhotoTopic {
+  id: string;
+  title: string;
+  section: string;
+  auto_caption: string;
+  reason: string;
+  priority: "high" | "medium" | "low";
+}
+
+export interface FrameCandidatePayload {
+  id: string;
+  source_type: "video" | "photo";
+  label: string;
+  time_sec?: number;
+  data_url?: string;
+  image_url?: string;
+}
+
+export interface PhotoTopicMatchItem {
+  candidate_id: string;
+  confidence: "high" | "medium" | "low";
+  reason: string;
+}
+
+export async function suggestProtocolPhotoTopics(
+  noteId: string,
+  payload: {
+    protocol_content?: string;
+    document_type?: InspectionProtocolType | string;
+    max_topics?: number;
+  } = {}
+): Promise<{ topics: ProtocolPhotoTopic[]; model_used: string }> {
+  const headers = await getAuthHeaders();
+  const response = await fetch(
+    `${API_URL}/api/v1/notes/${noteId}/documents/suggest-photo-topics`,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+    }
+  );
+  if (!response.ok) {
+    let detail = `Błąd proponowania tematów zdjęć (${response.status})`;
+    try {
+      const errData = await response.json();
+      if (errData?.detail) detail = typeof errData.detail === "string" ? errData.detail : detail;
+    } catch {}
+    throw new Error(detail);
+  }
+  return response.json();
+}
+
+export async function matchProtocolPhotoTopics(
+  noteId: string,
+  payload: {
+    topics: ProtocolPhotoTopic[];
+    candidates: FrameCandidatePayload[];
+  }
+): Promise<{ matches: Record<string, PhotoTopicMatchItem[]>; model_used: string }> {
+  const headers = await getAuthHeaders();
+  const response = await fetch(
+    `${API_URL}/api/v1/notes/${noteId}/documents/match-photo-topics`,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+    }
+  );
+  if (!response.ok) {
+    let detail = `Błąd dopasowywania klatek do tematów (${response.status})`;
+    try {
+      const errData = await response.json();
+      if (errData?.detail) detail = typeof errData.detail === "string" ? errData.detail : detail;
+    } catch {}
+    throw new Error(detail);
+  }
+  return response.json();
+}
+
+

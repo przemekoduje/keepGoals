@@ -1027,3 +1027,339 @@ def delete_generated_document(
         raise HTTPException(status_code=404, detail="Wygenerowany dokument nie został znaleziony.")
     doc_ref.delete()
     return None
+
+
+# ─── AI Photo Topic Suggestion & Frame Matching (Video/Photo Attachments) ────
+
+
+class SuggestPhotoTopicsRequest(BaseModel):
+    protocol_content: Optional[str] = ""
+    document_type: Optional[str] = "annual_building_inspection"
+    max_topics: int = Field(default=10, ge=3, le=18)
+
+
+class PhotoTopicItem(BaseModel):
+    id: str
+    title: str
+    section: str = ""
+    auto_caption: str = ""
+    reason: str = ""
+    priority: str = "medium"
+
+
+class FrameCandidateInput(BaseModel):
+    id: str
+    source_type: str = "video"  # "video" | "photo"
+    label: str = ""
+    time_sec: Optional[float] = None
+    data_url: Optional[str] = None
+    image_url: Optional[str] = None
+
+
+class MatchPhotoTopicsRequest(BaseModel):
+    topics: List[PhotoTopicItem]
+    candidates: List[FrameCandidateInput]
+
+
+def _call_gemini_json(parts: List[Dict[str, Any]], max_output_tokens: int = 4096) -> tuple[Any, str]:
+    """
+    Wywołuje natywne Gemini REST generateContent w trybie JSON (temperature=0.1)
+    z retry dla 429/503 i fallbackiem modeli.
+    """
+    candidates = get_candidate_gemini_keys()
+    if not candidates:
+        raise RuntimeError("Brak skonfigurowanego klucza GEMINI_API_KEY.")
+
+    models = [
+        "gemini-2.5-flash",
+        "gemini-flash-latest",
+        "gemini-flash-lite-latest",
+        "gemini-3.5-flash-lite",
+    ]
+    last_err: Optional[Exception] = None
+    saw_high_demand = False
+
+    for key in candidates:
+        key_invalid = False
+        for model in models:
+            if key_invalid:
+                break
+            for attempt in range(2):
+                try:
+                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
+                    payload = {
+                        "contents": [{"role": "user", "parts": parts}],
+                        "generationConfig": {
+                            "temperature": 0.1,
+                            "maxOutputTokens": max_output_tokens,
+                            "responseMimeType": "application/json",
+                        },
+                    }
+                    req = urllib.request.Request(
+                        url,
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=120) as resp:
+                        result = json.loads(resp.read().decode("utf-8"))
+
+                    cand_list = result.get("candidates") or []
+                    if cand_list:
+                        out_parts = cand_list[0].get("content", {}).get("parts", [])
+                        raw_text = "".join(p.get("text", "") for p in out_parts).strip()
+                        if raw_text:
+                            raw_text = re.sub(r"^```json\s*", "", raw_text)
+                            raw_text = re.sub(r"^```\s*", "", raw_text)
+                            raw_text = re.sub(r"\s*```$", "", raw_text).strip()
+                            parsed = json.loads(raw_text)
+                            return parsed, model
+                    break
+                except urllib.error.HTTPError as e:
+                    err_body = ""
+                    try:
+                        err_body = e.read().decode("utf-8", errors="ignore")[:300]
+                    except Exception:
+                        pass
+                    last_err = RuntimeError(f"Gemini HTTP {e.code} ({model}): {err_body}")
+                    print(f"[Photo Topics AI] {last_err}")
+                    if e.code in (401, 403) or (
+                        e.code == 400
+                        and any(tok in err_body for tok in ("API key not valid", "API_KEY_INVALID", "ACCESS_TOKEN_TYPE_UNSUPPORTED"))
+                    ):
+                        key_invalid = True
+                        break
+                    if e.code in (429, 503):
+                        saw_high_demand = True
+                        if attempt == 0:
+                            time.sleep(2.0)
+                            continue
+                    break
+                except Exception as e:
+                    last_err = e
+                    print(f"[Photo Topics AI] Błąd ({model}): {e}")
+                    break
+
+    if saw_high_demand:
+        raise RuntimeError(
+            "Serwery Google Gemini są chwilowo przeciążone (HTTP 503 / 429). Spróbuj ponownie za chwilę."
+        )
+    raise RuntimeError(f"Błąd analizy AI: {last_err}")
+
+
+@router.post("/{note_id}/documents/suggest-photo-topics")
+def suggest_protocol_photo_topics(
+    note_id: str,
+    req: SuggestPhotoTopicsRequest,
+    user: dict = Depends(verify_token),
+    db=Depends(get_db),
+):
+    """
+    Krok 1 selekcji załączników fotograficznych:
+    Na podstawie wygenerowanego protokołu (lub notatki i transkrypcji) proponuje listę
+    konkretnych tematów / usterek / elementów budynku, które warto udokumentować zdjęciem.
+    """
+    uid = user["uid"]
+    note = get_note(db, uid, note_id)
+    if not note:
+        raise HTTPException(status_code=404, detail="Notatka nie została znaleziona.")
+
+    protocol_text = (req.protocol_content or "").strip()
+    if not protocol_text:
+        # Pobierz najnowszy wygenerowany protokół dla tej notatki, jeśli istnieje
+        docs: List[Dict[str, Any]] = []
+        for snap in _get_generated_docs_ref(db, uid, note_id).stream():
+            d = snap.to_dict() or {}
+            docs.append(d)
+        docs.sort(key=lambda x: _serialize_dt(x.get("created_at")), reverse=True)
+        if docs:
+            protocol_text = (docs[0].get("content") or "").strip()
+
+    note_content = (note.get("content") or "").strip()
+    raw_transcript = (note.get("raw_transcript") or "").strip()
+
+    prompt = f"""Jesteś doświadczonym inspektorem budowlanym przygotowującym dokumentację fotograficzną (załączniki zdjęciowe) do protokołu przeglądu budowlanego.
+
+Na podstawie poniższego protokołu oraz notatki i transkrypcji z oględzin wytypuj od 4 do {req.max_topics} NAJWAŻNIEJSZYCH tematów / elementów budynku / usterek, które MUSZĄ lub POWINNY zostać przedstawione w formie zdjęcia w protokole.
+
+ZASADY:
+1. Skup się wyłącznie na konkretnych elementach i usterkach wspomnianych w protokole lub podczas oględzin (np. kominy, obróbki blacharskie, pokrycie dachowe, rynny, pęknięcia elewacji, balkony, instalacje, cokoły, widoki ogólne).
+2. Dla każdego tematu przygotuj profesjonalny, gotowy podpis zdjęcia do protokołu (`auto_caption`), napisany rzeczowym językiem inżynierskim po polsku (1 krótkie zdanie).
+3. Nadaj priorytet: `"high"` (usterka / zalecenie pilne / kluczowy element), `"medium"` (ważny element oceny stanu), `"low"` (zdjęcie poglądowe).
+4. Zwróć WYŁĄCZNIE poprawny JSON w formacie:
+{{
+  "topics": [
+    {{
+      "id": "topic_1",
+      "title": "Krótki tytuł tematu (3-7 słów)",
+      "section": "Sekcja protokołu (np. Dach i kominy, Elewacja, Instalacje)",
+      "auto_caption": "Gotowy formalny podpis zdjęcia do protokołu",
+      "reason": "Krótkie uzasadnienie (1 zdanie), dlaczego warto pokazać to na zdjęciu",
+      "priority": "high"
+    }}
+  ]
+}}
+
+--- PROTOKÓŁ KOŃCOWY ---
+{protocol_text[:20000] if protocol_text else "(brak jeszcze wygenerowanego protokołu — oprzyj się na notatce i transkrypcji)"}
+
+--- NOTATKA Z PRZEGLĄDU ---
+Tytuł: {note.get("title") or ""}
+{note_content[:12000]}
+
+--- TRANSKRYPCJA Z OGLĘDZIN ---
+{raw_transcript[:15000]}
+"""
+    try:
+        parsed, model_used = _call_gemini_json([{"text": prompt}], max_output_tokens=4096)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+    raw_topics = parsed.get("topics") if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
+    cleaned = []
+    for idx, item in enumerate(raw_topics or [], start=1):
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "").strip()
+        if not title:
+            continue
+        cleaned.append(
+            {
+                "id": str(item.get("id") or f"topic_{idx}"),
+                "title": title,
+                "section": str(item.get("section") or "Dokumentacja fotograficzna").strip(),
+                "auto_caption": str(item.get("auto_caption") or title).strip(),
+                "reason": str(item.get("reason") or "").strip(),
+                "priority": str(item.get("priority") or "medium").lower()
+                if str(item.get("priority") or "").lower() in ("high", "medium", "low")
+                else "medium",
+            }
+        )
+
+    return {"topics": cleaned, "model_used": model_used}
+
+
+@router.post("/{note_id}/documents/match-photo-topics")
+def match_protocol_photo_topics(
+    note_id: str,
+    req: MatchPhotoTopicsRequest,
+    user: dict = Depends(verify_token),
+    db=Depends(get_db),
+):
+    """
+    Krok 2 selekcji załączników fotograficznych:
+    Dopasowuje zatwierdzoną przez użytkownika listę tematów zdjęć do kandydackich klatek
+    wyciętych ze WSZYSTKICH dostępnych materiałów wideo i zdjęć w notatce.
+    """
+    uid = user["uid"]
+    note = get_note(db, uid, note_id)
+    if not note:
+        raise HTTPException(status_code=404, detail="Notatka nie została znaleziona.")
+
+    if not req.topics:
+        return {"matches": {}, "model_used": "none"}
+    if not req.candidates:
+        return {"matches": {t.id: [] for t in req.topics}, "model_used": "none"}
+
+    topics_desc = "\n".join(
+        f'- id="{t.id}" | Temat: {t.title} | Sekcja: {t.section} | Opis: {t.auto_caption}'
+        for t in req.topics
+    )
+
+    parts: List[Dict[str, Any]] = [
+        {
+            "text": f"""Jesteś inspektorem budowlanym dopasowującym klatki z filmów i zdjęcia z oględzin do zatwierdzonej listy tematów zdjęć do protokołu.
+
+ZATWIERDZONE TEMATY ZDJĘĆ DO ZNALEZIENIA:
+{topics_desc}
+
+Poniżej otrzymasz zestaw ponumerowanych kandydatów (klatek z różnych filmów oraz istniejących zdjęć), każdy oznaczony dokładnym `candidate_id`.
+Dla KAŻDEGO tematu (`topic_id`) wskaż od 1 do 3 NAJLEPIEJ pasujących kandydatów wizualnie (albo pustą listę `[]`, jeśli żaden kadr nie przedstawia danego elementu).
+
+Zwróć WYŁĄCZNIE poprawny JSON w formacie:
+{{
+  "matches": {{
+    "topic_1": [
+      {{
+        "candidate_id": "cand_...",
+        "confidence": "high",
+        "reason": "Krótkie (max 10 słów) wyjaśnienie co widać na tym kadrze"
+      }}
+    ]
+  }}
+}}
+"""
+        }
+    ]
+
+    # Limit do 28 lekkich miniatur, żeby odpowiedź była szybka (<10s) i mieściła się w limicie inline
+    valid_candidate_ids = set()
+    for cand in req.candidates[:28]:
+        mime = "image/jpeg"
+        b64_data = ""
+        if cand.data_url and cand.data_url.startswith("data:"):
+            try:
+                header, b64_part = cand.data_url.split(",", 1)
+                if ";" in header and ":" in header:
+                    mime = header.split(":", 1)[1].split(";", 1)[0].strip() or "image/jpeg"
+                b64_data = b64_part.strip()
+            except Exception:
+                continue
+        elif cand.image_url:
+            raw_bytes = download_source_bytes(None, cand.image_url)
+            if raw_bytes:
+                raw_bytes, mime, _ = normalize_image_for_web(raw_bytes, filename=cand.label, content_type="image/jpeg")
+                b64_data = base64.b64encode(raw_bytes).decode("utf-8")
+
+        if not b64_data:
+            continue
+
+        valid_candidate_ids.add(cand.id)
+        time_info = f" (czas: {cand.time_sec:.1f}s)" if cand.time_sec is not None else ""
+        parts.append(
+            {
+                "text": f"\n[KANDYDAT candidate_id=\"{cand.id}\" | źródło: {cand.source_type} | {cand.label}{time_info}]"
+            }
+        )
+        parts.append(
+            {
+                "inline_data": {
+                    "mime_type": mime,
+                    "data": b64_data,
+                }
+            }
+        )
+
+    if not valid_candidate_ids:
+        return {"matches": {t.id: [] for t in req.topics}, "model_used": "none"}
+
+    try:
+        parsed, model_used = _call_gemini_json(parts, max_output_tokens=4096)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+    raw_matches = parsed.get("matches") if isinstance(parsed, dict) else {}
+    cleaned_matches: Dict[str, List[Dict[str, str]]] = {}
+    for t in req.topics:
+        items = raw_matches.get(t.id) if isinstance(raw_matches, dict) else []
+        valid_list = []
+        seen_c = set()
+        for m in items or []:
+            if not isinstance(m, dict):
+                continue
+            cid = str(m.get("candidate_id") or "").strip()
+            if cid in valid_candidate_ids and cid not in seen_c:
+                seen_c.add(cid)
+                conf = str(m.get("confidence") or "medium").lower()
+                if conf not in ("high", "medium", "low"):
+                    conf = "medium"
+                valid_list.append(
+                    {
+                        "candidate_id": cid,
+                        "confidence": conf,
+                        "reason": str(m.get("reason") or "").strip(),
+                    }
+                )
+        cleaned_matches[t.id] = valid_list
+
+    return {"matches": cleaned_matches, "model_used": model_used}

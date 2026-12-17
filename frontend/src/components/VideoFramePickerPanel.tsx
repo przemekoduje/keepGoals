@@ -14,25 +14,45 @@ import {
   AlertCircle,
   Maximize2,
   Camera,
+  Image as ImageIcon,
+  Search,
+  RefreshCw,
 } from "lucide-react";
+import {
+  suggestProtocolPhotoTopics,
+  matchProtocolPhotoTopics,
+  type ProtocolPhotoTopic,
+  type FrameCandidatePayload,
+  type PhotoTopicMatchItem,
+  type InspectionProtocolType,
+} from "../services/api";
 
 export interface NoteVideoSource {
   url: string;
   name: string;
 }
 
-interface FrameProposal {
+export interface NotePhotoSource {
+  url: string;
+  label: string;
+}
+
+interface CandidateFrame {
   id: string;
-  videoUrl: string;
-  videoName: string;
-  timeSec: number;
+  sourceType: "video" | "photo";
+  videoUrl?: string;
+  imageUrl?: string;
+  sourceName: string;
+  timeSec?: number;
   thumbnailUrl: string;
-  caption: string;
-  approved: boolean;
 }
 
 interface VideoFramePickerPanelProps {
+  noteId: string;
+  protocolContent?: string;
+  protocolType?: InspectionProtocolType;
   videos: NoteVideoSource[];
+  existingPhotos?: NotePhotoSource[];
   onApproveFrame: (file: File) => Promise<void>;
   onPreviewImage?: (src: string, alt?: string) => void;
 }
@@ -52,15 +72,23 @@ function sanitizeFilename(text: string): string {
     Ą: "A", Ć: "C", Ę: "E", Ł: "L", Ń: "N", Ó: "O", Ś: "S", Ź: "Z", Ż: "Z",
   };
   const replaced = text.replace(/[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]/g, (ch) => plMap[ch] || ch);
-  return replaced
-    .replace(/[^a-zA-Z0-9_-]+/g, "_")
-    .replace(/^_+|_+$/g, "")
-    .slice(0, 50) || "klatka_przeglad";
+  return (
+    replaced
+      .replace(/[^a-zA-Z0-9_-]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 65) || "zalacznik_protokol"
+  );
 }
 
 function seekVideoElement(video: HTMLVideoElement, targetTime: number): Promise<void> {
   return new Promise((resolve, reject) => {
-    const clamped = Math.max(0, Math.min(targetTime, Number.isFinite(video.duration) ? Math.max(0, video.duration - 0.05) : targetTime));
+    const clamped = Math.max(
+      0,
+      Math.min(
+        targetTime,
+        Number.isFinite(video.duration) ? Math.max(0, video.duration - 0.05) : targetTime
+      )
+    );
     const onSeeked = () => {
       cleanup();
       resolve();
@@ -84,7 +112,11 @@ function seekVideoElement(video: HTMLVideoElement, targetTime: number): Promise<
   });
 }
 
-function captureDataUrlFromVideo(video: HTMLVideoElement, maxWidth = 480, quality = 0.8): string {
+function captureDataUrlFromVideo(
+  video: HTMLVideoElement,
+  maxWidth = 360,
+  quality = 0.72
+): string {
   const vw = video.videoWidth || 1280;
   const vh = video.videoHeight || 720;
   const scale = vw > maxWidth ? maxWidth / vw : 1;
@@ -97,7 +129,10 @@ function captureDataUrlFromVideo(video: HTMLVideoElement, maxWidth = 480, qualit
   return canvas.toDataURL("image/jpeg", quality);
 }
 
-function captureFullResBlobFromVideo(video: HTMLVideoElement, quality = 0.92): Promise<Blob> {
+function captureFullResBlobFromVideo(
+  video: HTMLVideoElement,
+  quality = 0.92
+): Promise<Blob> {
   return new Promise((resolve, reject) => {
     const vw = video.videoWidth || 1280;
     const vh = video.videoHeight || 720;
@@ -125,150 +160,282 @@ function captureFullResBlobFromVideo(video: HTMLVideoElement, quality = 0.92): P
   });
 }
 
+const PRIORITY_BADGE: Record<string, { label: string; cls: string }> = {
+  high: {
+    label: "Pilne",
+    cls: "bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300",
+  },
+  medium: {
+    label: "Ważne",
+    cls: "bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300",
+  },
+  low: {
+    label: "Poglądowe",
+    cls: "bg-neutral-200/80 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300",
+  },
+};
+
 export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
+  noteId,
+  protocolContent,
+  protocolType,
   videos,
+  existingPhotos = [],
   onApproveFrame,
   onPreviewImage,
 }) => {
-  const [selectedVideoIdx, setSelectedVideoIdx] = useState(0);
-  const [proposalCount, setProposalCount] = useState<number>(6);
-  const [proposals, setProposals] = useState<FrameProposal[]>([]);
-  const [activeProposalId, setActiveProposalId] = useState<string | null>(null);
+  // Krok 1: Lista tematów zdjęć proponowanych przez AI na podstawie protokołu
+  const [topics, setTopics] = useState<ProtocolPhotoTopic[]>([]);
+  const [isSuggestingTopics, setIsSuggestingTopics] = useState(false);
+  const [newTopicTitle, setNewTopicTitle] = useState("");
+  const [showAddTopic, setShowAddTopic] = useState(false);
 
-  const [isExtracting, setIsExtracting] = useState(false);
-  const [extractProgress, setExtractProgress] = useState<string | null>(null);
-  const [approvingId, setApprovingId] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // Krok 2: Pula kandydatów ze wszystkich wideo i zdjęć + dopasowania AI per temat
+  const [candidates, setCandidates] = useState<CandidateFrame[]>([]);
+  const [topicMatches, setTopicMatches] = useState<Record<string, PhotoTopicMatchItem[]>>({});
+  const [isMatchingFrames, setIsMatchingFrames] = useState(false);
+  const [matchStatusText, setMatchStatusText] = useState<string | null>(null);
+  const [hasSearchedFrames, setHasSearchedFrames] = useState(false);
+
+  // Krok 3: Aktywny temat + aktywny kandydat w edytorze przesuwania klatek + zatwierdzone tematy
+  const [activeTopicId, setActiveTopicId] = useState<string | null>(null);
+  const [activeCandidateId, setActiveCandidateId] = useState<string | null>(null);
+  const [showAllCandidatesPool, setShowAllCandidatesPool] = useState(false);
+  const [approvedTopics, setApprovedTopics] = useState<Record<string, { caption: string; thumb: string }>>({});
+  const [isApproving, setIsApproving] = useState(false);
 
   const [editorDuration, setEditorDuration] = useState(0);
   const [editorTime, setEditorTime] = useState(0);
   const [isSeekingEditor, setIsSeekingEditor] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const editorVideoRef = useRef<HTMLVideoElement | null>(null);
   const seekTokenRef = useRef(0);
 
-  const activeVideo = videos[selectedVideoIdx] || videos[0];
-  const activeProposal = proposals.find((p) => p.id === activeProposalId) || null;
+  const activeTopic = topics.find((t) => t.id === activeTopicId) || null;
+  const activeCandidate = candidates.find((c) => c.id === activeCandidateId) || null;
 
-  // Reset selected index if video list shrinks
-  useEffect(() => {
-    if (selectedVideoIdx >= videos.length) {
-      setSelectedVideoIdx(0);
-    }
-  }, [videos.length, selectedVideoIdx]);
-
-  // Sync editor video whenever activeProposal changes
+  // Synchronizuj edytor wideo po wyborze kandydata
   useEffect(() => {
     const vid = editorVideoRef.current;
-    if (!vid || !activeProposal) return;
-
-    const targetTime = activeProposal.timeSec;
-    setEditorTime(targetTime);
-
-    const syncSeek = async () => {
+    if (!vid || !activeCandidate || activeCandidate.sourceType !== "video") return;
+    const t = activeCandidate.timeSec ?? 0;
+    setEditorTime(t);
+    const sync = async () => {
       if (vid.readyState < 1) return;
       try {
         setIsSeekingEditor(true);
-        await seekVideoElement(vid, targetTime);
+        await seekVideoElement(vid, t);
       } catch {
-        // ignore abort on rapid switch
+        // ignore rapid switch
       } finally {
         setIsSeekingEditor(false);
       }
     };
-    syncSeek();
-  }, [activeProposalId, activeProposal?.videoUrl]);
+    sync();
+  }, [activeCandidateId, activeCandidate?.videoUrl]);
 
-  if (!videos || videos.length === 0) return null;
+  if (videos.length === 0 && existingPhotos.length === 0) return null;
 
-  const handleGenerateProposals = async () => {
-    if (!activeVideo) return;
-    setIsExtracting(true);
+  // ── KROK 1: Zaproponuj tematy zdjęć na podstawie protokołu ──────────────────
+  const handleSuggestTopics = async () => {
+    setIsSuggestingTopics(true);
     setError(null);
-    setExtractProgress("Wczytywanie wideo...");
-
-    const hiddenVideo = document.createElement("video");
-    hiddenVideo.crossOrigin = "anonymous";
-    hiddenVideo.muted = true;
-    hiddenVideo.playsInline = true;
-    hiddenVideo.preload = "auto";
-    hiddenVideo.src = activeVideo.url;
-
     try {
-      await new Promise<void>((resolve, reject) => {
-        const onLoaded = () => {
-          cleanup();
-          resolve();
-        };
-        const onErr = () => {
-          cleanup();
-          reject(new Error("Nie udało się wczytać pliku wideo (sprawdź połączenie lub format)."));
-        };
-        const cleanup = () => {
-          hiddenVideo.removeEventListener("loadedmetadata", onLoaded);
-          hiddenVideo.removeEventListener("error", onErr);
-        };
-        hiddenVideo.addEventListener("loadedmetadata", onLoaded, { once: true });
-        hiddenVideo.addEventListener("error", onErr, { once: true });
-        hiddenVideo.load();
+      const res = await suggestProtocolPhotoTopics(noteId, {
+        protocol_content: protocolContent || "",
+        document_type: protocolType || "annual_building_inspection",
+        max_topics: 10,
       });
-
-      const duration = hiddenVideo.duration;
-      if (!Number.isFinite(duration) || duration <= 0) {
-        throw new Error("Nie udało się odczytać czasu trwania wideo.");
-      }
-
-      const count = Math.max(2, Math.min(proposalCount, 16));
-      // Omijamy skrajne 4% na początku i końcu nagrania (często rozmazane podnoszenie telefonu)
-      const startSec = duration > 4 ? duration * 0.04 : 0.1;
-      const endSec = duration > 4 ? duration * 0.96 : Math.max(0.1, duration - 0.1);
-      const step = count > 1 ? (endSec - startSec) / (count - 1) : 0;
-
-      const generated: FrameProposal[] = [];
-      for (let i = 0; i < count; i += 1) {
-        const t = Number((startSec + i * step).toFixed(2));
-        setExtractProgress(`Wycinanie propozycji ${i + 1} z ${count}...`);
-        await seekVideoElement(hiddenVideo, t);
-        const thumb = captureDataUrlFromVideo(hiddenVideo, 420, 0.78);
-        generated.push({
-          id: `${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
-          videoUrl: activeVideo.url,
-          videoName: activeVideo.name,
-          timeSec: t,
-          thumbnailUrl: thumb,
-          caption: `Klatka ${i + 1} (${formatTimestamp(t).slice(0, 5)})`,
-          approved: false,
-        });
-      }
-
-      setProposals((prev) => {
-        // Zachowaj już zatwierdzone klatki i dołącz nowe propozycje
-        const kept = prev.filter((p) => p.approved || p.videoUrl !== activeVideo.url);
-        return [...kept, ...generated];
-      });
-      if (generated.length > 0) {
-        setActiveProposalId(generated[0].id);
-        setEditorDuration(duration);
-        setEditorTime(generated[0].timeSec);
-      }
+      setTopics(res.topics || []);
+      setHasSearchedFrames(false);
+      setTopicMatches({});
+      setActiveTopicId(res.topics?.[0]?.id || null);
+      setActiveCandidateId(null);
     } catch (err: any) {
-      setError(
-        err?.message ||
-          "Nie udało się wygenerować propozycji klatek z wideo."
-      );
+      setError(err?.message || "Nie udało się zaproponować tematów zdjęć.");
     } finally {
-      hiddenVideo.src = "";
-      hiddenVideo.load();
-      setIsExtracting(false);
-      setExtractProgress(null);
+      setIsSuggestingTopics(false);
     }
   };
 
-  const applyTimeToActiveProposal = async (nextSec: number) => {
-    const vid = editorVideoRef.current;
-    if (!vid || !activeProposal) return;
+  const handleDeleteTopic = (id: string) => {
+    setTopics((prev) => {
+      const next = prev.filter((t) => t.id !== id);
+      if (activeTopicId === id) {
+        setActiveTopicId(next[0]?.id || null);
+      }
+      return next;
+    });
+  };
 
-    const maxDur = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration - 0.04 : editorDuration || 600;
+  const handleAddCustomTopic = () => {
+    const trimmed = newTopicTitle.trim();
+    if (!trimmed) return;
+    const newItem: ProtocolPhotoTopic = {
+      id: `custom_${Date.now()}`,
+      title: trimmed,
+      section: "Własny temat",
+      auto_caption: trimmed,
+      reason: "Dodane ręcznie przez inspektora",
+      priority: "medium",
+    };
+    setTopics((prev) => [...prev, newItem]);
+    setNewTopicTitle("");
+    setShowAddTopic(false);
+    if (!activeTopicId) setActiveTopicId(newItem.id);
+  };
+
+  const handleUpdateTopicCaption = (topicId: string, caption: string) => {
+    setTopics((prev) =>
+      prev.map((t) => (t.id === topicId ? { ...t, auto_caption: caption } : t))
+    );
+  };
+
+  // ── KROK 2: Wytnij klatki ze WSZYSTKICH wideo + dodaj zdjęcia i dopasuj AI ──
+  const handleMatchFramesAcrossAllMedia = async () => {
+    if (topics.length === 0) {
+      setError("Najpierw wygeneruj lub dodaj przynajmniej jeden temat zdjęcia.");
+      return;
+    }
+
+    setIsMatchingFrames(true);
+    setError(null);
+    setMatchStatusText("Przygotowywanie materiałów wideo i zdjęć...");
+
+    try {
+      const extracted: CandidateFrame[] = [];
+
+      // 1) Wycinki klatek ze wszystkich dostępnych wideo (po 3–5 klatek na film, max ~20 łącznie)
+      const framesPerVideo =
+        videos.length <= 2 ? 6 : videos.length <= 4 ? 4 : 3;
+
+      for (let vIdx = 0; vIdx < videos.length; vIdx += 1) {
+        const videoSrc = videos[vIdx];
+        setMatchStatusText(
+          `Analiza wideo ${vIdx + 1} z ${videos.length}: ${videoSrc.name}...`
+        );
+
+        const hiddenVideo = document.createElement("video");
+        hiddenVideo.crossOrigin = "anonymous";
+        hiddenVideo.muted = true;
+        hiddenVideo.playsInline = true;
+        hiddenVideo.preload = "auto";
+        hiddenVideo.src = videoSrc.url;
+
+        try {
+          await new Promise<void>((resolve, reject) => {
+            const onLoaded = () => {
+              cleanup();
+              resolve();
+            };
+            const onErr = () => {
+              cleanup();
+              reject(new Error(`Błąd wczytywania ${videoSrc.name}`));
+            };
+            const cleanup = () => {
+              hiddenVideo.removeEventListener("loadedmetadata", onLoaded);
+              hiddenVideo.removeEventListener("error", onErr);
+            };
+            hiddenVideo.addEventListener("loadedmetadata", onLoaded, { once: true });
+            hiddenVideo.addEventListener("error", onErr, { once: true });
+            hiddenVideo.load();
+          });
+
+          const dur = hiddenVideo.duration;
+          if (Number.isFinite(dur) && dur > 0) {
+            const startSec = dur > 4 ? dur * 0.05 : 0.1;
+            const endSec = dur > 4 ? dur * 0.95 : Math.max(0.1, dur - 0.1);
+            const step =
+              framesPerVideo > 1 ? (endSec - startSec) / (framesPerVideo - 1) : 0;
+
+            for (let i = 0; i < framesPerVideo; i += 1) {
+              const t = Number((startSec + i * step).toFixed(2));
+              await seekVideoElement(hiddenVideo, t);
+              const thumb = captureDataUrlFromVideo(hiddenVideo, 360, 0.7);
+              extracted.push({
+                id: `vid_${vIdx}_${i}`,
+                sourceType: "video",
+                videoUrl: videoSrc.url,
+                sourceName: videoSrc.name,
+                timeSec: t,
+                thumbnailUrl: thumb,
+              });
+            }
+          }
+        } catch (vidErr) {
+          console.warn("[VideoFramePicker] Pominięto wideo:", videoSrc.name, vidErr);
+        } finally {
+          hiddenVideo.src = "";
+          hiddenVideo.load();
+        }
+      }
+
+      // 2) Dodaj istniejące zdjęcia z notatki jako kandydatów
+      existingPhotos.slice(0, 8).forEach((p, idx) => {
+        extracted.push({
+          id: `photo_${idx}`,
+          sourceType: "photo",
+          imageUrl: p.url,
+          sourceName: p.label || `Zdjęcie ${idx + 1}`,
+          thumbnailUrl: p.url,
+        });
+      });
+
+      if (extracted.length === 0) {
+        throw new Error("Nie udało się wyciąć klatek z żadnego materiału wideo ani zdjęcia.");
+      }
+
+      setCandidates(extracted);
+      setMatchStatusText(
+        `AI dopasowuje ${extracted.length} kadrów do ${topics.length} zatwierdzonych tematów...`
+      );
+
+      // 3) Dopasowanie multimodalne po stronie backendu
+      const payloadCandidates: FrameCandidatePayload[] = extracted.map((c) => ({
+        id: c.id,
+        source_type: c.sourceType,
+        label: c.sourceName,
+        time_sec: c.timeSec,
+        data_url: c.sourceType === "video" ? c.thumbnailUrl : undefined,
+        image_url: c.sourceType === "photo" ? c.imageUrl : undefined,
+      }));
+
+      const matchRes = await matchProtocolPhotoTopics(noteId, {
+        topics,
+        candidates: payloadCandidates,
+      });
+
+      const matchesMap = matchRes.matches || {};
+      setTopicMatches(matchesMap);
+      setHasSearchedFrames(true);
+
+      // Automatycznie wybierz pierwszy temat i jego najlepszą klatkę
+      const firstTopic = topics[0];
+      if (firstTopic) {
+        setActiveTopicId(firstTopic.id);
+        const firstMatch = matchesMap[firstTopic.id]?.[0];
+        setActiveCandidateId(firstMatch?.candidate_id || extracted[0]?.id || null);
+      }
+    } catch (err: any) {
+      setError(
+        err?.message || "Nie udało się dopasować klatek do zatwierdzonych tematów."
+      );
+    } finally {
+      setIsMatchingFrames(false);
+      setMatchStatusText(null);
+    }
+  };
+
+  // ── KROK 3: Przesuwanie klatki (korekcja opóźnienia) ───────────────────────
+  const applyTimeToActiveCandidate = async (nextSec: number) => {
+    const vid = editorVideoRef.current;
+    if (!vid || !activeCandidate || activeCandidate.sourceType !== "video") return;
+
+    const maxDur =
+      Number.isFinite(vid.duration) && vid.duration > 0
+        ? vid.duration - 0.04
+        : editorDuration || 600;
     const clamped = Number(Math.max(0, Math.min(nextSec, maxDur)).toFixed(2));
     setEditorTime(clamped);
 
@@ -277,12 +444,12 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
     try {
       await seekVideoElement(vid, clamped);
       if (token !== seekTokenRef.current) return;
-      const thumb = captureDataUrlFromVideo(vid, 420, 0.8);
-      setProposals((prev) =>
-        prev.map((p) =>
-          p.id === activeProposal.id
-            ? { ...p, timeSec: clamped, thumbnailUrl: thumb, approved: false }
-            : p
+      const thumb = captureDataUrlFromVideo(vid, 360, 0.78);
+      setCandidates((prev) =>
+        prev.map((c) =>
+          c.id === activeCandidate.id
+            ? { ...c, timeSec: clamped, thumbnailUrl: thumb }
+            : c
         )
       );
     } catch (err: any) {
@@ -297,87 +464,90 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
   };
 
   const handleNudge = (deltaSec: number) => {
-    if (!activeProposal) return;
-    applyTimeToActiveProposal(editorTime + deltaSec);
+    if (!activeCandidate || activeCandidate.sourceType !== "video") return;
+    applyTimeToActiveCandidate(editorTime + deltaSec);
   };
 
-  const handleDuplicateFrameHere = () => {
-    if (!activeProposal) return;
-    const copy: FrameProposal = {
-      ...activeProposal,
-      id: `${Date.now()}_dup_${Math.random().toString(36).slice(2, 6)}`,
-      caption: `Klatka (${formatTimestamp(editorTime).slice(0, 5)})`,
-      approved: false,
-    };
-    setProposals((prev) => [...prev, copy]);
-    setActiveProposalId(copy.id);
-  };
-
-  const handleRemoveProposal = (id: string) => {
-    setProposals((prev) => {
-      const next = prev.filter((p) => p.id !== id);
-      if (activeProposalId === id) {
-        setActiveProposalId(next[0]?.id || null);
-      }
-      return next;
-    });
-  };
-
-  const handleApproveProposal = async (proposal: FrameProposal) => {
-    setApprovingId(proposal.id);
+  // ── KROK 4: Zatwierdzenie klatki do protokołu z automatycznym opisem ───────
+  const handleApproveCurrentForTopic = async () => {
+    if (!activeTopic || !activeCandidate) return;
+    setIsApproving(true);
     setError(null);
-    try {
-      let blob: Blob;
-      const vid = editorVideoRef.current;
 
-      if (
-        vid &&
-        activeProposal?.id === proposal.id &&
-        vid.readyState >= 2 &&
-        Math.abs(vid.currentTime - proposal.timeSec) < 0.15
-      ) {
-        blob = await captureFullResBlobFromVideo(vid, 0.92);
-      } else {
-        // Wytnij pełną rozdzielczość z tymczasowego elementu wideo dla dokładnego czasu
-        const tempVid = document.createElement("video");
-        tempVid.crossOrigin = "anonymous";
-        tempVid.muted = true;
-        tempVid.playsInline = true;
-        tempVid.preload = "auto";
-        tempVid.src = proposal.videoUrl;
-        await new Promise<void>((resolve, reject) => {
-          tempVid.addEventListener("loadedmetadata", () => resolve(), { once: true });
-          tempVid.addEventListener("error", () => reject(new Error("Nie udało się wczytać wideo do zapisu klatki.")), { once: true });
+    try {
+      const autoCaption =
+        activeTopic.auto_caption.trim() || activeTopic.title.trim() || "Zdjęcie z przeglądu";
+      const approvedNumber = Object.keys(approvedTopics).length + (approvedTopics[activeTopic.id] ? 0 : 1);
+      const safeName = sanitizeFilename(`Fot_${approvedNumber}_${autoCaption}`);
+
+      let fileToUpload: File;
+
+      if (activeCandidate.sourceType === "video") {
+        const vid = editorVideoRef.current;
+        let blob: Blob;
+        if (
+          vid &&
+          vid.readyState >= 2 &&
+          Math.abs(vid.currentTime - (activeCandidate.timeSec ?? 0)) < 0.15
+        ) {
+          blob = await captureFullResBlobFromVideo(vid, 0.92);
+        } else {
+          const tempVid = document.createElement("video");
+          tempVid.crossOrigin = "anonymous";
+          tempVid.muted = true;
+          tempVid.playsInline = true;
+          tempVid.preload = "auto";
+          tempVid.src = activeCandidate.videoUrl || "";
+          await new Promise<void>((resolve, reject) => {
+            tempVid.addEventListener("loadedmetadata", () => resolve(), { once: true });
+            tempVid.addEventListener("error", () => reject(new Error("Nie udało się wczytać wideo.")), { once: true });
+            tempVid.load();
+          });
+          await seekVideoElement(tempVid, activeCandidate.timeSec ?? 0);
+          blob = await captureFullResBlobFromVideo(tempVid, 0.92);
+          tempVid.src = "";
           tempVid.load();
+        }
+        fileToUpload = new File([blob], `${safeName}.jpg`, { type: "image/jpeg" });
+      } else {
+        // Istniejące zdjęcie z notatki — pobierz jako Blob i wyślij jako załącznik z automatycznym opisem
+        const resp = await fetch(activeCandidate.imageUrl || "");
+        if (!resp.ok) throw new Error("Nie udało się pobrać wybranego zdjęcia.");
+        const blob = await resp.blob();
+        fileToUpload = new File([blob], `${safeName}.jpg`, {
+          type: blob.type || "image/jpeg",
         });
-        await seekVideoElement(tempVid, proposal.timeSec);
-        blob = await captureFullResBlobFromVideo(tempVid, 0.92);
-        tempVid.src = "";
-        tempVid.load();
       }
 
-      const safeBase = sanitizeFilename(proposal.caption || "klatka_przeglad");
-      const timeTag = formatTimestamp(proposal.timeSec).slice(0, 5).replace(":", "m") + "s";
-      const file = new File([blob], `${safeBase}_${timeTag}.jpg`, {
-        type: "image/jpeg",
-      });
+      await onApproveFrame(fileToUpload);
 
-      await onApproveFrame(file);
-
-      setProposals((prev) =>
-        prev.map((p) => (p.id === proposal.id ? { ...p, approved: true } : p))
-      );
+      setApprovedTopics((prev) => ({
+        ...prev,
+        [activeTopic.id]: {
+          caption: autoCaption,
+          thumb: activeCandidate.thumbnailUrl,
+        },
+      }));
     } catch (err: any) {
       setError(
-        err?.message ||
-          "Nie udało się zatwierdzić i wysłać klatki do protokołu."
+        err?.message || "Nie udało się zatwierdzić i wysłać klatki do protokołu."
       );
     } finally {
-      setApprovingId(null);
+      setIsApproving(false);
     }
   };
 
-  const approvedCount = proposals.filter((p) => p.approved).length;
+  const approvedCount = Object.keys(approvedTopics).length;
+
+  // Kandydaci dla aktywnego tematu (dopasowane przez AI na górze)
+  const activeTopicMatchList = activeTopic ? topicMatches[activeTopic.id] || [] : [];
+  const matchedCandidateIds = new Set(activeTopicMatchList.map((m) => m.candidate_id));
+  const matchedCandidates = activeTopicMatchList
+    .map((m) => {
+      const cand = candidates.find((c) => c.id === m.candidate_id);
+      return cand ? { cand, match: m } : null;
+    })
+    .filter(Boolean) as { cand: CandidateFrame; match: PhotoTopicMatchItem }[];
 
   return (
     <section className="rounded-xl bg-white dark:bg-[#1D1E1E] border border-neutral-200/90 dark:border-neutral-800 p-3.5 space-y-3">
@@ -386,75 +556,28 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
         <div className="flex items-center gap-1.5 min-w-0">
           <Camera className="w-3.5 h-3.5 text-[#20808D] shrink-0" />
           <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-600 dark:text-neutral-300 truncate">
-            Kadry z wideo do protokołu
+            Załączniki zdjęciowe (AI + klatki)
           </h3>
         </div>
         {approvedCount > 0 && (
           <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 shrink-0">
             <CheckCircle2 className="w-3 h-3" />
-            {approvedCount} w protokole
+            {approvedCount}/{topics.length}
           </span>
         )}
       </div>
 
-      <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-snug">
-        Wyselekcjonuj propozycje zdjęć z nagrania, przesuń klatkę co do ułamka sekundy i zatwierdź jako załącznik protokołu (0 zł AI).
-      </p>
-
-      {/* Wybór wideo (jeśli notatka ma więcej niż 1 film) */}
-      {videos.length > 1 && (
-        <div className="space-y-1">
-          <label className="block text-[10px] font-semibold uppercase tracking-wider text-neutral-400">
-            Materiał wideo ({videos.length})
-          </label>
-          <select
-            value={selectedVideoIdx}
-            onChange={(e) => setSelectedVideoIdx(Number(e.target.value))}
-            disabled={isExtracting}
-            className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 text-neutral-800 dark:text-neutral-100 outline-none focus:border-[#20808D] cursor-pointer"
-          >
-            {videos.map((v, i) => (
-              <option key={v.url} value={i}>
-                {i + 1}. {v.name}
-              </option>
-            ))}
-          </select>
-        </div>
-      )}
-
-      {/* Pasek generowania propozycji */}
-      <div className="flex items-center gap-2">
-        <select
-          value={proposalCount}
-          onChange={(e) => setProposalCount(Number(e.target.value))}
-          disabled={isExtracting}
-          title="Liczba propozycji klatek"
-          className="px-2 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 text-neutral-700 dark:text-neutral-200 outline-none cursor-pointer"
-        >
-          <option value={4}>4 klatki</option>
-          <option value={6}>6 klatek</option>
-          <option value={8}>8 klatek</option>
-          <option value={12}>12 klatek</option>
-        </select>
-
-        <button
-          type="button"
-          onClick={handleGenerateProposals}
-          disabled={isExtracting}
-          className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#20808D] hover:bg-[#1a6b76] disabled:opacity-50 text-white text-xs font-semibold transition-colors cursor-pointer"
-        >
-          {isExtracting ? (
-            <>
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              <span className="truncate">{extractProgress || "Wycinanie..."}</span>
-            </>
-          ) : (
-            <>
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>Wyselekcjonuj propozycje</span>
-            </>
-          )}
-        </button>
+      {/* Informacja o dostępnych mediach */}
+      <div className="flex items-center gap-2 text-[11px] text-neutral-500 dark:text-neutral-400">
+        <span className="inline-flex items-center gap-1">
+          <Film className="w-3 h-3 text-[#20808D]" />
+          {videos.length} wideo
+        </span>
+        <span>•</span>
+        <span className="inline-flex items-center gap-1">
+          <ImageIcon className="w-3 h-3 text-[#20808D]" />
+          {existingPhotos.length} zdjęć
+        </span>
       </div>
 
       {error && (
@@ -464,267 +587,463 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
         </div>
       )}
 
-      {/* Aktywny edytor klatki z przesuwaniem */}
-      {activeProposal && (
-        <div className="rounded-xl border border-[#20808D]/40 bg-neutral-50 dark:bg-neutral-900/70 p-2.5 space-y-2.5">
-          <div className="relative rounded-lg overflow-hidden bg-black aspect-video border border-neutral-200 dark:border-neutral-800">
-            <video
-              ref={editorVideoRef}
-              key={activeProposal.videoUrl}
-              src={activeProposal.videoUrl}
-              crossOrigin="anonymous"
-              muted
-              playsInline
-              preload="auto"
-              onLoadedMetadata={(e) => {
-                const v = e.currentTarget;
-                if (Number.isFinite(v.duration)) {
-                  setEditorDuration(v.duration);
-                }
-                seekVideoElement(v, activeProposal.timeSec).catch(() => {});
-              }}
-              className="w-full h-full object-contain bg-black"
-            />
-
-            {isSeekingEditor && (
-              <div className="absolute inset-0 bg-black/35 flex items-center justify-center">
-                <Loader2 className="w-5 h-5 animate-spin text-white" />
-              </div>
-            )}
-
-            <div className="absolute top-1.5 left-1.5 px-2 py-0.5 rounded bg-black/70 text-white text-[10px] font-mono">
-              {formatTimestamp(editorTime)}
-              {editorDuration > 0 ? ` / ${formatTimestamp(editorDuration)}` : ""}
-            </div>
-
-            {onPreviewImage && (
-              <button
-                type="button"
-                onClick={() =>
-                  onPreviewImage(activeProposal.thumbnailUrl, activeProposal.caption)
-                }
-                className="absolute top-1.5 right-1.5 p-1 rounded bg-black/65 hover:bg-black/85 text-white cursor-pointer"
-                title="Powiększ podgląd klatki"
-              >
-                <Maximize2 className="w-3 h-3" />
-              </button>
-            )}
-          </div>
-
-          {/* Precyzyjny suwak czasu */}
-          <input
-            type="range"
-            min={0}
-            max={editorDuration > 0 ? editorDuration : Math.max(editorTime + 1, 10)}
-            step={0.04}
-            value={editorTime}
-            onChange={(e) => applyTimeToActiveProposal(Number(e.target.value))}
-            className="w-full accent-[#20808D] h-1.5 cursor-pointer"
-          />
-
-          {/* Przyciski przesuwania klatek (wstecz / w przód) */}
-          <div className="space-y-1">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400 text-center">
-              Przesuń klatkę (korekcja opóźnienia)
-            </div>
-            <div className="grid grid-cols-6 gap-1">
-              <button
-                type="button"
-                onClick={() => handleNudge(-1.0)}
-                className="py-1 rounded-md bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 hover:border-[#20808D] text-[10px] font-semibold text-neutral-700 dark:text-neutral-200 flex items-center justify-center cursor-pointer"
-                title="Cofnij o 1 sekundę"
-              >
-                <ChevronsLeft className="w-3 h-3" />
-                <span>1s</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleNudge(-0.2)}
-                className="py-1 rounded-md bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 hover:border-[#20808D] text-[10px] font-semibold text-neutral-700 dark:text-neutral-200 flex items-center justify-center cursor-pointer"
-                title="Cofnij o 0.2 sekundy"
-              >
-                -0.2s
-              </button>
-              <button
-                type="button"
-                onClick={() => handleNudge(-0.04)}
-                className="py-1 rounded-md bg-[#20808D]/10 border border-[#20808D]/40 hover:bg-[#20808D]/20 text-[10px] font-bold text-[#20808D] dark:text-[#2AB3C6] flex items-center justify-center cursor-pointer"
-                title="Poprzednia klatka (-0.04s)"
-              >
-                <ChevronLeft className="w-3 h-3" />
-                <span>1 kl</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleNudge(0.04)}
-                className="py-1 rounded-md bg-[#20808D]/10 border border-[#20808D]/40 hover:bg-[#20808D]/20 text-[10px] font-bold text-[#20808D] dark:text-[#2AB3C6] flex items-center justify-center cursor-pointer"
-                title="Następna klatka (+0.04s)"
-              >
-                <span>1 kl</span>
-                <ChevronRight className="w-3 h-3" />
-              </button>
-              <button
-                type="button"
-                onClick={() => handleNudge(0.2)}
-                className="py-1 rounded-md bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 hover:border-[#20808D] text-[10px] font-semibold text-neutral-700 dark:text-neutral-200 flex items-center justify-center cursor-pointer"
-                title="Do przodu o 0.2 sekundy"
-              >
-                +0.2s
-              </button>
-              <button
-                type="button"
-                onClick={() => handleNudge(1.0)}
-                className="py-1 rounded-md bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 hover:border-[#20808D] text-[10px] font-semibold text-neutral-700 dark:text-neutral-200 flex items-center justify-center cursor-pointer"
-                title="Do przodu o 1 sekundę"
-              >
-                <span>1s</span>
-                <ChevronsRight className="w-3 h-3" />
-              </button>
-            </div>
-          </div>
-
-          {/* Opis zdjęcia do załącznika */}
-          <input
-            type="text"
-            value={activeProposal.caption}
-            onChange={(e) => {
-              const val = e.target.value;
-              setProposals((prev) =>
-                prev.map((p) =>
-                  p.id === activeProposal.id ? { ...p, caption: val } : p
-                )
-              );
-            }}
-            placeholder="Opis zdjęcia w protokole (np. Elewacja frontowa — pęknięcie)"
-            className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-800 dark:text-neutral-100 outline-none focus:border-[#20808D]"
-          />
-
-          {/* Akcje zatwierdzenia */}
-          <div className="flex items-center gap-1.5">
+      {/* ── KROK 1: PROPOZYCJE TEMATÓW Z PROTOKOŁU ────────────────────────── */}
+      <div className="space-y-2">
+        <div className="flex items-center justify-between gap-1">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+            Krok 1 • Czego szukamy na zdjęciach?
+          </span>
+          {topics.length > 0 && (
             <button
               type="button"
-              onClick={() => handleApproveProposal(activeProposal)}
-              disabled={approvingId === activeProposal.id}
-              className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
-                activeProposal.approved
-                  ? "bg-emerald-600 hover:bg-emerald-700 text-white"
-                  : "bg-neutral-900 hover:bg-neutral-800 dark:bg-white dark:hover:bg-neutral-200 text-white dark:text-neutral-900"
-              }`}
+              onClick={handleSuggestTopics}
+              disabled={isSuggestingTopics}
+              className="text-[10px] text-[#20808D] hover:underline inline-flex items-center gap-0.5 cursor-pointer disabled:opacity-50"
+              title="Wygeneruj listę tematów ponownie"
             >
-              {approvingId === activeProposal.id ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>Wysyłanie...</span>
-                </>
-              ) : activeProposal.approved ? (
-                <>
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>Zatwierdzono (wyślij ponownie)</span>
-                </>
-              ) : (
-                <>
-                  <Check className="w-3.5 h-3.5" />
-                  <span>Zatwierdź do protokołu</span>
-                </>
-              )}
+              <RefreshCw className={`w-2.5 h-2.5 ${isSuggestingTopics ? "animate-spin" : ""}`} />
+              <span>Odśwież</span>
             </button>
-
-            <button
-              type="button"
-              onClick={handleDuplicateFrameHere}
-              className="p-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 hover:border-[#20808D] text-neutral-500 hover:text-[#20808D] bg-white dark:bg-neutral-800 cursor-pointer"
-              title="Dodaj kolejną propozycję od tego miejsca"
-            >
-              <Plus className="w-3.5 h-3.5" />
-            </button>
-          </div>
+          )}
         </div>
-      )}
 
-      {/* Siatka propozycji klatek */}
-      {proposals.length > 0 && (
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-neutral-400">
-            <span>Propozycje klatek ({proposals.length})</span>
-            <span>Kliknij klatkę, aby skorygować</span>
-          </div>
+        {topics.length === 0 ? (
+          <button
+            type="button"
+            onClick={handleSuggestTopics}
+            disabled={isSuggestingTopics}
+            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[#20808D] hover:bg-[#1a6b76] disabled:opacity-50 text-white text-xs font-semibold transition-colors cursor-pointer"
+          >
+            {isSuggestingTopics ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>AI analizuje protokół i notatkę...</span>
+              </>
+            ) : (
+              <>
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Zaproponuj tematy zdjęć z protokołu</span>
+              </>
+            )}
+          </button>
+        ) : (
+          <>
+            <div className="space-y-1.5 max-h-[210px] overflow-y-auto pr-0.5">
+              {topics.map((topic, idx) => {
+                const isSelected = topic.id === activeTopicId;
+                const isApproved = Boolean(approvedTopics[topic.id]);
+                const matchCount = (topicMatches[topic.id] || []).length;
+                const prio = PRIORITY_BADGE[topic.priority] || PRIORITY_BADGE.medium;
 
-          <div className="grid grid-cols-2 gap-2 max-h-[260px] overflow-y-auto pr-0.5">
-            {proposals.map((p) => {
-              const isSelected = p.id === activeProposalId;
-              return (
-                <div
-                  key={p.id}
-                  onClick={() => setActiveProposalId(p.id)}
-                  className={`group relative rounded-lg overflow-hidden border-2 transition-all cursor-pointer bg-neutral-100 dark:bg-neutral-900 ${
-                    isSelected
-                      ? "border-[#20808D] ring-1 ring-[#20808D]/40"
-                      : p.approved
-                        ? "border-emerald-500/70"
-                        : "border-neutral-200 dark:border-neutral-700 hover:border-neutral-400"
-                  }`}
-                >
-                  <div className="relative aspect-video bg-black">
-                    <img
-                      src={p.thumbnailUrl}
-                      alt={p.caption}
-                      className="w-full h-full object-cover"
-                    />
-                    <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-black/75 text-white text-[9px] font-mono">
-                      {formatTimestamp(p.timeSec).slice(0, 5)}
-                    </span>
-                    {p.approved && (
-                      <span className="absolute top-1 left-1 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9px] font-bold shadow">
-                        <Check className="w-2.5 h-2.5 stroke-[3]" />
-                        OK
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleRemoveProposal(p.id);
-                      }}
-                      className="absolute top-1 right-1 p-1 rounded bg-black/60 hover:bg-rose-600 text-white opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
-                      title="Odrzuć propozycję"
-                    >
-                      <Trash2 className="w-2.5 h-2.5" />
-                    </button>
-                  </div>
-                  <div className="px-1.5 py-1 flex items-center justify-between gap-1 bg-white dark:bg-[#1D1E1E]">
-                    <span className="text-[10px] text-neutral-700 dark:text-neutral-200 truncate">
-                      {p.caption}
-                    </span>
-                    {!p.approved && (
+                return (
+                  <div
+                    key={topic.id}
+                    onClick={() => {
+                      setActiveTopicId(topic.id);
+                      const best = topicMatches[topic.id]?.[0];
+                      if (best) setActiveCandidateId(best.candidate_id);
+                    }}
+                    className={`group rounded-lg border p-2 transition-all cursor-pointer ${
+                      isSelected && hasSearchedFrames
+                        ? "border-[#20808D] bg-[#20808D]/8"
+                        : isApproved
+                          ? "border-emerald-300 dark:border-emerald-800 bg-emerald-50/50 dark:bg-emerald-950/20"
+                          : "border-neutral-200 dark:border-neutral-700/80 bg-neutral-50/70 dark:bg-neutral-900/40 hover:border-neutral-300"
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-1.5">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[10px] font-bold text-neutral-400">
+                            {idx + 1}.
+                          </span>
+                          <span className="text-[11px] font-semibold text-neutral-800 dark:text-neutral-100 leading-tight">
+                            {topic.title}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                          <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${prio.cls}`}>
+                            {prio.label}
+                          </span>
+                          <span className="text-[10px] text-neutral-400 truncate">
+                            {topic.section}
+                          </span>
+                          {hasSearchedFrames && (
+                            <span className="text-[10px] font-semibold text-[#20808D] dark:text-[#2AB3C6]">
+                              • {matchCount} {matchCount === 1 ? "propozycja" : "propozycje"}
+                            </span>
+                          )}
+                          {isApproved && (
+                            <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                              <Check className="w-3 h-3 stroke-[3]" />
+                              W protokole
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          handleApproveProposal(p);
+                          handleDeleteTopic(topic.id);
                         }}
-                        disabled={approvingId === p.id}
-                        className="shrink-0 p-0.5 rounded text-[#20808D] hover:bg-[#20808D]/15 cursor-pointer"
-                        title="Szybko zatwierdź do protokołu"
+                        className="p-1 rounded text-neutral-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer shrink-0"
+                        title="Usuń ten temat z listy (pierwsza selekcja)"
                       >
-                        {approvingId === p.id ? (
-                          <Loader2 className="w-3 h-3 animate-spin" />
-                        ) : (
-                          <Check className="w-3 h-3" />
-                        )}
+                        <Trash2 className="w-3.5 h-3.5" />
                       </button>
-                    )}
+                    </div>
                   </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
+                );
+              })}
+            </div>
 
-      {proposals.length === 0 && !isExtracting && (
-        <div className="flex items-center gap-2 text-[11px] text-neutral-400 px-1">
-          <Film className="w-3.5 h-3.5 shrink-0" />
-          <span>Kliknij „Wyselekcjonuj propozycje”, aby wyciągnąć kadry z nagrania.</span>
+            {/* Dodaj własny temat */}
+            {showAddTopic ? (
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={newTopicTitle}
+                  onChange={(e) => setNewTopicTitle(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleAddCustomTopic();
+                    }
+                  }}
+                  placeholder="Wpisz własny temat zdjęcia..."
+                  className="flex-1 px-2.5 py-1 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 outline-none focus:border-[#20808D]"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddCustomTopic}
+                  className="px-2.5 py-1 rounded-lg bg-[#20808D] text-white text-xs font-semibold cursor-pointer"
+                >
+                  Dodaj
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setShowAddTopic(true)}
+                className="text-[11px] font-medium text-neutral-500 hover:text-[#20808D] inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Plus className="w-3 h-3" />
+                <span>Dodaj własny temat zdjęcia</span>
+              </button>
+            )}
+
+            {/* ── KROK 2: ZNAJDŹ KLATKI ZE WSZYSTKICH WIDEO I ZDJĘĆ ─────────── */}
+            <button
+              type="button"
+              onClick={handleMatchFramesAcrossAllMedia}
+              disabled={isMatchingFrames || topics.length === 0}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-neutral-900 hover:bg-neutral-800 dark:bg-white dark:hover:bg-neutral-200 text-white dark:text-neutral-900 disabled:opacity-50 text-xs font-semibold transition-colors cursor-pointer"
+            >
+              {isMatchingFrames ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span className="truncate">{matchStatusText || "Szukanie klatek..."}</span>
+                </>
+              ) : (
+                <>
+                  <Search className="w-3.5 h-3.5" />
+                  <span>
+                    {hasSearchedFrames
+                      ? `Ponów wyszukiwanie (${topics.length} tematów)`
+                      : `Krok 2 • Znajdź klatki dla ${topics.length} tematów`}
+                  </span>
+                </>
+              )}
+            </button>
+          </>
+        )}
+      </div>
+
+      {/* ── KROK 2b + 3: PODŚWIETLONE PROPOZYCJE KLATEK + PRZESUWANIE + OPIS ── */}
+      {hasSearchedFrames && activeTopic && (
+        <div className="pt-2.5 border-t border-neutral-200/80 dark:border-neutral-800 space-y-2.5">
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-[#20808D] dark:text-[#2AB3C6] truncate">
+              Krok 3 • {activeTopic.title}
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowAllCandidatesPool((v) => !v)}
+              className="text-[10px] text-neutral-500 hover:text-[#20808D] underline shrink-0 cursor-pointer"
+            >
+              {showAllCandidatesPool
+                ? "Tylko dopasowane"
+                : `Wszystkie (${candidates.length})`}
+            </button>
+          </div>
+
+          {/* Pasek podświetlonych propozycji klatek dla tego tematu */}
+          {!showAllCandidatesPool ? (
+            matchedCandidates.length > 0 ? (
+              <div className="grid grid-cols-2 gap-1.5">
+                {matchedCandidates.map(({ cand, match }) => {
+                  const isSel = cand.id === activeCandidateId;
+                  return (
+                    <button
+                      key={cand.id}
+                      type="button"
+                      onClick={() => setActiveCandidateId(cand.id)}
+                      className={`text-left rounded-lg overflow-hidden border-2 transition-all cursor-pointer bg-neutral-100 dark:bg-neutral-900 ${
+                        isSel
+                          ? "border-[#20808D] ring-1 ring-[#20808D]/40"
+                          : "border-amber-400/70 hover:border-[#20808D]"
+                      }`}
+                    >
+                      <div className="relative aspect-video bg-black">
+                        <img
+                          src={cand.thumbnailUrl}
+                          alt={cand.sourceName}
+                          className="w-full h-full object-cover"
+                        />
+                        <span className="absolute top-1 left-1 px-1 py-0.5 rounded bg-amber-500/90 text-white text-[9px] font-bold">
+                          {cand.sourceType === "video"
+                            ? formatTimestamp(cand.timeSec ?? 0).slice(0, 5)
+                            : "Zdjęcie"}
+                        </span>
+                      </div>
+                      <div className="p-1 bg-white dark:bg-[#1D1E1E]">
+                        <div className="text-[10px] font-semibold text-neutral-700 dark:text-neutral-200 truncate">
+                          {cand.sourceName}
+                        </div>
+                        {match.reason && (
+                          <div className="text-[9px] text-neutral-400 truncate" title={match.reason}>
+                            {match.reason}
+                          </div>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="p-2 rounded-lg bg-neutral-50 dark:bg-neutral-900/50 border border-neutral-200 dark:border-neutral-800 text-[11px] text-neutral-500">
+                AI nie znalazło idealnej klatki dla tego tematu — kliknij{" "}
+                <button
+                  type="button"
+                  onClick={() => setShowAllCandidatesPool(true)}
+                  className="text-[#20808D] font-semibold underline cursor-pointer"
+                >
+                  Wszystkie ({candidates.length})
+                </button>{" "}
+                aby wybrać ręcznie.
+              </div>
+            )
+          ) : (
+            <div className="grid grid-cols-3 gap-1.5 max-h-[160px] overflow-y-auto pr-0.5">
+              {candidates.map((cand) => {
+                const isSel = cand.id === activeCandidateId;
+                const isMatched = matchedCandidateIds.has(cand.id);
+                return (
+                  <button
+                    key={cand.id}
+                    type="button"
+                    onClick={() => setActiveCandidateId(cand.id)}
+                    className={`relative rounded-md overflow-hidden border-2 cursor-pointer bg-black aspect-video ${
+                      isSel
+                        ? "border-[#20808D]"
+                        : isMatched
+                          ? "border-amber-400"
+                          : "border-transparent opacity-80 hover:opacity-100"
+                    }`}
+                    title={`${cand.sourceName}${cand.timeSec !== undefined ? ` (${formatTimestamp(cand.timeSec).slice(0, 5)})` : ""}`}
+                  >
+                    <img
+                      src={cand.thumbnailUrl}
+                      alt={cand.sourceName}
+                      className="w-full h-full object-cover"
+                    />
+                    <span className="absolute bottom-0.5 left-0.5 px-1 rounded bg-black/75 text-white text-[8px] font-mono">
+                      {cand.sourceType === "video"
+                        ? formatTimestamp(cand.timeSec ?? 0).slice(0, 5)
+                        : "IMG"}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Edytor aktywnej klatki z przesuwaniem + automatyczny opis */}
+          {activeCandidate && (
+            <div className="rounded-xl border border-[#20808D]/40 bg-neutral-50 dark:bg-neutral-900/70 p-2.5 space-y-2">
+              <div className="relative rounded-lg overflow-hidden bg-black aspect-video border border-neutral-200 dark:border-neutral-800">
+                {activeCandidate.sourceType === "video" ? (
+                  <video
+                    ref={editorVideoRef}
+                    key={activeCandidate.videoUrl}
+                    src={activeCandidate.videoUrl}
+                    crossOrigin="anonymous"
+                    muted
+                    playsInline
+                    preload="auto"
+                    onLoadedMetadata={(e) => {
+                      const v = e.currentTarget;
+                      if (Number.isFinite(v.duration)) {
+                        setEditorDuration(v.duration);
+                      }
+                      seekVideoElement(v, activeCandidate.timeSec ?? 0).catch(() => {});
+                    }}
+                    className="w-full h-full object-contain bg-black"
+                  />
+                ) : (
+                  <img
+                    src={activeCandidate.imageUrl || activeCandidate.thumbnailUrl}
+                    alt={activeTopic.title}
+                    className="w-full h-full object-contain bg-black"
+                  />
+                )}
+
+                {isSeekingEditor && (
+                  <div className="absolute inset-0 bg-black/35 flex items-center justify-center">
+                    <Loader2 className="w-5 h-5 animate-spin text-white" />
+                  </div>
+                )}
+
+                <div className="absolute top-1.5 left-1.5 px-2 py-0.5 rounded bg-black/75 text-white text-[10px] font-mono">
+                  {activeCandidate.sourceType === "video"
+                    ? `${formatTimestamp(editorTime)}${editorDuration > 0 ? ` / ${formatTimestamp(editorDuration)}` : ""}`
+                    : activeCandidate.sourceName}
+                </div>
+
+                {onPreviewImage && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onPreviewImage(
+                        activeCandidate.thumbnailUrl,
+                        activeTopic.auto_caption || activeTopic.title
+                      )
+                    }
+                    className="absolute top-1.5 right-1.5 p-1 rounded bg-black/65 hover:bg-black/85 text-white cursor-pointer"
+                    title="Powiększ podgląd"
+                  >
+                    <Maximize2 className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+
+              {/* Suwak i przesuwanie klatek (tylko dla wideo) */}
+              {activeCandidate.sourceType === "video" && (
+                <>
+                  <input
+                    type="range"
+                    min={0}
+                    max={editorDuration > 0 ? editorDuration : Math.max(editorTime + 1, 10)}
+                    step={0.04}
+                    value={editorTime}
+                    onChange={(e) => applyTimeToActiveCandidate(Number(e.target.value))}
+                    className="w-full accent-[#20808D] h-1.5 cursor-pointer"
+                  />
+
+                  <div className="grid grid-cols-6 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => handleNudge(-1.0)}
+                      className="py-1 rounded-md bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 hover:border-[#20808D] text-[10px] font-semibold flex items-center justify-center cursor-pointer"
+                      title="Cofnij 1s"
+                    >
+                      <ChevronsLeft className="w-3 h-3" />
+                      <span>1s</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleNudge(-0.2)}
+                      className="py-1 rounded-md bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 hover:border-[#20808D] text-[10px] font-semibold flex items-center justify-center cursor-pointer"
+                      title="Cofnij 0.2s"
+                    >
+                      -0.2s
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleNudge(-0.04)}
+                      className="py-1 rounded-md bg-[#20808D]/10 border border-[#20808D]/40 hover:bg-[#20808D]/20 text-[10px] font-bold text-[#20808D] dark:text-[#2AB3C6] flex items-center justify-center cursor-pointer"
+                      title="Poprzednia klatka (-0.04s)"
+                    >
+                      <ChevronLeft className="w-3 h-3" />
+                      <span>1 kl</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleNudge(0.04)}
+                      className="py-1 rounded-md bg-[#20808D]/10 border border-[#20808D]/40 hover:bg-[#20808D]/20 text-[10px] font-bold text-[#20808D] dark:text-[#2AB3C6] flex items-center justify-center cursor-pointer"
+                      title="Następna klatka (+0.04s)"
+                    >
+                      <span>1 kl</span>
+                      <ChevronRight className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleNudge(0.2)}
+                      className="py-1 rounded-md bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 hover:border-[#20808D] text-[10px] font-semibold flex items-center justify-center cursor-pointer"
+                      title="Do przodu 0.2s"
+                    >
+                      +0.2s
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleNudge(1.0)}
+                      className="py-1 rounded-md bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 hover:border-[#20808D] text-[10px] font-semibold flex items-center justify-center cursor-pointer"
+                      title="Do przodu 1s"
+                    >
+                      <span>1s</span>
+                      <ChevronsRight className="w-3 h-3" />
+                    </button>
+                  </div>
+                </>
+              )}
+
+              {/* Automatycznie nadany opis zdjęcia (edytowalny) */}
+              <div>
+                <label className="block text-[10px] font-semibold text-neutral-400 mb-0.5">
+                  Automatyczny opis zdjęcia w protokole
+                </label>
+                <textarea
+                  rows={2}
+                  value={activeTopic.auto_caption}
+                  onChange={(e) =>
+                    handleUpdateTopicCaption(activeTopic.id, e.target.value)
+                  }
+                  className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-800 dark:text-neutral-100 outline-none focus:border-[#20808D] resize-none"
+                />
+              </div>
+
+              {/* Przycisk zatwierdzenia klatki do protokołu */}
+              <button
+                type="button"
+                onClick={handleApproveCurrentForTopic}
+                disabled={isApproving}
+                className={`w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+                  approvedTopics[activeTopic.id]
+                    ? "bg-emerald-600 hover:bg-emerald-700 text-white"
+                    : "bg-[#20808D] hover:bg-[#1a6b76] text-white"
+                }`}
+              >
+                {isApproving ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Wysyłanie załącznika do protokołu...</span>
+                  </>
+                ) : approvedTopics[activeTopic.id] ? (
+                  <>
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Zatwierdzono w protokole (zapisz inną klatkę)</span>
+                  </>
+                ) : (
+                  <>
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Zatwierdź klatkę i opis do protokołu</span>
+                  </>
+                )}
+              </button>
+            </div>
+          )}
         </div>
       )}
     </section>
