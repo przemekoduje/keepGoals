@@ -25,6 +25,7 @@ import {
   type FrameCandidatePayload,
   type PhotoTopicMatchItem,
   type InspectionProtocolType,
+  type ProtocolPhotoAttachment,
 } from "../services/api";
 
 export interface NoteVideoSource {
@@ -35,6 +36,13 @@ export interface NoteVideoSource {
 export interface NotePhotoSource {
   url: string;
   label: string;
+}
+
+export interface ApprovedFramePayload {
+  file: File;
+  caption: string;
+  section: string;
+  topicId: string;
 }
 
 interface CandidateFrame {
@@ -51,9 +59,11 @@ interface VideoFramePickerPanelProps {
   noteId: string;
   protocolContent?: string;
   protocolType?: InspectionProtocolType;
+  hasActiveProtocol?: boolean;
+  existingAttachments?: ProtocolPhotoAttachment[];
   videos: NoteVideoSource[];
   existingPhotos?: NotePhotoSource[];
-  onApproveFrame: (file: File) => Promise<void>;
+  onApproveFrame: (payload: ApprovedFramePayload) => Promise<void>;
   onPreviewImage?: (src: string, alt?: string) => void;
 }
 
@@ -179,6 +189,8 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
   noteId,
   protocolContent,
   protocolType,
+  hasActiveProtocol = false,
+  existingAttachments = [],
   videos,
   existingPhotos = [],
   onApproveFrame,
@@ -519,7 +531,12 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
         });
       }
 
-      await onApproveFrame(fileToUpload);
+      await onApproveFrame({
+        file: fileToUpload,
+        caption: autoCaption,
+        section: activeTopic.section || "Dokumentacja fotograficzna",
+        topicId: activeTopic.id,
+      });
 
       setApprovedTopics((prev) => ({
         ...prev,
@@ -537,7 +554,11 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
     }
   };
 
-  const approvedCount = Object.keys(approvedTopics).length;
+  const isTopicApproved = (topicId: string) =>
+    Boolean(approvedTopics[topicId]) ||
+    existingAttachments.some((a) => a.topic_id === topicId);
+
+  const approvedCount = topics.filter((t) => isTopicApproved(t.id)).length;
 
   // Kandydaci dla aktywnego tematu (dopasowane przez AI na górze)
   const activeTopicMatchList = activeTopic ? topicMatches[activeTopic.id] || [] : [];
@@ -631,7 +652,7 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
             <div className="space-y-1.5 max-h-[210px] overflow-y-auto pr-0.5">
               {topics.map((topic, idx) => {
                 const isSelected = topic.id === activeTopicId;
-                const isApproved = Boolean(approvedTopics[topic.id]);
+                const isApproved = isTopicApproved(topic.id);
                 const matchCount = (topicMatches[topic.id] || []).length;
                 const prio = PRIORITY_BADGE[topic.priority] || PRIORITY_BADGE.medium;
 
@@ -1014,13 +1035,20 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
                 />
               </div>
 
+              {!hasActiveProtocol && (
+                <div className="p-2 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-[10px] text-amber-800 dark:text-amber-300 leading-snug">
+                  Najpierw wygeneruj protokół w lewym panelu, aby zdjęcia trafiały prosto do jego
+                  galerii A4.
+                </div>
+              )}
+
               {/* Przycisk zatwierdzenia klatki do protokołu */}
               <button
                 type="button"
                 onClick={handleApproveCurrentForTopic}
                 disabled={isApproving}
                 className={`w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
-                  approvedTopics[activeTopic.id]
+                  isTopicApproved(activeTopic.id)
                     ? "bg-emerald-600 hover:bg-emerald-700 text-white"
                     : "bg-[#20808D] hover:bg-[#1a6b76] text-white"
                 }`}
@@ -1028,17 +1056,21 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
                 {isApproving ? (
                   <>
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>Wysyłanie załącznika do protokołu...</span>
+                    <span>Dodaję do galerii protokołu...</span>
                   </>
-                ) : approvedTopics[activeTopic.id] ? (
+                ) : isTopicApproved(activeTopic.id) ? (
                   <>
                     <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>Zatwierdzono w protokole (zapisz inną klatkę)</span>
+                    <span>W galerii protokołu (podmień klatkę)</span>
                   </>
                 ) : (
                   <>
                     <Check className="w-3.5 h-3.5" />
-                    <span>Zatwierdź klatkę i opis do protokołu</span>
+                    <span>
+                      {hasActiveProtocol
+                        ? "Dodaj do galerii protokołu (A4)"
+                        : "Zatwierdź klatkę i zapisz"}
+                    </span>
                   </>
                 )}
               </button>

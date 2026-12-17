@@ -1209,14 +1209,27 @@ export interface GeneratedDocumentSourceRef {
   url?: string;
 }
 
+export interface ProtocolPhotoAttachment {
+  id: string;
+  url: string;
+  caption: string;
+  section?: string;
+  topic_id?: string | null;
+}
+
 export interface GeneratedDocument {
   id: string;
   document_type: string;
   document_type_label: string;
+  protocol_number?: string | null;
+  cover_photo_url?: string | null;
   title: string;
   content: string;
   used_sources: GeneratedDocumentSourceRef[];
   used_template_name?: string | null;
+  attachments?: ProtocolPhotoAttachment[];
+  google_doc_id?: string | null;
+  google_doc_url?: string | null;
   custom_instructions?: string;
   model_used?: string;
   created_at: string;
@@ -1417,7 +1430,13 @@ export async function generateFinalDocument(
 export async function updateGeneratedDocument(
   noteId: string,
   docId: string,
-  updates: { title?: string; content?: string }
+  updates: {
+    title?: string;
+    content?: string;
+    attachments?: ProtocolPhotoAttachment[];
+    google_doc_id?: string | null;
+    google_doc_url?: string | null;
+  }
 ): Promise<GeneratedDocument> {
   const headers = await getAuthHeaders();
   const response = await fetch(`${API_URL}/api/v1/notes/${noteId}/documents/${docId}`, {
@@ -1427,6 +1446,42 @@ export async function updateGeneratedDocument(
   });
   if (!response.ok) {
     throw new Error(`Błąd zapisu dokumentu (${response.status})`);
+  }
+  return response.json();
+}
+
+export async function uploadProtocolAttachment(
+  noteId: string,
+  docId: string,
+  file: File,
+  options?: {
+    caption?: string;
+    section?: string;
+    topic_id?: string;
+  }
+): Promise<GeneratedDocument> {
+  const headers = await getAuthHeaders(true);
+  const formData = new FormData();
+  formData.append("file", file);
+  if (options?.caption) formData.append("caption", options.caption);
+  if (options?.section) formData.append("section", options.section);
+  if (options?.topic_id) formData.append("topic_id", options.topic_id);
+
+  const response = await fetch(
+    `${API_URL}/api/v1/notes/${noteId}/documents/${docId}/attachments`,
+    {
+      method: "POST",
+      headers,
+      body: formData,
+    }
+  );
+  if (!response.ok) {
+    let detail = `Błąd dodawania zdjęcia do protokołu (${response.status})`;
+    try {
+      const errData = await response.json();
+      if (errData?.detail) detail = typeof errData.detail === "string" ? errData.detail : detail;
+    } catch {}
+    throw new Error(detail);
   }
   return response.json();
 }

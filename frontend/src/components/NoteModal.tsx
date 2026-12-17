@@ -51,7 +51,11 @@ import { AgentOSExportModal } from "./AgentOSExportModal";
 import { NoteSourcesPanel } from "./NoteSourcesPanel";
 import type { GenerateProtocolOptions } from "./NoteSourcesPanel";
 import { GeneratedDocumentsView } from "./GeneratedDocumentsView";
-import { VideoFramePickerPanel, type NoteVideoSource } from "./VideoFramePickerPanel";
+import {
+  VideoFramePickerPanel,
+  type NoteVideoSource,
+  type ApprovedFramePayload,
+} from "./VideoFramePickerPanel";
 import { getProtocolMeta } from "../services/inspectionTemplate";
 import { useAuth } from "../context/AuthContext";
 import {
@@ -64,6 +68,7 @@ import {
   fetchGeneratedDocuments,
   generateFinalDocument,
   updateGeneratedDocument,
+  uploadProtocolAttachment,
   deleteGeneratedDocument,
 } from "../services/api";
 import type {
@@ -73,6 +78,7 @@ import type {
   SourceCategory,
   SourceScope,
   GeneratedDocument,
+  ProtocolPhotoAttachment,
   InspectionProtocolType,
 } from "../services/api";
 
@@ -307,12 +313,96 @@ export const NoteModal: React.FC<NoteModalProps> = ({
     }
   };
 
-  const handleApproveVideoFrame = async (file: File) => {
+  const activeGeneratedDoc =
+    generatedDocs.find((d) => d.id === selectedDocId) || generatedDocs[0] || null;
+
+  const handleApproveVideoFrame = async ({
+    file,
+    caption,
+    section,
+    topicId,
+  }: ApprovedFramePayload) => {
+    if (activeGeneratedDoc) {
+      const updatedDoc = await uploadProtocolAttachment(note.id, activeGeneratedDoc.id, file, {
+        caption,
+        section,
+        topic_id: topicId,
+      });
+      setGeneratedDocs((prev) =>
+        prev.map((d) => (d.id === updatedDoc.id ? updatedDoc : d))
+      );
+      setActiveTab("generated");
+      return;
+    }
+
+    // Fallback tylko jeśli użytkownik nie wygenerował jeszcze żadnego protokołu
     const created = await uploadNoteSourceFile(note.id, file, {
       scope: "note",
       category: "photo",
     });
     setNoteSources((prev) => [created, ...prev]);
+  };
+
+  const handleUploadProtocolPhoto = async (
+    docId: string,
+    file: File,
+    caption?: string,
+    section?: string
+  ) => {
+    const updatedDoc = await uploadProtocolAttachment(note.id, docId, file, {
+      caption: caption || file.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " "),
+      section: section || "Dokumentacja fotograficzna",
+    });
+    setGeneratedDocs((prev) =>
+      prev.map((d) => (d.id === updatedDoc.id ? updatedDoc : d))
+    );
+  };
+
+  const handleMoveSourcePhotosToProtocol = async (
+    docId: string,
+    sourcesToMove: NoteSourceFile[],
+    removeFromSources: boolean
+  ) => {
+    const targetDoc = generatedDocs.find((d) => d.id === docId);
+    if (!targetDoc || sourcesToMove.length === 0) return;
+
+    const existing = targetDoc.attachments || [];
+    const existingUrls = new Set(existing.map((a) => a.url));
+
+    const newAttachments: ProtocolPhotoAttachment[] = [...existing];
+    for (const src of sourcesToMove) {
+      if (!src.url || existingUrls.has(src.url)) continue;
+      // Zamień nazwy w stylu "Fot_1_Stan_dachu_i_rynien.jpg" na czytelny opis
+      const cleanCaption = src.name
+        .replace(/\.[^.]+$/, "")
+        .replace(/^Fot_\d+_/i, "")
+        .replace(/[_]+/g, " ")
+        .trim();
+      newAttachments.push({
+        id: `src_${src.id}_${Date.now()}`,
+        url: src.url,
+        caption: cleanCaption || src.name,
+        section: "Dokumentacja fotograficzna",
+      });
+      existingUrls.add(src.url);
+    }
+
+    const updated = await updateGeneratedDocument(note.id, docId, {
+      attachments: newAttachments,
+    });
+    setGeneratedDocs((prev) => prev.map((d) => (d.id === docId ? updated : d)));
+
+    if (removeFromSources) {
+      for (const src of sourcesToMove) {
+        try {
+          await deleteNoteSourceFile(note.id, src.id, src.scope);
+        } catch (err) {
+          console.error("Nie udało się usunąć przeniesionego zdjęcia ze źródeł:", err);
+        }
+      }
+      const movedIds = new Set(sourcesToMove.map((s) => s.id));
+      setNoteSources((prev) => prev.filter((s) => !movedIds.has(s.id)));
+    }
   };
 
   const handleToggleSourceInclude = async (source: NoteSourceFile) => {
@@ -441,7 +531,13 @@ export const NoteModal: React.FC<NoteModalProps> = ({
 
   const handleUpdateGeneratedDoc = async (
     docId: string,
-    updates: { title?: string; content?: string }
+    updates: {
+      title?: string;
+      content?: string;
+      attachments?: ProtocolPhotoAttachment[];
+      google_doc_id?: string | null;
+      google_doc_url?: string | null;
+    }
   ) => {
     const updated = await updateGeneratedDocument(note.id, docId, updates);
     setGeneratedDocs((prev) => prev.map((d) => (d.id === docId ? updated : d)));
@@ -1650,6 +1746,14 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                 onSelectDoc={setSelectedDocId}
                 onUpdateDocument={handleUpdateGeneratedDoc}
                 onDeleteDocument={handleDeleteGeneratedDoc}
+                onUploadPhotoAttachment={handleUploadProtocolPhoto}
+                sourcePhotos={noteSources.filter(
+                  (s) =>
+                    s.category === "photo" ||
+                    (s.mime_type || "").toLowerCase().startsWith("image/") ||
+                    /\.(jpg|jpeg|png|webp|heic)$/i.test(s.name)
+                )}
+                onImportSourcePhotos={handleMoveSourcePhotosToProtocol}
                 onImageClick={openLightboxBySrc}
                 isGenerating={isGeneratingDoc}
               />
@@ -1859,11 +1963,10 @@ export const NoteModal: React.FC<NoteModalProps> = ({
           {(noteVideos.length > 0 || extractedImages.length > 0) && (
             <VideoFramePickerPanel
               noteId={note.id}
-              protocolContent={
-                (generatedDocs.find((d) => d.id === selectedDocId) || generatedDocs[0])
-                  ?.content || ""
-              }
+              protocolContent={activeGeneratedDoc?.content || ""}
               protocolType={selectedProtocolType}
+              hasActiveProtocol={Boolean(activeGeneratedDoc)}
+              existingAttachments={activeGeneratedDoc?.attachments || []}
               videos={noteVideos}
               existingPhotos={extractedImages.map((img) => ({
                 url: img.src,

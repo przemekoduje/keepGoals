@@ -270,6 +270,11 @@ def _serialize_generated_doc(doc_id: str, data: Dict[str, Any]) -> Dict[str, Any
         "content": data.get("content") or "",
         "used_sources": data.get("used_sources") or [],
         "used_template_name": data.get("used_template_name"),
+        "protocol_number": data.get("protocol_number"),
+        "cover_photo_url": data.get("cover_photo_url"),
+        "attachments": data.get("attachments") or [],
+        "google_doc_id": data.get("google_doc_id"),
+        "google_doc_url": data.get("google_doc_url"),
         "custom_instructions": data.get("custom_instructions") or "",
         "model_used": data.get("model_used") or "",
         "created_at": _serialize_dt(data.get("created_at")),
@@ -379,9 +384,20 @@ class GenerateDocumentRequest(BaseModel):
     custom_instructions: Optional[str] = ""
 
 
+class ProtocolPhotoAttachment(BaseModel):
+    id: str
+    url: str
+    caption: str
+    section: Optional[str] = ""
+    topic_id: Optional[str] = None
+
+
 class GeneratedDocumentUpdateRequest(BaseModel):
     title: Optional[str] = None
     content: Optional[str] = None
+    attachments: Optional[List[ProtocolPhotoAttachment]] = None
+    google_doc_id: Optional[str] = None
+    google_doc_url: Optional[str] = None
 
 
 # ─── Source File Endpoints ────────────────────────────────────────────────────
@@ -972,6 +988,7 @@ def generate_final_document(
         "document_type_label": doc_type_label,
         "protocol_number": proto_num or None,
         "cover_photo_url": cover_url or None,
+        "attachments": [],
         "title": doc_title,
         "content": generated_md,
         "used_sources": used_sources_meta,
@@ -1007,9 +1024,93 @@ def update_generated_document(
         updates["title"] = req.title.strip()
     if req.content is not None:
         updates["content"] = req.content
+    if req.attachments is not None:
+        updates["attachments"] = [a.model_dump() for a in req.attachments]
+    if req.google_doc_id is not None:
+        updates["google_doc_id"] = req.google_doc_id.strip() or None
+    if req.google_doc_url is not None:
+        updates["google_doc_url"] = req.google_doc_url.strip() or None
 
     doc_ref.update(updates)
     merged = {**(snap.to_dict() or {}), **updates}
+    return _serialize_generated_doc(doc_id, merged)
+
+
+@router.post("/{note_id}/documents/{doc_id}/attachments", status_code=status.HTTP_201_CREATED)
+async def upload_protocol_attachment(
+    note_id: str,
+    doc_id: str,
+    file: UploadFile = File(...),
+    caption: str = Form("Zdjęcie z przeglądu"),
+    section: str = Form("Dokumentacja fotograficzna"),
+    topic_id: Optional[str] = Form(None),
+    user: dict = Depends(verify_token),
+    db=Depends(get_db),
+):
+    """
+    Wgrywa zatwierdzone zdjęcie / klatkę bezpośrednio jako załącznik fotograficzny
+    do wygenerowanego protokołu (bez wrzucania go do plików źródłowych w lewym panelu).
+    """
+    uid = user["uid"]
+    doc_ref = _get_generated_docs_ref(db, uid, note_id).document(doc_id)
+    snap = doc_ref.get()
+    if not snap.exists:
+        raise HTTPException(status_code=404, detail="Wygenerowany dokument nie został znaleziony.")
+
+    file_bytes = await file.read()
+    if not file_bytes:
+        raise HTTPException(status_code=400, detail="Przesłany plik zdjęcia jest pusty.")
+
+    original_name = (file.filename or "zalacznik.jpg").strip()
+    guessed_mime, _ = mimetypes.guess_type(original_name)
+    raw_mime = file.content_type or guessed_mime or "image/jpeg"
+
+    # Konwersja HEIC/HEIF z iPhone'a na JPEG + korekcja orientacji EXIF
+    ext = original_name.rsplit(".", 1)[-1].lower() if "." in original_name else "jpg"
+    try:
+        from src.services.storage_service import normalize_image_for_web
+        file_bytes, raw_mime, norm_ext = normalize_image_for_web(
+            file_bytes, original_name, raw_mime
+        )
+        if norm_ext:
+            ext = norm_ext.lstrip(".")
+    except Exception:
+        pass
+
+    ext = re.sub(r"[^a-z0-9]", "", ext)[:10] or "jpg"
+    stored_filename = f"proto_{uuid.uuid4()}.{ext}"
+
+    cloud_url, _, _ = upload_source_file_sync(file_bytes, stored_filename, raw_mime)
+    if not cloud_url:
+        _, local_url = save_media_file_local(file_bytes, stored_filename)
+        cloud_url = local_url
+
+    data = snap.to_dict() or {}
+    existing: List[Dict[str, Any]] = list(data.get("attachments") or [])
+
+    new_item: Dict[str, Any] = {
+        "id": str(uuid.uuid4()),
+        "url": cloud_url,
+        "caption": (caption or "").strip() or "Zdjęcie z przeglądu",
+        "section": (section or "").strip() or "Dokumentacja fotograficzna",
+        "topic_id": (topic_id or "").strip() or None,
+    }
+
+    # Jeśli użytkownik podmienia klatkę dla tego samego tematu (topic_id), zaktualizuj w miejscu
+    replaced = False
+    if new_item["topic_id"]:
+        for idx, item in enumerate(existing):
+            if item.get("topic_id") == new_item["topic_id"]:
+                existing[idx] = new_item
+                replaced = True
+                break
+    if not replaced:
+        existing.append(new_item)
+
+    now = datetime.now(timezone.utc)
+    updates = {"attachments": existing, "updated_at": now}
+    doc_ref.update(updates)
+    merged = {**data, **updates}
     return _serialize_generated_doc(doc_id, merged)
 
 
