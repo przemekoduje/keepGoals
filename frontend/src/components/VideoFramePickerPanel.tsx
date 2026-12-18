@@ -170,6 +170,66 @@ function captureFullResBlobFromVideo(
   });
 }
 
+interface PersistedVideoPickerState {
+  topics: ProtocolPhotoTopic[];
+  candidates: CandidateFrame[];
+  topicMatches: Record<string, PhotoTopicMatchItem[]>;
+  hasSearchedFrames: boolean;
+  activeTopicId: string | null;
+  activeCandidateId: string | null;
+  approvedTopics: Record<string, { caption: string; thumb: string }>;
+  updatedAt: number;
+}
+
+const IDB_NAME = "keepgoals_video_picker_v1";
+const IDB_STORE = "picker_states";
+
+function openPickerDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === "undefined") {
+      reject(new Error("IndexedDB unavailable"));
+      return;
+    }
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(IDB_STORE)) {
+        db.createObjectStore(IDB_STORE);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function loadPickerState(noteId: string): Promise<PersistedVideoPickerState | null> {
+  try {
+    const db = await openPickerDb();
+    return await new Promise((resolve) => {
+      const tx = db.transaction(IDB_STORE, "readonly");
+      const req = tx.objectStore(IDB_STORE).get(noteId);
+      req.onsuccess = () => resolve((req.result as PersistedVideoPickerState) || null);
+      req.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function savePickerState(noteId: string, state: PersistedVideoPickerState): Promise<void> {
+  try {
+    const db = await openPickerDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(IDB_STORE, "readwrite");
+      tx.objectStore(IDB_STORE).put(state, noteId);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // ignore storage errors
+  }
+}
+
 const PRIORITY_BADGE: Record<string, { label: string; cls: string }> = {
   high: {
     label: "Pilne",
@@ -223,6 +283,66 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
 
   const editorVideoRef = useRef<HTMLVideoElement | null>(null);
   const seekTokenRef = useRef(0);
+  const hydratedNoteIdRef = useRef<string | null>(null);
+
+  // Przywróć zapisany stan wyszukiwania klatek dla tej notatki po przeładowaniu / ponownym otwarciu
+  useEffect(() => {
+    let cancelled = false;
+    hydratedNoteIdRef.current = null;
+
+    loadPickerState(noteId).then((saved) => {
+      if (cancelled) return;
+      if (saved) {
+        setTopics(Array.isArray(saved.topics) ? saved.topics : []);
+        setCandidates(Array.isArray(saved.candidates) ? saved.candidates : []);
+        setTopicMatches(saved.topicMatches || {});
+        setHasSearchedFrames(Boolean(saved.hasSearchedFrames));
+        setActiveTopicId(saved.activeTopicId || null);
+        setActiveCandidateId(saved.activeCandidateId || null);
+        setApprovedTopics(saved.approvedTopics || {});
+      } else {
+        setTopics([]);
+        setCandidates([]);
+        setTopicMatches({});
+        setHasSearchedFrames(false);
+        setActiveTopicId(null);
+        setActiveCandidateId(null);
+        setApprovedTopics({});
+      }
+      hydratedNoteIdRef.current = noteId;
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [noteId]);
+
+  // Automatyczny zapis stanu do IndexedDB przy każdej zmianie (tematy, dopasowania, przesunięte klatki, zatwierdzenia)
+  useEffect(() => {
+    if (hydratedNoteIdRef.current !== noteId) return;
+    const timer = window.setTimeout(() => {
+      savePickerState(noteId, {
+        topics,
+        candidates,
+        topicMatches,
+        hasSearchedFrames,
+        activeTopicId,
+        activeCandidateId,
+        approvedTopics,
+        updatedAt: Date.now(),
+      });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [
+    noteId,
+    topics,
+    candidates,
+    topicMatches,
+    hasSearchedFrames,
+    activeTopicId,
+    activeCandidateId,
+    approvedTopics,
+  ]);
 
   const activeTopic = topics.find((t) => t.id === activeTopicId) || null;
   const activeCandidate = candidates.find((c) => c.id === activeCandidateId) || null;
@@ -260,8 +380,10 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
         max_topics: 10,
       });
       setTopics(res.topics || []);
+      setCandidates([]);
       setHasSearchedFrames(false);
       setTopicMatches({});
+      setApprovedTopics({});
       setActiveTopicId(res.topics?.[0]?.id || null);
       setActiveCandidateId(null);
     } catch (err: any) {
