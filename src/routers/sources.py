@@ -22,6 +22,10 @@ from src.crud import get_note, get_notes_ref
 from src.database import get_db
 from src.services.ai_service import get_candidate_gemini_keys
 from src.services.inspection_protocols import INSPECTION_PROTOCOLS, build_protocol_prompt
+from src.services.protocol_renderer import (
+    build_deterministic_building_json_prompt,
+    render_standard_building_protocol,
+)
 from src.services.storage_service import (
     delete_blob_if_exists,
     download_source_bytes,
@@ -845,23 +849,43 @@ def generate_final_document(
             }
         )
 
-    base_prompt = build_protocol_prompt(
-        protocol_type=req.document_type,
-        note=note,
-        inspector_name=req.inspector_name or "",
-        license_number=req.license_number or "",
-        inspection_date=req.inspection_date or "",
-        property_address=req.property_address or "",
-        protocol_number=(req.protocol_number or "").strip(),
-        cover_photo_url=(req.cover_photo_url or "").strip(),
-        device_info=req.device_info or "",
-        extra_param=req.extra_param or "",
-        custom_instructions=req.custom_instructions or "",
-        has_template=has_template,
-        template_names=template_names,
-        source_manifest_lines=source_manifest_lines,
-        created_at_str=_serialize_dt(note.get("created_at")),
+    use_deterministic_standard = (
+        req.document_type in ("annual_building_inspection", "five_year_building_inspection")
+        and not has_template
     )
+
+    if use_deterministic_standard:
+        base_prompt = build_deterministic_building_json_prompt(
+            protocol_type=req.document_type,
+            note=note,
+            inspector_name=req.inspector_name or "",
+            license_number=req.license_number or "",
+            inspection_date=req.inspection_date or "",
+            property_address=req.property_address or "",
+            protocol_number=(req.protocol_number or "").strip(),
+            cover_photo_url=(req.cover_photo_url or "").strip(),
+            custom_instructions=req.custom_instructions or "",
+            source_manifest_lines=source_manifest_lines,
+            created_at_str=_serialize_dt(note.get("created_at")),
+        )
+    else:
+        base_prompt = build_protocol_prompt(
+            protocol_type=req.document_type,
+            note=note,
+            inspector_name=req.inspector_name or "",
+            license_number=req.license_number or "",
+            inspection_date=req.inspection_date or "",
+            property_address=req.property_address or "",
+            protocol_number=(req.protocol_number or "").strip(),
+            cover_photo_url=(req.cover_photo_url or "").strip(),
+            device_info=req.device_info or "",
+            extra_param=req.extra_param or "",
+            custom_instructions=req.custom_instructions or "",
+            has_template=has_template,
+            template_names=template_names,
+            source_manifest_lines=source_manifest_lines,
+            created_at_str=_serialize_dt(note.get("created_at")),
+        )
 
     # Build multimodal Gemini parts
     parts: List[Dict[str, Any]] = [{"text": base_prompt}]
@@ -944,16 +968,33 @@ def generate_final_document(
                     }
                 )
 
+    cover_url = (req.cover_photo_url or "").strip()
+    proto_num = (req.protocol_number or "").strip()
+
     try:
-        generated_md, model_used = _call_gemini_multimodal_generate(parts)
+        if use_deterministic_standard:
+            parsed_json, model_used = _call_gemini_json(
+                parts, max_output_tokens=16384, temperature=0.0
+            )
+            generated_md = render_standard_building_protocol(
+                protocol_type=req.document_type,
+                data=parsed_json if isinstance(parsed_json, dict) else {},
+                protocol_number=proto_num,
+                property_address=req.property_address or "",
+                cover_photo_url=cover_url,
+                inspector_name=req.inspector_name or "",
+                license_number=req.license_number or "",
+                inspection_date=req.inspection_date or "",
+                used_sources_meta=used_sources_meta,
+            )
+        else:
+            generated_md, model_used = _call_gemini_multimodal_generate(parts)
     except Exception as e:
         raise HTTPException(
             status_code=500,
             detail=f"Błąd generowania dokumentu przez AI: {e}",
         )
 
-    cover_url = (req.cover_photo_url or "").strip()
-    proto_num = (req.protocol_number or "").strip()
     if cover_url and cover_url not in generated_md:
         alt_text = (req.property_address or "").strip() or "Zdjęcie obiektu"
         img_md = f"\n![{alt_text}]({cover_url})\n"
@@ -1162,9 +1203,13 @@ class MatchPhotoTopicsRequest(BaseModel):
     candidates: List[FrameCandidateInput]
 
 
-def _call_gemini_json(parts: List[Dict[str, Any]], max_output_tokens: int = 4096) -> tuple[Any, str]:
+def _call_gemini_json(
+    parts: List[Dict[str, Any]],
+    max_output_tokens: int = 4096,
+    temperature: float = 0.0,
+) -> tuple[Any, str]:
     """
-    Wywołuje natywne Gemini REST generateContent w trybie JSON (temperature=0.1)
+    Wywołuje natywne Gemini REST generateContent w trybie JSON (domyślnie temperature=0.0)
     z retry dla 429/503 i fallbackiem modeli.
     """
     candidates = get_candidate_gemini_keys()
@@ -1191,7 +1236,7 @@ def _call_gemini_json(parts: List[Dict[str, Any]], max_output_tokens: int = 4096
                     payload = {
                         "contents": [{"role": "user", "parts": parts}],
                         "generationConfig": {
-                            "temperature": 0.1,
+                            "temperature": temperature,
                             "maxOutputTokens": max_output_tokens,
                             "responseMimeType": "application/json",
                         },
