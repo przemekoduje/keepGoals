@@ -546,3 +546,289 @@ def render_standard_building_protocol(
     )
 
     return "\n".join(lines).strip()
+
+
+# ─── Universal Frozen Blueprint Engine (Any User Template PDF / DOCX) ────────
+
+POLISH_MONTHS = {
+    1: "styczeń",
+    2: "luty",
+    3: "marzec",
+    4: "kwiecień",
+    5: "maj",
+    6: "czerwiec",
+    7: "lipiec",
+    8: "sierpień",
+    9: "wrzesień",
+    10: "październik",
+    11: "listopad",
+    12: "grudzień",
+}
+
+PLACEHOLDER_REGEX = re.compile(r"\{([a-zA-Z0-9_]+)\}")
+
+
+def _format_polish_month_year(date_str: str) -> str:
+    raw = (date_str or "").strip()
+    dt: Optional[datetime] = None
+    for fmt in ("%Y-%m-%d", "%d.%m.%Y", "%Y/%m/%d"):
+        try:
+            dt = datetime.strptime(raw[:10], fmt)
+            break
+        except ValueError:
+            continue
+    if dt is None:
+        dt = datetime.now(timezone.utc)
+    return f"{POLISH_MONTHS.get(dt.month, str(dt.month))} {dt.year}"
+
+
+def extract_blueprint_fields(blueprint_markdown: str) -> List[str]:
+    """Wydobywa unikalną, uporządkowaną listę nazw pól `{klucz}` z zamrożonego szablonu."""
+    seen = set()
+    fields: List[str] = []
+    for m in PLACEHOLDER_REGEX.finditer(blueprint_markdown or ""):
+        name = m.group(1).strip()
+        if name and name not in seen:
+            seen.add(name)
+            fields.append(name)
+    return fields
+
+
+def build_template_blueprint_compiler_prompt(template_name: str) -> str:
+    """
+    Prompt jednorazowej kompilacji dowolnego wzoru użytkownika (PDF / DOCX / TXT)
+    do czystego, zamrożonego szablonu Markdown ze znacznikami `{klucz}`.
+    """
+    return f"""Jesteś ekspertem od cyfryzacji wzorów dokumentów inżynierskich i budowlanych.
+
+Twoim zadaniem jest JEDNORAZOWA konwersja załączonego wzoru dokumentu („{template_name}”) do czystego, dokładnego szablonu Markdown z jednoznacznymi znacznikami zmiennych w pojedynczych nawiasach klamrowych `{{nazwa_pola}}`.
+
+ZASADY KRYTYCZNE (PRZESTRZEGAJ W 100%):
+1. ODWZORUJ W 100% UKŁAD WZORU: zachowaj KAŻDY nagłówek, KAŻDĄ sekcję, KAŻDĄ tabelę (z dokładną liczbą wierszy, numeracją Lp. i nazwami kolumn), KAŻDY stały paragraf prawny, legendę, zalecenia ogólne i blok podpisów — słowo w słowo!
+2. JEŚLI WZÓR JUŻ ZAWIERA ZNACZNIKI w nawiasach klamrowych (np. `{{adres}}`, `{{numer_protokolu}}`, `{{stan_sciany_zewnetrzne}}`, `{{opis_sciany_zewnetrzne}}`, `{{termin_elewacja}}`, `{{zdjecie_1}}`), ZACHOWAJ ICH DOKŁADNE NAZWY BEZ ZMIAN!
+3. Jeśli wzór zawiera puste miejsca, kropki (`........`), kratki lub przykładowe dane do zastąpienia bez znaczników — wstaw w ich miejsce czyste znaczniki `{{snake_case_bez_polskich_znakow}}` (wyłącznie litery a-z, cyfry 0-9 i podkreślnik `_`).
+4. Wszystkie tabele zapisz w poprawnym formacie tabel GFM Markdown (`| kol1 | kol2 |` z wierszem separatora `| :--- | :--- |`).
+5. Nie pomijaj żadnej strony ani punktu wzoru (w tym Części A / Części B, Zaleceń ogólnych, Galerii zdjęć i Podpisów).
+6. Zwróć WYŁĄCZNIE gotowy szablon Markdown — bez żadnych komentarzy wstępnych, bez wyjaśnień i bez otaczania całości blokiem ```markdown.
+"""
+
+
+def build_blueprint_fill_json_prompt(
+    *,
+    template_name: str,
+    blueprint_markdown: str,
+    blueprint_fields: List[str],
+    note: Dict[str, Any],
+    protocol_type_label: str,
+    inspector_name: str,
+    license_number: str,
+    inspection_date: str,
+    property_address: str,
+    protocol_number: str,
+    device_info: str,
+    extra_param: str,
+    custom_instructions: str,
+    source_manifest_lines: List[str],
+    created_at_str: str,
+) -> str:
+    """
+    Buduje ścisły prompt JSON wypełniający WYŁĄCZNIE wykryte pola `{klucz}`
+    zamrożonego szablonu użytkownika (przy temperature=0.0).
+    """
+    # Pomiń sloty czysto graficzne (zdjecie_tytulowe, zdjecie_1..N), bo kod podstawi je deterministycznie
+    photo_url_slots = {
+        f for f in blueprint_fields
+        if f.lower() in ("zdjecie_tytulowe", "miniatura", "zdjecie_obiektu")
+        or re.fullmatch(r"zdjecie_\d+", f.lower())
+    }
+    fields_for_ai = [f for f in blueprint_fields if f not in photo_url_slots]
+
+    fields_json_lines = ",\n".join(f'  "{f}": "..."' for f in fields_for_ai)
+    today_pl = _format_polish_date(inspection_date)
+    manifest_text = (
+        "\n".join(source_manifest_lines)
+        if source_manifest_lines
+        else "(brak dodatkowych załączników)"
+    )
+    extra_block = (
+        f"\nDODATKOWE WYTYCZNE KONTROLUJĄCEGO:\n{custom_instructions.strip()}\n"
+        if custom_instructions and custom_instructions.strip()
+        else ""
+    )
+
+    prompt = f"""Jesteś doświadczonym polskim inżynierem budownictwa sporządzającym dokument: **{protocol_type_label}** na podstawie ZATWIERDZONEGO WZORU UŻYTKOWNIKA („{template_name}”).
+
+ZADANIE:
+Układ dokumentu jest ZAMROŻONY w szablonie — NIE generuj Markdownu! Zwróć WYŁĄCZNIE poprawny obiekt JSON zawierający wartości dla KAŻDEGO z poniższych pól szablonu na podstawie notatki z oględzin, transkrypcji, poprzednich protokołów i załączonych zdjęć.
+
+DANE PODSTAWOWE Z FORMULARZA KONTROLUJĄCEGO:
+- Numer protokołu: {protocol_number or "[do uzupełnienia]"}
+- Adres / nazwa obiektu: {property_address or note.get("title") or "[do uzupełnienia]"}
+- Data kontroli: {today_pl}
+- Osoba przeprowadzająca kontrolę: {inspector_name or "[do uzupełnienia]"}
+- Uprawnienia / OIIB: {license_number or "[do uzupełnienia]"}
+{f"- Przyrząd pomiarowy: {device_info}" if device_info else ""}
+{f"- Parametr techniczny: {extra_param}" if extra_param else ""}
+{extra_block}
+WYKAZ ZAŁĄCZONYCH MATERIAŁÓW ŹRÓDŁOWYCH:
+{manifest_text}
+
+ZASADY KRYTYCZNE:
+1. Zwróć WYŁĄCZNIE poprawny JSON zawierający dokładnie podane klucze.
+2. NIGDY nie wymyślaj faktów, pomiarów, numerów działek, telefonów ani dat, których nie ma w źródłach — dla brakujących wpisz `[do uzupełnienia]` (a dla elementów niewystępujących w budynku, np. dźwig / plac zabaw / mansardy, wpisz `nie dotyczy` lub `brak`).
+3. Dla pól `stan_*` stosuj zwięzłą skalę zgodną ze wzorem (np. `dobry`, `zadowalający`, `zły`, `nie dotyczy`, `brak danych`).
+4. Dla pól `opis_*` oraz `podsumowanie_*` wpisuj rzeczowe, konkretne ustalenia z oględzin, transkrypcji i poprzedniego protokołu.
+5. Dla pól `termin_*` wpisz konkretny zalecany termin (np. `bieżący / bez uwag`, `do 6 miesięcy`, `do 12 miesięcy`, `nie dotyczy`).
+6. Pisz wyłącznie po polsku, formalnym językiem inżynierskim.
+
+ZAMROŻONY SZABLON (KONTEKST ZNACZENIA PÓL):
+{blueprint_markdown[:18000]}
+
+WYMAGANE KLUCZE JSON (WYPEŁNIJ WSZYSTKIE):
+{{
+{fields_json_lines}
+}}
+
+--- BIEŻĄCA NOTATKA Z PRZEGLĄDU / OGLĘDZIN ---
+Tytuł notatki: {note.get("title") or "Bez tytułu"}
+Data utworzenia: {created_at_str}
+
+Treść notatki:
+{note.get("content") or "(brak treści)"}
+"""
+    if note.get("raw_transcript"):
+        prompt += f"\n\n--- SUROWA TRANSKRYPCJA Z OGLĘDZIN ---\n{note.get('raw_transcript')[:30000]}\n"
+
+    return prompt
+
+
+def render_blueprint_markdown(
+    blueprint_markdown: str,
+    ai_values: Dict[str, Any],
+    *,
+    protocol_number: str = "",
+    property_address: str = "",
+    cover_photo_url: str = "",
+    inspector_name: str = "",
+    license_number: str = "",
+    inspection_date: str = "",
+    used_sources_meta: Optional[List[Dict[str, Any]]] = None,
+) -> str:
+    """
+    100% deterministycznie podstawia wartości JSON oraz dane formularza i zdjęcia
+    do zamrożonego szablonu użytkownika `blueprint_markdown`.
+    """
+    d = ai_values if isinstance(ai_values, dict) else {}
+    date_pl = _format_polish_date(inspection_date)
+    next_1y = _add_years_polish_date(inspection_date, 1)
+    next_5y = _add_years_polish_date(inspection_date, 5)
+    month_year = _format_polish_month_year(inspection_date)
+    lic_parsed, chamber_parsed = _split_license_and_chamber(license_number)
+
+    # Przygotuj listę zatwierdzonych zdjęć (załączników)
+    photo_sources = [
+        s for s in (used_sources_meta or [])
+        if s.get("category") == "photo" and s.get("url")
+    ]
+
+    # Mapa deterministycznych nadpisań z formularza UI (mają pierwszeństwo nad AI!)
+    overrides: Dict[str, str] = {}
+    if protocol_number.strip():
+        overrides["numer_protokolu"] = protocol_number.strip()
+        overrides["nr_protokolu"] = protocol_number.strip()
+    if property_address.strip():
+        overrides["adres"] = property_address.strip()
+        overrides["adres_obiektu"] = property_address.strip()
+        overrides["nazwa_i_adres_obiektu"] = property_address.strip()
+    if inspector_name.strip():
+        overrides["imie_nazwisko_uprawnionego"] = inspector_name.strip()
+        overrides["kontrolujacy_imie_nazwisko"] = inspector_name.strip()
+    if lic_parsed != "[do uzupełnienia]":
+        overrides["nr_uprawnien"] = lic_parsed
+        overrides["specjalnosc_i_nr_uprawnien"] = lic_parsed
+    if chamber_parsed != "[do uzupełnienia]":
+        overrides["izba_samorzadu_zawodowego"] = chamber_parsed
+        overrides["nr_czlonkowski_izby"] = chamber_parsed
+
+    overrides["data_kontroli"] = date_pl
+    overrides["data_sporzadzenia"] = date_pl
+    overrides["miesiac_rok"] = month_year
+
+    # Domyślne daty kolejnych kontroli (użyte jeśli AI nie podało lepszej)
+    defaults: Dict[str, str] = {
+        "data_nastepnej_kontroli": next_1y,
+        "data_kolejnej_kontroli_rocznej": next_1y,
+        "data_nastepnej_kontroli_5_letniej": next_5y,
+        "data_kolejnej_kontroli_5_letniej": next_5y,
+        "miejscowosc": _extract_city_from_address(property_address or str(d.get("adres") or "")),
+    }
+
+    # Zdjęcie tytułowe
+    alt_cover = property_address.strip() or str(d.get("adres") or "").strip() or "Zdjęcie obiektu"
+    cover_md = f"![{alt_cover}]({cover_photo_url.strip()})" if cover_photo_url.strip() else "[brak zdjęcia tytułowego]"
+    overrides["zdjecie_tytulowe"] = cover_md
+    overrides["miniatura"] = cover_md
+    overrides["zdjecie_obiektu"] = cover_md
+
+    # Sloty galerii zdjęć (zdjecie_1, zdjecie_1_opis, zdjecie_1_odniesienie, ...)
+    for idx in range(1, max(5, len(photo_sources) + 1)):
+        if idx <= len(photo_sources):
+            ps = photo_sources[idx - 1]
+            raw_name = (ps.get("name") or f"Zdjęcie {idx}").strip()
+            clean_cap = re.sub(r"\.[a-zA-Z0-9]{2,5}$", "", raw_name).replace("_", " ").strip()
+            overrides[f"zdjecie_{idx}"] = f"![Fot. {idx}: {clean_cap}]({ps['url']})"
+            defaults[f"zdjecie_{idx}_opis"] = clean_cap
+            defaults[f"zdjecie_{idx}_odniesienie"] = "Dokumentacja z oględzin"
+        else:
+            defaults[f"zdjecie_{idx}"] = "*[miejsce na zdjęcie]*"
+            defaults[f"zdjecie_{idx}_opis"] = "[do uzupełnienia]"
+            defaults[f"zdjecie_{idx}_odniesienie"] = "—"
+
+    def resolve_field(field_name: str, inside_table: bool) -> str:
+        low = field_name.lower()
+        val: Optional[str] = None
+        if low in overrides:
+            val = overrides[low]
+        elif field_name in d and d[field_name] is not None and str(d[field_name]).strip():
+            val = str(d[field_name]).strip()
+        elif low in d and d[low] is not None and str(d[low]).strip():
+            val = str(d[low]).strip()
+        elif low in defaults:
+            val = defaults[low]
+        else:
+            val = "[do uzupełnienia]"
+
+        if inside_table:
+            return _clean_cell(val, "[do uzupełnienia]")
+        return _clean_prose(val, "[do uzupełnienia]")
+
+    # Podstawianie linia po linii (w wierszach tabel Markdown bezpiecznie escapujemy '|')
+    rendered_lines: List[str] = []
+    for line in (blueprint_markdown or "").splitlines():
+        is_table_row = line.lstrip().startswith("|")
+        new_line = PLACEHOLDER_REGEX.sub(
+            lambda m: resolve_field(m.group(1), is_table_row),
+            line,
+        )
+        rendered_lines.append(new_line)
+
+    result = "\n".join(rendered_lines).strip()
+
+    # Jeśli użytkownik miał więcej zatwierdzonych zdjęć niż slotów w szablonie (np. >4), dopisz je na końcu
+    slot_nums = [
+        int(m.group(1))
+        for m in re.finditer(r"\{zdjecie_(\d+)\}", blueprint_markdown or "", flags=re.IGNORECASE)
+    ]
+    max_slot = max(slot_nums) if slot_nums else 0
+    if len(photo_sources) > max_slot:
+        extra_lines = ["", "## DODATKOWA DOKUMENTACJA FOTOGRAFICZNA", ""]
+        for idx, ps in enumerate(photo_sources[max_slot:], start=max_slot + 1):
+            raw_name = (ps.get("name") or f"Zdjęcie {idx}").strip()
+            clean_cap = re.sub(r"\.[a-zA-Z0-9]{2,5}$", "", raw_name).replace("_", " ").strip()
+            extra_lines.append(f"![Fot. {idx}: {clean_cap}]({ps['url']})")
+            extra_lines.append(f"*Fot. {idx}: {clean_cap}*")
+            extra_lines.append("")
+        result = result + "\n" + "\n".join(extra_lines).rstrip()
+
+    return result
+

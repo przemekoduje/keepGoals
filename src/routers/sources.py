@@ -23,7 +23,11 @@ from src.database import get_db
 from src.services.ai_service import get_candidate_gemini_keys
 from src.services.inspection_protocols import INSPECTION_PROTOCOLS, build_protocol_prompt
 from src.services.protocol_renderer import (
+    build_blueprint_fill_json_prompt,
     build_deterministic_building_json_prompt,
+    build_template_blueprint_compiler_prompt,
+    extract_blueprint_fields,
+    render_blueprint_markdown,
     render_standard_building_protocol,
 )
 from src.services.storage_service import (
@@ -258,6 +262,9 @@ def _serialize_source(doc_id: str, data: Dict[str, Any], scope: str) -> Dict[str
         "include_in_ai": bool(data.get("include_in_ai", True)),
         "template_for_type": data.get("template_for_type") or None,
         "has_extracted_text": bool(data.get("extracted_text")),
+        "has_blueprint": bool(data.get("blueprint_markdown")),
+        "blueprint_fields_count": len(data.get("blueprint_fields") or []),
+        "blueprint_markdown": data.get("blueprint_markdown") or None,
         "created_at": _serialize_dt(data.get("created_at")),
     }
 
@@ -291,12 +298,14 @@ def get_sources_for_note(db, uid: str, note_id: str) -> tuple[List[Dict[str, Any
     for doc in _get_note_sources_ref(db, uid, note_id).stream():
         d = doc.to_dict() or {}
         d["_id"] = doc.id
+        d["_scope"] = "note"
         note_sources.append(d)
 
     global_templates: List[Dict[str, Any]] = []
     for doc in _get_global_templates_ref(db, uid).stream():
         d = doc.to_dict() or {}
         d["_id"] = doc.id
+        d["_scope"] = "global_template"
         global_templates.append(d)
 
     def sort_key(item: Dict[str, Any]) -> str:
@@ -371,6 +380,7 @@ class SourceUpdateRequest(BaseModel):
     name: Optional[str] = None
     scope: Optional[str] = None  # note | global_template
     template_for_type: Optional[str] = None  # "" clears to all types
+    blueprint_markdown: Optional[str] = None
 
 
 class GenerateDocumentRequest(BaseModel):
@@ -629,6 +639,15 @@ def update_note_source(
         updates["template_for_type"] = (
             req.template_for_type if req.template_for_type in INSPECTION_PROTOCOLS else None
         )
+    if req.blueprint_markdown is not None:
+        bp_text = req.blueprint_markdown.strip()
+        if bp_text:
+            updates["blueprint_markdown"] = bp_text
+            updates["blueprint_fields"] = extract_blueprint_fields(bp_text)
+            updates["blueprint_compiled_at"] = datetime.now(timezone.utc)
+        else:
+            updates["blueprint_markdown"] = None
+            updates["blueprint_fields"] = []
 
     target_scope = req.scope if req.scope in ("note", "global_template") else current_scope
     merged = {**data, **updates}
@@ -647,6 +666,116 @@ def update_note_source(
     if updates:
         doc_ref.update(updates)
     return _serialize_source(source_id, merged, current_scope)
+
+
+def _compile_and_save_source_blueprint(
+    db,
+    uid: str,
+    note_id: str,
+    source_id: str,
+    source_data: Dict[str, Any],
+    scope: str,
+) -> Dict[str, Any]:
+    """
+    Jednorazowo kompiluje plik wzoru użytkownika (PDF / DOCX / TXT / obraz)
+    do zamrożonego szablonu Markdown ze znacznikami `{klucz}` i zapisuje go w Firestore.
+    """
+    name = source_data.get("name") or "Wzór"
+    mime = (source_data.get("mime_type") or "application/octet-stream").split(";")[0].strip().lower()
+    extracted_text = (source_data.get("extracted_text") or "").strip()
+
+    parts: List[Dict[str, Any]] = [
+        {"text": build_template_blueprint_compiler_prompt(name)}
+    ]
+
+    if extracted_text:
+        parts.append(
+            {
+                "text": f"\n--- TREŚĆ WZORU ({name}) ---\n{extracted_text[:45000]}\n"
+            }
+        )
+    else:
+        raw_bytes = download_source_bytes(source_data.get("blob_path"), source_data.get("url"))
+        if not raw_bytes:
+            raise RuntimeError(f"Nie udało się pobrać pliku wzoru '{name}' z magazynu.")
+        is_pdf = mime == "application/pdf" or name.lower().endswith(".pdf")
+        effective_mime = "application/pdf" if is_pdf else (mime if mime.startswith("image/") else "image/jpeg")
+        if len(raw_bytes) <= MAX_INLINE_FILE_BYTES:
+            parts.append(
+                {
+                    "inline_data": {
+                        "mime_type": effective_mime,
+                        "data": base64.b64encode(raw_bytes).decode("utf-8"),
+                    }
+                }
+            )
+        else:
+            candidate_keys = get_candidate_gemini_keys()
+            file_uri = None
+            for k in candidate_keys:
+                file_uri = _upload_to_gemini_files_api(k, raw_bytes, effective_mime, name)
+                if file_uri:
+                    break
+            if not file_uri:
+                raise RuntimeError(f"Nie udało się wgrać dużego pliku wzoru '{name}' do Gemini Files API.")
+            parts.append(
+                {
+                    "file_data": {
+                        "mime_type": effective_mime,
+                        "file_uri": file_uri,
+                    }
+                }
+            )
+
+    blueprint_md, model_used = _call_gemini_multimodal_generate(parts, temperature=0.0)
+    fields = extract_blueprint_fields(blueprint_md)
+
+    now = datetime.now(timezone.utc)
+    updates = {
+        "blueprint_markdown": blueprint_md,
+        "blueprint_fields": fields,
+        "blueprint_compiled_at": now,
+        "blueprint_model": model_used,
+    }
+    col_ref = (
+        _get_global_templates_ref(db, uid)
+        if scope == "global_template"
+        else _get_note_sources_ref(db, uid, note_id)
+    )
+    col_ref.document(source_id).update(updates)
+    return {**source_data, **updates}
+
+
+@router.post("/{note_id}/sources/{source_id}/compile-blueprint")
+def compile_source_blueprint_endpoint(
+    note_id: str,
+    source_id: str,
+    scope: str = Query(default="note"),
+    user: dict = Depends(verify_token),
+    db=Depends(get_db),
+):
+    """
+    Ręcznie kompiluje (lub przekompilowuje) wybrany plik wzoru użytkownika
+    do zamrożonego szablonu Markdown ze znacznikami `{klucz}`.
+    """
+    uid = user["uid"]
+    col_ref = (
+        _get_global_templates_ref(db, uid)
+        if scope == "global_template"
+        else _get_note_sources_ref(db, uid, note_id)
+    )
+    snap = col_ref.document(source_id).get()
+    if not snap.exists:
+        raise HTTPException(status_code=404, detail="Plik źródłowy nie został znaleziony.")
+
+    try:
+        updated = _compile_and_save_source_blueprint(
+            db, uid, note_id, source_id, snap.to_dict() or {}, scope
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Błąd kompilacji wzoru: {e}")
+
+    return _serialize_source(source_id, updated, scope)
 
 
 @router.delete("/{note_id}/sources/{source_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -676,7 +805,11 @@ def delete_note_source(
 # ─── Final AI Document Generator Endpoints ────────────────────────────────────
 
 
-def _call_gemini_multimodal_generate(parts: List[Dict[str, Any]], uploaded_file_names_by_key: Optional[Dict[str, List[str]]] = None) -> tuple[str, str]:
+def _call_gemini_multimodal_generate(
+    parts: List[Dict[str, Any]],
+    uploaded_file_names_by_key: Optional[Dict[str, List[str]]] = None,
+    temperature: float = 0.25,
+) -> tuple[str, str]:
     """
     Wywołuje natywne Gemini REST generateContent (wspiera natywnie PDF, obrazy i długi output).
     Zwraca (wygenerowany_tekst, użyty_model).
@@ -706,7 +839,7 @@ def _call_gemini_multimodal_generate(parts: List[Dict[str, Any]], uploaded_file_
                     payload = {
                         "contents": [{"role": "user", "parts": parts}],
                         "generationConfig": {
-                            "temperature": 0.25,
+                            "temperature": temperature,
                             "maxOutputTokens": 16384,
                         },
                     }
@@ -825,12 +958,40 @@ def generate_final_document(
         )
     ]
 
-    template_names = [
-        s.get("name", "Wzór")
-        for s in all_selected
+    template_sources = [
+        s for s in all_selected
         if s.get("category") == "template"
     ]
-    has_template = len(template_names) > 0
+    template_names = [s.get("name", "Wzór") for s in template_sources]
+    has_template = len(template_sources) > 0
+    primary_template = template_sources[0] if template_sources else None
+
+    # Jeśli użytkownik załączył własny wzór, automatycznie zamroź go (jednorazowo) jako Blueprint
+    active_blueprint_md = ""
+    active_blueprint_fields: List[str] = []
+    if primary_template is not None:
+        bp_md = (primary_template.get("blueprint_markdown") or "").strip()
+        if not bp_md:
+            try:
+                compiled = _compile_and_save_source_blueprint(
+                    db,
+                    uid,
+                    note_id,
+                    primary_template["_id"],
+                    primary_template,
+                    primary_template.get("_scope") or "note",
+                )
+                bp_md = (compiled.get("blueprint_markdown") or "").strip()
+            except Exception as bp_err:
+                print(f"[Sources Blueprint] Ostrzeżenie kompilacji wzoru ({primary_template.get('name')}): {bp_err}")
+                bp_md = ""
+        if bp_md:
+            bp_fields = extract_blueprint_fields(bp_md)
+            if bp_fields:
+                active_blueprint_md = bp_md
+                active_blueprint_fields = bp_fields
+
+    use_user_blueprint = bool(active_blueprint_md and active_blueprint_fields)
 
     source_manifest_lines = []
     used_sources_meta = []
@@ -854,7 +1015,25 @@ def generate_final_document(
         and not has_template
     )
 
-    if use_deterministic_standard:
+    if use_user_blueprint and primary_template is not None:
+        base_prompt = build_blueprint_fill_json_prompt(
+            template_name=primary_template.get("name") or "Wzór użytkownika",
+            blueprint_markdown=active_blueprint_md,
+            blueprint_fields=active_blueprint_fields,
+            note=note,
+            protocol_type_label=DOCUMENT_TYPES[req.document_type]["label"],
+            inspector_name=req.inspector_name or "",
+            license_number=req.license_number or "",
+            inspection_date=req.inspection_date or "",
+            property_address=req.property_address or "",
+            protocol_number=(req.protocol_number or "").strip(),
+            device_info=req.device_info or "",
+            extra_param=req.extra_param or "",
+            custom_instructions=req.custom_instructions or "",
+            source_manifest_lines=source_manifest_lines,
+            created_at_str=_serialize_dt(note.get("created_at")),
+        )
+    elif use_deterministic_standard:
         base_prompt = build_deterministic_building_json_prompt(
             protocol_type=req.document_type,
             note=note,
@@ -895,6 +1074,9 @@ def generate_final_document(
     files_api_key = candidate_keys[-1] if candidate_keys else ""
 
     for s in all_selected:
+        # Gdy korzystamy z zamrożonego Blueprintu użytkownika, nie wysyłamy już ciężkiego PDF-a samego wzoru
+        if use_user_blueprint and primary_template is not None and s["_id"] == primary_template["_id"]:
+            continue
         cat = s.get("category") or "other"
         cat_label = CATEGORY_LABELS_PL.get(cat, "Załącznik")
         name = s.get("name") or "Plik"
@@ -972,7 +1154,22 @@ def generate_final_document(
     proto_num = (req.protocol_number or "").strip()
 
     try:
-        if use_deterministic_standard:
+        if use_user_blueprint:
+            parsed_json, model_used = _call_gemini_json(
+                parts, max_output_tokens=16384, temperature=0.0
+            )
+            generated_md = render_blueprint_markdown(
+                active_blueprint_md,
+                parsed_json if isinstance(parsed_json, dict) else {},
+                protocol_number=proto_num,
+                property_address=req.property_address or "",
+                cover_photo_url=cover_url,
+                inspector_name=req.inspector_name or "",
+                license_number=req.license_number or "",
+                inspection_date=req.inspection_date or "",
+                used_sources_meta=used_sources_meta,
+            )
+        elif use_deterministic_standard:
             parsed_json, model_used = _call_gemini_json(
                 parts, max_output_tokens=16384, temperature=0.0
             )

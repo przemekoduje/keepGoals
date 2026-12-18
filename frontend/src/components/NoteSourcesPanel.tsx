@@ -18,6 +18,8 @@ import {
   ClipboardCheck,
   Camera,
   X,
+  Lock,
+  RefreshCw,
 } from "lucide-react";
 import {
   uploadLiveInspectionPhoto,
@@ -72,6 +74,8 @@ interface NoteSourcesPanelProps {
   ) => Promise<void>;
   onToggleScope: (source: NoteSourceFile) => Promise<void>;
   onDeleteSource: (source: NoteSourceFile) => Promise<void>;
+  onCompileBlueprint?: (source: NoteSourceFile) => Promise<NoteSourceFile | void>;
+  onSaveBlueprint?: (source: NoteSourceFile, markdown: string) => Promise<NoteSourceFile | void>;
   onPreviewImage: (src: string, alt?: string) => void;
   // Document generator
   selectedProtocolType: InspectionProtocolType;
@@ -162,6 +166,8 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
   onChangeTemplateTarget,
   onToggleScope,
   onDeleteSource,
+  onCompileBlueprint,
+  onSaveBlueprint,
   onPreviewImage,
   selectedProtocolType,
   onChangeProtocolType,
@@ -194,6 +200,11 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
   const [coverPhotoUrl, setCoverPhotoUrl] = useState("");
   const [isUploadingCoverPhoto, setIsUploadingCoverPhoto] = useState(false);
   const [coverPhotoError, setCoverPhotoError] = useState<string | null>(null);
+  const [compilingSourceId, setCompilingSourceId] = useState<string | null>(null);
+  const [blueprintModalSource, setBlueprintModalSource] = useState<NoteSourceFile | null>(null);
+  const [blueprintDraft, setBlueprintDraft] = useState("");
+  const [isSavingBlueprint, setIsSavingBlueprint] = useState(false);
+  const [blueprintModalError, setBlueprintModalError] = useState<string | null>(null);
   const [inspectionDate, setInspectionDate] = useState(
     new Date().toISOString().slice(0, 10)
   );
@@ -484,32 +495,94 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
               </div>
             </div>
 
-            {/* Template-to-protocol binding dropdown */}
+            {/* Template-to-protocol binding dropdown & Frozen Blueprint controls */}
             {isTemplate && (
-              <div className="mt-1.5 flex items-center gap-1">
-                <span className="text-[10px] text-neutral-400 shrink-0">Dla:</span>
-                <select
-                  value={source.template_for_type || ""}
-                  onChange={(e) =>
-                    onChangeTemplateTarget(
-                      source,
-                      e.target.value as InspectionProtocolType | ""
-                    )
-                  }
-                  className={`text-[10px] rounded px-1.5 py-0.5 border outline-none cursor-pointer flex-1 min-w-0 truncate ${
-                    source.template_for_type === selectedProtocolType
-                      ? "bg-[#20808D]/10 border-[#20808D]/40 text-[#20808D] dark:text-[#2AB3C6] font-medium"
-                      : "bg-neutral-50 dark:bg-neutral-900 border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300"
-                  }`}
-                  title="Przypisz wzór do konkretnego typu przeglądu"
-                >
-                  <option value="">Wszystkie typy</option>
-                  {INSPECTION_PROTOCOL_LIST.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.shortLabel}
-                    </option>
-                  ))}
-                </select>
+              <div className="mt-1.5 space-y-1.5">
+                <div className="flex items-center gap-1">
+                  <span className="text-[10px] text-neutral-400 shrink-0">Dla:</span>
+                  <select
+                    value={source.template_for_type || ""}
+                    onChange={(e) =>
+                      onChangeTemplateTarget(
+                        source,
+                        e.target.value as InspectionProtocolType | ""
+                      )
+                    }
+                    className={`text-[10px] rounded px-1.5 py-0.5 border outline-none cursor-pointer flex-1 min-w-0 truncate ${
+                      source.template_for_type === selectedProtocolType
+                        ? "bg-[#20808D]/10 border-[#20808D]/40 text-[#20808D] dark:text-[#2AB3C6] font-medium"
+                        : "bg-neutral-50 dark:bg-neutral-900 border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300"
+                    }`}
+                    title="Przypisz wzór do konkretnego typu przeglądu"
+                  >
+                    <option value="">Wszystkie typy</option>
+                    {INSPECTION_PROTOCOL_LIST.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.shortLabel}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Frozen Blueprint status & trigger */}
+                {onCompileBlueprint && (
+                  <div className="flex items-center justify-between gap-1">
+                    {source.has_blueprint ? (
+                      <>
+                        <span
+                          className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700 dark:text-emerald-400"
+                          title="Układ tego wzoru jest zamrożony — każdy protokół będzie w 100% powtarzalny"
+                        >
+                          <Lock className="w-2.5 h-2.5" />
+                          <span>Zamrożony ({source.blueprint_fields_count || 0} pól)</span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBlueprintModalSource(source);
+                            setBlueprintDraft(source.blueprint_markdown || "");
+                            setBlueprintModalError(null);
+                          }}
+                          className="text-[10px] font-medium text-[#20808D] hover:underline cursor-pointer"
+                        >
+                          Podgląd / Edytuj
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={compilingSourceId === source.id}
+                        onClick={async () => {
+                          setCompilingSourceId(source.id);
+                          try {
+                            const updated = await onCompileBlueprint(source);
+                            if (updated && updated.blueprint_markdown) {
+                              setBlueprintModalSource(updated);
+                              setBlueprintDraft(updated.blueprint_markdown);
+                              setBlueprintModalError(null);
+                            }
+                          } finally {
+                            setCompilingSourceId(null);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#20808D] hover:underline cursor-pointer disabled:opacity-50"
+                        title="Zamroź układ tego wzoru raz, aby każdy kolejny protokół był w 100% powtarzalny (wykonuje się też automatycznie przy 1. generowaniu)"
+                      >
+                        {compilingSourceId === source.id ? (
+                          <>
+                            <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                            <span>Zamrażanie układu...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Lock className="w-2.5 h-2.5" />
+                            <span>Zamroź i zatwierdź układ wzoru</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1020,6 +1093,126 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
           </div>
         )}
       </div>
+
+      {/* Modal podglądu / zatwierdzenia zamrożonego szablonu (Blueprint) */}
+      {blueprintModalSource && (
+        <div
+          className="fixed inset-0 z-[70] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => !isSavingBlueprint && setBlueprintModalSource(null)}
+        >
+          <div
+            className="w-full max-w-3xl max-h-[88vh] bg-white dark:bg-[#1D1E1E] rounded-2xl border border-neutral-200 dark:border-neutral-700 shadow-2xl flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <Lock className="w-4 h-4 text-[#20808D] shrink-0" />
+                  <h3 className="text-sm font-bold text-neutral-900 dark:text-white truncate">
+                    Zamrożony układ wzoru: {blueprintModalSource.name}
+                  </h3>
+                </div>
+                <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-0.5">
+                  Każdy protokół generowany z tego wzoru będzie w 100% odtwarzał ten układ — AI wypełni wyłącznie pola w nawiasach {"{...}"}.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBlueprintModalSource(null)}
+                className="p-1.5 rounded-lg text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 flex-1 overflow-y-auto space-y-2">
+              {blueprintModalError && (
+                <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300">
+                  {blueprintModalError}
+                </div>
+              )}
+              <textarea
+                rows={18}
+                value={blueprintDraft}
+                onChange={(e) => setBlueprintDraft(e.target.value)}
+                className="w-full p-3 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 text-xs font-mono leading-relaxed text-neutral-800 dark:text-neutral-100 outline-none focus:border-[#20808D] resize-y"
+              />
+            </div>
+
+            <div className="px-5 py-3 border-t border-neutral-200 dark:border-neutral-800 flex items-center justify-between gap-2 bg-neutral-50/70 dark:bg-neutral-900/40">
+              {onCompileBlueprint ? (
+                <button
+                  type="button"
+                  disabled={compilingSourceId === blueprintModalSource.id || isSavingBlueprint}
+                  onClick={async () => {
+                    setCompilingSourceId(blueprintModalSource.id);
+                    setBlueprintModalError(null);
+                    try {
+                      const updated = await onCompileBlueprint(blueprintModalSource);
+                      if (updated) {
+                        setBlueprintModalSource(updated);
+                        setBlueprintDraft(updated.blueprint_markdown || "");
+                      }
+                    } catch (err: any) {
+                      setBlueprintModalError(err?.message || "Nie udało się przekompilować wzoru.");
+                    } finally {
+                      setCompilingSourceId(null);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:border-[#20808D] cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${compilingSourceId === blueprintModalSource.id ? "animate-spin" : ""}`} />
+                  <span>Przekompiluj z oryginalnego pliku</span>
+                </button>
+              ) : (
+                <div />
+              )}
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setBlueprintModalSource(null)}
+                  disabled={isSavingBlueprint}
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200 cursor-pointer"
+                >
+                  Zamknij
+                </button>
+                {onSaveBlueprint && (
+                  <button
+                    type="button"
+                    disabled={isSavingBlueprint || !blueprintDraft.trim()}
+                    onClick={async () => {
+                      setIsSavingBlueprint(true);
+                      setBlueprintModalError(null);
+                      try {
+                        await onSaveBlueprint(blueprintModalSource, blueprintDraft);
+                        setBlueprintModalSource(null);
+                      } catch (err: any) {
+                        setBlueprintModalError(err?.message || "Nie udało się zapisać szablonu.");
+                      } finally {
+                        setIsSavingBlueprint(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-[#20808D] hover:bg-[#1a6b76] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    {isSavingBlueprint ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Zapisywanie...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Zatwierdź układ wzoru</span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -64,6 +64,7 @@ import {
   fetchNoteSources,
   uploadNoteSourceFile,
   updateNoteSourceFile,
+  compileNoteSourceBlueprint,
   deleteNoteSourceFile,
   fetchGeneratedDocuments,
   generateFinalDocument,
@@ -489,6 +490,34 @@ export const NoteModal: React.FC<NoteModalProps> = ({
     } catch (err) {
       console.error("Błąd usuwania źródła:", err);
     }
+  };
+
+  const handleCompileSourceBlueprint = async (source: NoteSourceFile) => {
+    setUploadError(null);
+    try {
+      const updated = await compileNoteSourceBlueprint(note.id, source.id, source.scope);
+      if (updated.scope === "global_template") {
+        setGlobalTemplates((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      } else {
+        setNoteSources((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+      }
+      return updated;
+    } catch (err: any) {
+      setUploadError(err?.message || "Nie udało się zamrozić układu wzoru.");
+      throw err;
+    }
+  };
+
+  const handleSaveSourceBlueprint = async (source: NoteSourceFile, markdown: string) => {
+    const updated = await updateNoteSourceFile(note.id, source.id, source.scope, {
+      blueprint_markdown: markdown,
+    });
+    if (updated.scope === "global_template") {
+      setGlobalTemplates((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+    } else {
+      setNoteSources((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+    }
+    return updated;
   };
 
   const handleGenerateProtocol = async (options: GenerateProtocolOptions) => {
@@ -1071,6 +1100,8 @@ export const NoteModal: React.FC<NoteModalProps> = ({
             onChangeTemplateTarget={handleChangeTemplateTarget}
             onToggleScope={handleToggleSourceScope}
             onDeleteSource={handleDeleteSourceFile}
+            onCompileBlueprint={handleCompileSourceBlueprint}
+            onSaveBlueprint={handleSaveSourceBlueprint}
             onPreviewImage={openLightboxBySrc}
             selectedProtocolType={selectedProtocolType}
             onChangeProtocolType={setSelectedProtocolType}
@@ -1774,6 +1805,8 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                   onChangeTemplateTarget={handleChangeTemplateTarget}
                   onToggleScope={handleToggleSourceScope}
                   onDeleteSource={handleDeleteSourceFile}
+                  onCompileBlueprint={handleCompileSourceBlueprint}
+                  onSaveBlueprint={handleSaveSourceBlueprint}
                   onPreviewImage={openLightboxBySrc}
                   selectedProtocolType={selectedProtocolType}
                   onChangeProtocolType={setSelectedProtocolType}

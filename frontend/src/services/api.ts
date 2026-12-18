@@ -1194,6 +1194,9 @@ export interface NoteSourceFile {
   include_in_ai: boolean;
   template_for_type?: InspectionProtocolType | null;
   has_extracted_text?: boolean;
+  has_blueprint?: boolean;
+  blueprint_fields_count?: number;
+  blueprint_markdown?: string | null;
   created_at: string;
 }
 
@@ -1343,6 +1346,7 @@ export async function updateNoteSourceFile(
     name?: string;
     scope?: SourceScope;
     template_for_type?: InspectionProtocolType | "";
+    blueprint_markdown?: string;
   }
 ): Promise<NoteSourceFile> {
   const headers = await getAuthHeaders();
@@ -1356,6 +1360,30 @@ export async function updateNoteSourceFile(
   );
   if (!response.ok) {
     throw new Error(`Błąd aktualizacji pliku źródłowego (${response.status})`);
+  }
+  return response.json();
+}
+
+export async function compileNoteSourceBlueprint(
+  noteId: string,
+  sourceId: string,
+  scope: SourceScope
+): Promise<NoteSourceFile> {
+  const headers = await getAuthHeaders();
+  const response = await fetch(
+    `${API_URL}/api/v1/notes/${noteId}/sources/${sourceId}/compile-blueprint?scope=${encodeURIComponent(scope)}`,
+    {
+      method: "POST",
+      headers,
+    }
+  );
+  if (!response.ok) {
+    let detail = `Błąd zamrażania układu wzoru (${response.status})`;
+    try {
+      const errData = await response.json();
+      if (errData?.detail) detail = typeof errData.detail === "string" ? errData.detail : detail;
+    } catch {}
+    throw new Error(detail);
   }
   return response.json();
 }
