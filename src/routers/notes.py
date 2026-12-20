@@ -898,6 +898,66 @@ def send_note_to_agentos(
             images.append({"name": p_name, "url": p_url})
         seen_urls.add(p_url)
 
+    # Jeśli notatka ma wygenerowany protokół (szczególnie odbiór / przegląd techniczny mieszkania),
+    # dołącz jego opis, walory położenia, gotowy szkic oferty oraz załączone zdjęcia do transferu AgentOS!
+    try:
+        gen_docs_ref = get_notes_ref(db, uid).document(note_id).collection("generated_documents")
+        gen_docs = []
+        for snap in gen_docs_ref.stream():
+            d = snap.to_dict() or {}
+            gen_docs.append(d)
+        if gen_docs:
+            # Preferuj najnowszy protokół odbioru mieszkania, w przeciwnym razie najnowszy dowolny protokół
+            def _doc_sort_key(doc_item):
+                is_apt = 1 if doc_item.get("document_type") == "apartment_handover_inspection" else 0
+                dt = doc_item.get("updated_at") or doc_item.get("created_at")
+                dt_str = dt.isoformat() if hasattr(dt, "isoformat") else str(dt or "")
+                return (is_apt, dt_str)
+
+            gen_docs.sort(key=_doc_sort_key, reverse=True)
+            best_doc = gen_docs[0]
+
+            # 1) Dołącz zdjęcie tytułowe, wyrenderowany rzut mieszkania i załączniki fotograficzne z protokołu (bez duplikatów)
+            doc_cover = (best_doc.get("cover_photo_url") or "").strip()
+            if doc_cover and doc_cover not in seen_urls and (doc_cover.startswith("http://") or doc_cover.startswith("https://")):
+                images.insert(0, {"name": best_doc.get("title") or "Zdjecie_glowne_mieszkania", "url": doc_cover})
+                seen_urls.add(doc_cover)
+
+            fp_obj = best_doc.get("floor_plan")
+            if isinstance(fp_obj, dict):
+                fp_visual_url = (fp_obj.get("rendered_image_url") or "").strip()
+                if fp_visual_url and fp_visual_url not in seen_urls and (fp_visual_url.startswith("http://") or fp_visual_url.startswith("https://")):
+                    images.append({"name": "Rzut_mieszkania_AI", "url": fp_visual_url})
+                    seen_urls.add(fp_visual_url)
+
+            for idx_att, att in enumerate(best_doc.get("attachments") or [], start=1):
+                if not isinstance(att, dict):
+                    continue
+                att_url = (att.get("url") or "").strip()
+                if not att_url or att_url in seen_urls:
+                    continue
+                if att_url.startswith("http://") or att_url.startswith("https://"):
+                    images.append({
+                        "name": (att.get("caption") or f"zdjecie_protokolu_{idx_att}").strip(),
+                        "url": att_url,
+                    })
+                    seen_urls.add(att_url)
+
+            # 2) Dołącz oczyszczoną treść protokołu odbioru mieszkania (opis + stan techniczny + walory położenia + szkic oferty)
+            if best_doc.get("document_type") == "apartment_handover_inspection":
+                proto_md = (best_doc.get("content") or "").strip()
+                if proto_md:
+                    # Usuń znaczniki obrazków Markdown z treści (obrazy lecą osobno w payload["images"])
+                    proto_clean = re.sub(r"!\[[^\]]*\]\([^)]+\)", "", proto_md).strip()
+                    if proto_clean:
+                        clean_content = (
+                            f"{clean_content}\n\n"
+                            f"=== PROTOKÓŁ ODBIORU MIESZKANIA, WALORY POŁOŻENIA I SZKIC OFERTY ===\n"
+                            f"{proto_clean[:25000]}"
+                        ).strip()
+    except Exception as e:
+        print(f"[AgentOS Export] Ostrzeżenie przy dołączaniu danych z wygenerowanego protokołu: {e}")
+
     # Rozwiązanie głównego medium (wideo lub audio)
     media_url = note.get("media_url") or None
     media_type = note.get("media_type") or None

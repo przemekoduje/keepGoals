@@ -33,6 +33,7 @@ import {
   getProtocolMeta,
 } from "../services/inspectionTemplate";
 import type { DocumentHeading } from "./MarkdownRenderer";
+import { GoogleDriveImportModal } from "./GoogleDriveImportModal";
 
 export const CATEGORY_OPTIONS: { value: SourceCategory; label: string; short: string }[] = [
   { value: "previous_protocol", label: "Poprzedni protokół", short: "Poprz. protokół" },
@@ -185,6 +186,7 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
   const coverPhotoInputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [uploadAsGlobalTemplate, setUploadAsGlobalTemplate] = useState(false);
+  const [showGoogleDriveModal, setShowGoogleDriveModal] = useState(false);
   const [showGenOptions, setShowGenOptions] = useState(true);
   const [showToc, setShowToc] = useState(true);
 
@@ -348,10 +350,17 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
         </div>
       );
     }
-    if (name.endsWith(".docx") || name.endsWith(".doc") || name.endsWith(".csv")) {
+    if (name.endsWith(".xlsx") || name.endsWith(".xls") || name.endsWith(".csv") || mime.includes("spreadsheetml")) {
+      return (
+        <div className="w-7 h-7 rounded-md bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+          <FileSpreadsheet className="w-3.5 h-3.5" />
+        </div>
+      );
+    }
+    if (name.endsWith(".docx") || name.endsWith(".doc")) {
       return (
         <div className="w-7 h-7 rounded-md bg-blue-500/10 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
-          <FileSpreadsheet className="w-3.5 h-3.5" />
+          <FileText className="w-3.5 h-3.5" />
         </div>
       );
     }
@@ -372,10 +381,10 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
     return (
       <div
         key={`${source.scope}-${source.id}`}
-        className={`group rounded-xl border px-2.5 py-2 transition-colors ${
+        className={`group rounded-2xl border px-3 py-2.5 transition-colors ${
           source.include_in_ai && applicable
-            ? "bg-white dark:bg-[#1D1E1E] border-neutral-200/90 dark:border-neutral-800"
-            : "bg-neutral-50/60 dark:bg-neutral-900/30 border-neutral-200/50 dark:border-neutral-800/50 opacity-55"
+            ? "bg-ws-surface-low dark:bg-neutral-900/60 border-ws-outline-variant/70 dark:border-neutral-800"
+            : "bg-ws-surface-low/40 dark:bg-neutral-900/30 border-ws-outline-variant/40 dark:border-neutral-800/50 opacity-55"
         }`}
         title={
           !applicable
@@ -390,8 +399,8 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
             onClick={() => onToggleInclude(source)}
             className={`mt-1 w-4 h-4 rounded-[4px] border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
               source.include_in_ai
-                ? "bg-[#20808D] border-[#20808D] text-white"
-                : "bg-white dark:bg-neutral-900 border-neutral-300 dark:border-neutral-600 hover:border-[#20808D]"
+                ? "bg-ws-primary border-ws-primary text-white"
+                : "bg-ws-surface-lowest dark:bg-neutral-900 border-ws-outline-variant dark:border-neutral-600 hover:border-ws-primary"
             }`}
             title={
               source.include_in_ai
@@ -429,7 +438,7 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
                   window.open(source.url, "_blank", "noopener,noreferrer");
                 }
               }}
-              className="block w-full text-left text-xs font-medium text-neutral-800 dark:text-neutral-100 hover:text-[#20808D] truncate cursor-pointer"
+              className="block w-full text-left text-xs font-medium text-ws-on-surface dark:text-neutral-100 hover:text-ws-primary truncate cursor-pointer"
               title={source.name}
             >
               {source.name}
@@ -439,7 +448,7 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
               <select
                 value={source.category}
                 onChange={(e) => onChangeCategory(source, e.target.value as SourceCategory)}
-                className="text-[11px] bg-neutral-100 dark:bg-neutral-800/90 text-neutral-600 dark:text-neutral-300 rounded-md px-1.5 py-0.5 border-none outline-none cursor-pointer max-w-[120px] truncate"
+                className="text-[11px] bg-ws-surface-container dark:bg-neutral-800/90 text-ws-on-surface-variant dark:text-neutral-300 rounded-full px-2 py-0.5 border-none outline-none cursor-pointer max-w-[125px] truncate"
                 title="Rola pliku dla AI"
               >
                 {CATEGORY_OPTIONS.map((opt) => (
@@ -451,17 +460,17 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
 
               <div className="flex items-center gap-0.5 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
                 {source.size_bytes > 0 && (
-                  <span className="text-[10px] text-neutral-400 mr-1 hidden xl:inline">
+                  <span className="text-[10px] font-wsmono text-ws-outline mr-1 hidden xl:inline tabular-nums">
                     {formatBytes(source.size_bytes)}
                   </span>
                 )}
                 <button
                   type="button"
                   onClick={() => onToggleScope(source)}
-                  className={`p-1 rounded hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer ${
+                  className={`p-1 rounded-full hover:bg-ws-surface-container dark:hover:bg-neutral-800 transition-colors cursor-pointer ${
                     source.scope === "global_template"
-                      ? "text-[#20808D]"
-                      : "text-neutral-400 hover:text-[#20808D]"
+                      ? "text-ws-primary"
+                      : "text-ws-outline hover:text-ws-primary"
                   }`}
                   title={
                     source.scope === "global_template"
@@ -508,10 +517,10 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
                         e.target.value as InspectionProtocolType | ""
                       )
                     }
-                    className={`text-[10px] rounded px-1.5 py-0.5 border outline-none cursor-pointer flex-1 min-w-0 truncate ${
+                    className={`text-[10px] rounded-full px-2 py-0.5 border outline-none cursor-pointer flex-1 min-w-0 truncate ${
                       source.template_for_type === selectedProtocolType
-                        ? "bg-[#20808D]/10 border-[#20808D]/40 text-[#20808D] dark:text-[#2AB3C6] font-medium"
-                        : "bg-neutral-50 dark:bg-neutral-900 border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300"
+                        ? "bg-ws-primary-container border-ws-primary/30 text-ws-on-primary-container dark:bg-[#005BBF]/25 dark:text-blue-200 font-medium"
+                        : "bg-ws-surface-lowest dark:bg-neutral-900 border-ws-outline-variant dark:border-neutral-700 text-ws-on-surface-variant dark:text-neutral-300"
                     }`}
                     title="Przypisz wzór do konkretnego typu przeglądu"
                   >
@@ -530,7 +539,7 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
                     {source.has_blueprint ? (
                       <>
                         <span
-                          className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700 dark:text-emerald-400"
+                          className="inline-flex items-center gap-1 text-[10px] font-semibold text-ws-success dark:text-emerald-400"
                           title="Układ tego wzoru jest zamrożony — każdy protokół będzie w 100% powtarzalny"
                         >
                           <Lock className="w-2.5 h-2.5" />
@@ -543,7 +552,7 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
                             setBlueprintDraft(source.blueprint_markdown || "");
                             setBlueprintModalError(null);
                           }}
-                          className="text-[10px] font-medium text-[#20808D] hover:underline cursor-pointer"
+                          className="text-[10px] font-medium text-ws-primary hover:underline cursor-pointer"
                         >
                           Podgląd / Edytuj
                         </button>
@@ -565,7 +574,7 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
                             setCompilingSourceId(null);
                           }
                         }}
-                        className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#20808D] hover:underline cursor-pointer disabled:opacity-50"
+                        className="inline-flex items-center gap-1 text-[10px] font-semibold text-ws-primary hover:underline cursor-pointer disabled:opacity-50"
                         title="Zamroź układ tego wzoru raz, aby każdy kolejny protokół był w 100% powtarzalny (wykonuje się też automatycznie przy 1. generowaniu)"
                       >
                         {compilingSourceId === source.id ? (
@@ -592,18 +601,18 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
   };
 
   return (
-    <div className="flex flex-col h-full text-neutral-800 dark:text-neutral-100">
-      <div className="flex-1 overflow-y-auto p-4 space-y-5">
+    <div className="flex flex-col h-full text-ws-on-surface dark:text-neutral-100 font-body">
+      <div className="flex-1 overflow-y-auto p-5 space-y-6">
         {/* SECTION 1: SOURCES FOR AI */}
-        <section className="space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5">
-              <FolderOpen className="w-3.5 h-3.5 text-[#20808D]" />
-              <h2 className="text-[11px] font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+        <section className="space-y-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <FolderOpen className="w-[18px] h-[18px] text-ws-primary" />
+              <h2 className="font-headline text-base font-semibold text-ws-on-surface dark:text-neutral-100">
                 Źródła dla AI
               </h2>
             </div>
-            <span className="text-[11px] font-medium text-neutral-400">
+            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-ws-surface-container dark:bg-neutral-800 text-ws-on-surface-variant dark:text-neutral-300 text-xs font-medium tabular-nums">
               {totalSelectedSources} aktyw.
             </span>
           </div>
@@ -617,66 +626,78 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
             onDragLeave={() => setIsDragging(false)}
             onDrop={handleDrop}
             onClick={() => !isUploading && fileInputRef.current?.click()}
-            className={`rounded-xl border border-dashed p-3 text-center transition-colors cursor-pointer ${
+            className={`rounded-2xl border border-dashed p-4 text-center transition-colors cursor-pointer ${
               isDragging
-                ? "border-[#20808D] bg-[#20808D]/8"
-                : "border-neutral-300 dark:border-neutral-700 bg-white dark:bg-[#1D1E1E] hover:border-[#20808D]/70"
+                ? "border-ws-primary bg-ws-primary-container/50"
+                : "border-ws-outline-variant dark:border-neutral-700 bg-ws-surface-low dark:bg-neutral-900/60 hover:bg-ws-surface-container/70 dark:hover:bg-neutral-800/70 hover:border-ws-primary/50"
             }`}
           >
             <input
               ref={fileInputRef}
               type="file"
               multiple
-              accept=".pdf,.docx,.txt,.md,.csv,image/*"
+              accept=".pdf,.docx,.xlsx,.xls,.txt,.md,.csv,image/*"
               onChange={handleFileChange}
               className="hidden"
             />
             {isUploading ? (
-              <div className="flex items-center justify-center gap-2 py-1 text-xs font-medium text-[#20808D]">
+              <div className="flex items-center justify-center gap-2 py-1 text-xs font-medium text-ws-primary">
                 <Loader2 className="w-4 h-4 animate-spin" />
                 <span>Przesyłanie plików...</span>
               </div>
             ) : (
-              <div className="space-y-1">
-                <div className="flex items-center justify-center gap-1.5 text-xs font-medium text-neutral-700 dark:text-neutral-200">
-                  <Upload className="w-3.5 h-3.5 text-[#20808D]" />
-                  <span>Dodaj pliki źródłowe</span>
-                </div>
-                <p className="text-[11px] text-neutral-400 leading-tight">
-                  PDF, zdjęcia, DOCX, wzory protokołów
+              <div className="flex flex-col items-center gap-1">
+                <Upload className="w-5 h-5 text-ws-primary" />
+                <span className="text-sm font-medium text-ws-on-surface dark:text-neutral-100">
+                  Dodaj pliki źródłowe
+                </span>
+                <p className="text-xs text-ws-on-surface-variant dark:text-neutral-400 leading-tight">
+                  PDF, zdjęcia, DOCX, XLSX (Excel), wzory
                 </p>
               </div>
             )}
           </div>
 
+          {/* Importuj z Dokumentów / Dysku Google */}
+          <button
+            type="button"
+            disabled={isUploading}
+            onClick={() => setShowGoogleDriveModal(true)}
+            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-ws-primary-container dark:bg-[#005BBF]/25 hover:bg-ws-surface-high dark:hover:bg-[#005BBF]/35 text-ws-on-primary-container dark:text-blue-200 text-sm font-medium transition-colors cursor-pointer disabled:opacity-50"
+            title="Przeglądaj katalogi Dysku Google i importuj Dokumenty Google, Excel (.xlsx), PDF i zdjęcia"
+          >
+            <FileText className="w-4 h-4 shrink-0" />
+            <span>Importuj z Dysku / Docs Google</span>
+          </button>
+
           {/* Toggle: upload as reusable global template */}
-          <label className="flex items-center gap-2 text-[11px] text-neutral-500 dark:text-neutral-400 cursor-pointer select-none px-0.5">
+          <label className="flex items-start gap-2 text-xs text-ws-on-surface-variant dark:text-neutral-400 cursor-pointer select-none pt-0.5">
             <input
               type="checkbox"
               checked={uploadAsGlobalTemplate}
               onChange={(e) => setUploadAsGlobalTemplate(e.target.checked)}
-              className="rounded border-neutral-300 dark:border-neutral-600 accent-[#20808D] w-3.5 h-3.5 cursor-pointer"
+              className="mt-0.5 rounded border-ws-outline-variant dark:border-neutral-600 accent-ws-primary w-3.5 h-3.5 cursor-pointer"
             />
             <span>Zapisz jako wspólny wzór ({protocolMeta.shortLabel})</span>
           </label>
 
           {uploadError && (
-            <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-[11px] text-rose-700 dark:text-rose-300 flex items-start gap-1.5">
+            <div className="p-3 rounded-2xl bg-ws-error-container dark:bg-rose-950/30 border border-ws-error/25 dark:border-rose-800 text-xs text-ws-on-error-container dark:text-rose-300 flex items-start gap-1.5">
               <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
               <span>{uploadError}</span>
             </div>
           )}
 
           {isLoadingSources ? (
-            <div className="flex items-center gap-2 text-xs text-neutral-400 py-2">
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            <div className="flex items-center gap-2 text-xs text-ws-on-surface-variant py-2">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-ws-primary" />
               <span>Wczytywanie źródeł...</span>
             </div>
           ) : (
             <div className="space-y-3">
               {noteSources.length > 0 && (
                 <div className="space-y-1.5">
-                  <div className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400 px-0.5">
+                  <div className="text-[11px] font-medium text-ws-on-surface-variant px-0.5">
                     Pliki tego przeglądu ({noteSources.length})
                   </div>
                   <div className="space-y-1.5">{noteSources.map(renderSourceRow)}</div>
@@ -685,7 +706,7 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
 
               {globalTemplates.length > 0 && (
                 <div className="space-y-1.5">
-                  <div className="text-[10px] font-semibold uppercase tracking-wider text-[#20808D] dark:text-[#2AB3C6] px-0.5 flex items-center gap-1">
+                  <div className="text-[11px] font-semibold text-ws-primary dark:text-blue-300 px-0.5 flex items-center gap-1">
                     <Bookmark className="w-3 h-3 fill-current" />
                     <span>Wspólne wzory ({globalTemplates.length})</span>
                   </div>
@@ -694,7 +715,7 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
               )}
 
               {noteSources.length === 0 && globalTemplates.length === 0 && (
-                <p className="text-[11px] text-neutral-400 dark:text-neutral-500 leading-relaxed px-0.5">
+                <p className="text-xs text-ws-on-surface-variant/85 dark:text-neutral-500 leading-relaxed px-0.5">
                   Wrzuć poprzednie protokoły, projekty PDF, zdjęcia miernika/obiektu albo własny
                   wzór dokumentu — AI użyje ich w wybranym protokole.
                 </p>
@@ -704,31 +725,31 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
         </section>
 
         {/* SECTION 2: FINAL DOCUMENT GENERATOR (5 STATUTORY PROTOCOLS) */}
-        <section className="pt-4 border-t border-neutral-200/80 dark:border-neutral-800 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5">
-              <ClipboardCheck className="w-3.5 h-3.5 text-[#20808D]" />
-              <h2 className="text-[11px] font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+        <section className="pt-5 border-t border-ws-outline-variant/60 dark:border-neutral-800 space-y-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <ClipboardCheck className="w-[18px] h-[18px] text-ws-primary" />
+              <h2 className="font-headline text-base font-semibold text-ws-on-surface dark:text-neutral-100">
                 Dokument końcowy AI
               </h2>
             </div>
-            <span className="text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded bg-[#20808D]/10 text-[#20808D] dark:text-[#2AB3C6]">
+            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-ws-primary-container dark:bg-[#005BBF]/25 text-ws-on-primary-container dark:text-blue-200 text-xs font-medium">
               {protocolMeta.cycle}
             </span>
           </div>
 
-          <div className="rounded-xl bg-white dark:bg-[#1D1E1E] border border-neutral-200/90 dark:border-neutral-800 p-3 space-y-2.5">
+          <div className="space-y-3.5">
             {/* Protocol Type Selector */}
             <div className="space-y-1">
-              <label className="block text-[10px] font-semibold uppercase tracking-wider text-neutral-400">
-                Typ protokołu (Prawo budowlane)
+              <label className="block text-xs font-medium text-ws-on-surface-variant dark:text-neutral-400">
+                Typ protokołu / przeglądu
               </label>
               <select
                 value={selectedProtocolType}
                 onChange={(e) =>
                   onChangeProtocolType(e.target.value as InspectionProtocolType)
                 }
-                className="w-full px-2.5 py-2 text-xs font-semibold rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 text-neutral-900 dark:text-neutral-100 outline-none focus:border-[#20808D] cursor-pointer"
+                className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-ws-outline-variant dark:border-neutral-700 bg-ws-surface-low dark:bg-neutral-900 text-ws-on-surface dark:text-neutral-100 outline-none focus:bg-ws-surface-lowest focus:border-ws-primary focus:ring-1 focus:ring-ws-primary cursor-pointer"
               >
                 {INSPECTION_PROTOCOL_LIST.map((proto) => (
                   <option key={proto.id} value={proto.id}>
@@ -736,25 +757,30 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
                   </option>
                 ))}
               </select>
-              <div className="text-[11px] text-neutral-400 leading-snug">
+              <div className="font-wsmono text-xs text-ws-on-surface-variant leading-snug pt-0.5">
                 {protocolMeta.legalBasis}
               </div>
+              {selectedProtocolType === "apartment_handover_inspection" && (
+                <div className="mt-2 rounded-xl bg-ws-primary-container/55 dark:bg-[#005BBF]/20 border border-ws-primary/20 px-3 py-2 text-[11px] text-ws-on-primary-container dark:text-blue-200 leading-relaxed">
+                  <strong>Auto-uzupełnianie oferty:</strong> Protokół automatycznie dołączy zdjęcia mieszkania, dopisze <strong>walory położenia wg adresu</strong> oraz wygeneruje gotowy <strong>szkic oferty sprzedaży</strong> (1 klik do AgentOS).
+                </div>
+              )}
             </div>
 
-            <div className="text-[11px] text-neutral-500 dark:text-neutral-400 space-y-1 pt-0.5">
-              <div className="flex items-center justify-between">
-                <span>Kontekst dla AI:</span>
-                <span className="font-medium text-neutral-700 dark:text-neutral-200">
+            <div className="rounded-xl bg-ws-surface-low dark:bg-neutral-900/60 px-3.5 py-2.5 text-xs text-ws-on-surface-variant dark:text-neutral-400 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span>Kontekst dla AI</span>
+                <span className="font-medium text-ws-on-surface dark:text-neutral-200 tabular-nums">
                   Notatka + {totalSelectedSources}{" "}
                   {totalSelectedSources === 1 ? "plik" : "pliki"}
                 </span>
               </div>
               {activeTemplate ? (
-                <div className="text-[11px] text-[#20808D] dark:text-[#2AB3C6] truncate">
+                <div className="text-xs text-ws-primary dark:text-blue-300 font-medium truncate">
                   ✓ Wzór: {activeTemplate.name}
                 </div>
               ) : (
-                <div className="text-[11px] text-neutral-400">
+                <div className="text-[11px] text-ws-on-surface-variant/80">
                   Ustawowy wzór domyślny ({protocolMeta.shortLabel})
                 </div>
               )}
@@ -764,7 +790,7 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
             <button
               type="button"
               onClick={() => setShowGenOptions(!showGenOptions)}
-              className="w-full flex items-center justify-between text-[11px] font-medium text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200 py-1 cursor-pointer"
+              className="w-full flex items-center justify-between text-[14px] font-semibold text-ws-on-surface dark:text-neutral-100 hover:text-ws-primary py-1 cursor-pointer"
             >
               <span>
                 {protocolMeta.hasDeviceField
@@ -772,16 +798,16 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
                   : "Dane protokołu, nr i miniatura"}
               </span>
               {showGenOptions ? (
-                <ChevronUp className="w-3.5 h-3.5" />
+                <ChevronUp className="w-4 h-4 text-ws-on-surface-variant" />
               ) : (
-                <ChevronDown className="w-3.5 h-3.5" />
+                <ChevronDown className="w-4 h-4 text-ws-on-surface-variant" />
               )}
             </button>
 
             {showGenOptions && (
-              <div className="space-y-2 pt-1">
+              <div className="space-y-3 pt-1">
                 <div>
-                  <label className="block text-[10px] text-neutral-400 mb-0.5">
+                  <label className="block text-xs font-medium text-ws-on-surface-variant dark:text-neutral-400 mb-1">
                     Nr protokołu
                   </label>
                   <input
@@ -789,12 +815,12 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
                     value={protocolNumber}
                     onChange={(e) => setProtocolNumber(e.target.value)}
                     placeholder="np. PB/01/2026"
-                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 outline-none focus:border-[#20808D]"
+                    className="w-full px-3.5 py-2 text-xs font-wsmono rounded-xl border border-ws-outline-variant dark:border-neutral-700 bg-ws-surface-low dark:bg-neutral-900 text-ws-on-surface dark:text-neutral-100 placeholder:text-ws-outline outline-none focus:bg-ws-surface-lowest focus:border-ws-primary focus:ring-1 focus:ring-ws-primary"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-[10px] text-neutral-400 mb-0.5">
+                  <label className="block text-xs font-medium text-ws-on-surface-variant dark:text-neutral-400 mb-1">
                     Adres / nazwa obiektu
                   </label>
                   <input
@@ -802,21 +828,21 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
                     value={propertyAddress}
                     onChange={(e) => setPropertyAddress(e.target.value)}
                     placeholder="np. Gliwice, ul. Ordona 5"
-                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 outline-none focus:border-[#20808D]"
+                    className="w-full px-3.5 py-2 text-sm rounded-xl border border-ws-outline-variant dark:border-neutral-700 bg-ws-surface-low dark:bg-neutral-900 text-ws-on-surface dark:text-neutral-100 placeholder:text-ws-outline outline-none focus:bg-ws-surface-lowest focus:border-ws-primary focus:ring-1 focus:ring-ws-primary"
                   />
                 </div>
 
                 {/* Zdjęcie tytułowe (miniatura pod adresem i nr protokołu) */}
                 <div>
                   <div className="flex items-center justify-between mb-1">
-                    <label className="block text-[10px] text-neutral-400">
-                      Zdjęcie na stronę tytułową (miniatura)
+                    <label className="block text-xs font-medium text-ws-on-surface-variant dark:text-neutral-400">
+                      Zdjęcie na stronę tytułową
                     </label>
                     {coverPhotoUrl && (
                       <button
                         type="button"
                         onClick={() => setCoverPhotoUrl("")}
-                        className="text-[10px] text-rose-500 hover:underline cursor-pointer flex items-center gap-0.5"
+                        className="text-xs text-ws-error hover:underline cursor-pointer flex items-center gap-0.5"
                         title="Usuń miniaturę tytułową"
                       >
                         <X className="w-3 h-3" />
@@ -828,13 +854,13 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
                   <input
                     ref={coverPhotoInputRef}
                     type="file"
-                    accept="image/*"
+                    accept="image/*,.heic,.heif"
                     onChange={handleCoverPhotoUpload}
                     className="hidden"
                   />
 
                   {coverPhotoUrl ? (
-                    <div className="rounded-lg border border-[#20808D]/40 bg-[#20808D]/5 p-1.5 flex items-center gap-2">
+                    <div className="rounded-xl border border-ws-primary/35 bg-ws-primary-container/40 dark:bg-[#005BBF]/15 p-2 flex items-center gap-2.5">
                       <button
                         type="button"
                         onClick={() =>
@@ -849,18 +875,18 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
                         <img
                           src={coverPhotoUrl}
                           alt="Miniatura tytułowa"
-                          className="w-12 h-12 rounded-md object-cover border border-neutral-200 dark:border-neutral-700"
+                          className="w-12 h-12 rounded-lg object-cover border border-ws-outline-variant dark:border-neutral-700"
                         />
                       </button>
                       <div className="min-w-0 flex-1">
-                        <div className="text-[11px] font-medium text-[#20808D] dark:text-[#2AB3C6] leading-tight">
+                        <div className="text-xs font-medium text-ws-on-primary-container dark:text-blue-200 leading-tight">
                           Wybrano na stronę tytułową
                         </div>
                         <button
                           type="button"
                           onClick={() => coverPhotoInputRef.current?.click()}
                           disabled={isUploadingCoverPhoto}
-                          className="mt-1 text-[10px] font-medium text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200 underline cursor-pointer"
+                          className="mt-1 text-xs font-medium text-ws-primary hover:underline cursor-pointer"
                         >
                           {isUploadingCoverPhoto ? "Wgrywanie..." : "Wgraj inne zdjęcie"}
                         </button>
@@ -871,16 +897,16 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
                       type="button"
                       onClick={() => coverPhotoInputRef.current?.click()}
                       disabled={isUploadingCoverPhoto}
-                      className="w-full flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg border border-dashed border-neutral-300 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 hover:border-[#20808D] text-[11px] font-medium text-neutral-600 dark:text-neutral-300 transition-colors cursor-pointer disabled:opacity-50"
+                      className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border border-ws-outline-variant dark:border-neutral-700 bg-ws-surface-low dark:bg-neutral-900 hover:bg-ws-surface-container dark:hover:bg-neutral-800 text-xs font-medium text-ws-on-surface dark:text-neutral-200 transition-colors cursor-pointer disabled:opacity-50"
                     >
                       {isUploadingCoverPhoto ? (
                         <>
-                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#20808D]" />
+                          <Loader2 className="w-4 h-4 animate-spin text-ws-primary" />
                           <span>Wgrywanie zdjęcia...</span>
                         </>
                       ) : (
                         <>
-                          <Camera className="w-3.5 h-3.5 text-[#20808D]" />
+                          <Camera className="w-4 h-4 text-ws-primary" />
                           <span>Wgraj zdjęcie tytułowe</span>
                         </>
                       )}
@@ -888,16 +914,16 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
                   )}
 
                   {coverPhotoError && (
-                    <p className="mt-1 text-[10px] text-rose-500">{coverPhotoError}</p>
+                    <p className="mt-1 text-xs text-ws-error">{coverPhotoError}</p>
                   )}
 
                   {availablePhotos.length > 0 && (
-                    <div className="mt-1.5">
-                      <div className="text-[10px] text-neutral-400 mb-1">
+                    <div className="mt-2">
+                      <div className="text-[11px] text-ws-on-surface-variant mb-1.5">
                         Lub wybierz ze zdjęć notatki:
                       </div>
                       <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                        {availablePhotos.slice(0, 8).map((p) => {
+                        {availablePhotos.map((p) => {
                           const isSelected = coverPhotoUrl === p.url;
                           return (
                             <button
@@ -905,16 +931,16 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
                               type="button"
                               onClick={() => setCoverPhotoUrl(p.url)}
                               title={p.label}
-                              className={`relative shrink-0 rounded-md overflow-hidden border-2 transition-all cursor-pointer ${
+                              className={`relative shrink-0 rounded-lg overflow-hidden border-2 transition-all cursor-pointer ${
                                 isSelected
-                                  ? "border-[#20808D] ring-1 ring-[#20808D]"
-                                  : "border-transparent hover:border-neutral-400 opacity-80 hover:opacity-100"
+                                  ? "border-ws-primary ring-1 ring-ws-primary"
+                                  : "border-transparent hover:border-ws-outline opacity-80 hover:opacity-100"
                               }`}
                             >
                               <img
                                 src={p.url}
                                 alt={p.label}
-                                className="w-9 h-9 object-cover"
+                                className="w-10 h-10 object-cover"
                               />
                             </button>
                           );
@@ -925,7 +951,7 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-[10px] text-neutral-400 mb-0.5">
+                  <label className="block text-xs font-medium text-ws-on-surface-variant dark:text-neutral-400 mb-1">
                     Osoba kontrolująca
                   </label>
                   <input
@@ -933,12 +959,12 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
                     value={inspectorName}
                     onChange={(e) => setInspectorName(e.target.value)}
                     placeholder={protocolMeta.inspectorPlaceholder}
-                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 outline-none focus:border-[#20808D]"
+                    className="w-full px-3.5 py-2 text-sm rounded-xl border border-ws-outline-variant dark:border-neutral-700 bg-ws-surface-low dark:bg-neutral-900 text-ws-on-surface dark:text-neutral-100 placeholder:text-ws-outline outline-none focus:bg-ws-surface-lowest focus:border-ws-primary focus:ring-1 focus:ring-ws-primary"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-[10px] text-neutral-400 mb-0.5">
+                  <label className="block text-xs font-medium text-ws-on-surface-variant dark:text-neutral-400 mb-1">
                     {protocolMeta.licenseLabel}
                   </label>
                   <input
@@ -946,13 +972,13 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
                     value={licenseNumber}
                     onChange={(e) => setLicenseNumber(e.target.value)}
                     placeholder={protocolMeta.licensePlaceholder}
-                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 outline-none focus:border-[#20808D]"
+                    className="w-full px-3.5 py-2 text-xs font-wsmono rounded-xl border border-ws-outline-variant dark:border-neutral-700 bg-ws-surface-low dark:bg-neutral-900 text-ws-on-surface dark:text-neutral-100 placeholder:text-ws-outline outline-none focus:bg-ws-surface-lowest focus:border-ws-primary focus:ring-1 focus:ring-ws-primary"
                   />
                 </div>
 
                 {protocolMeta.hasDeviceField && (
                   <div>
-                    <label className="block text-[10px] text-neutral-400 mb-0.5">
+                    <label className="block text-xs font-medium text-ws-on-surface-variant dark:text-neutral-400 mb-1">
                       {protocolMeta.deviceLabel}
                     </label>
                     <input
@@ -960,14 +986,14 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
                       value={deviceInfo}
                       onChange={(e) => setDeviceInfo(e.target.value)}
                       placeholder={protocolMeta.devicePlaceholder}
-                      className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 outline-none focus:border-[#20808D]"
+                      className="w-full px-3.5 py-2 text-sm rounded-xl border border-ws-outline-variant dark:border-neutral-700 bg-ws-surface-low dark:bg-neutral-900 text-ws-on-surface dark:text-neutral-100 placeholder:text-ws-outline outline-none focus:bg-ws-surface-lowest focus:border-ws-primary focus:ring-1 focus:ring-ws-primary"
                     />
                   </div>
                 )}
 
                 {protocolMeta.extraParamLabel && (
                   <div>
-                    <label className="block text-[10px] text-neutral-400 mb-0.5">
+                    <label className="block text-xs font-medium text-ws-on-surface-variant dark:text-neutral-400 mb-1">
                       {protocolMeta.extraParamLabel}
                     </label>
                     <input
@@ -975,25 +1001,25 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
                       value={extraParam}
                       onChange={(e) => setExtraParam(e.target.value)}
                       placeholder={protocolMeta.extraParamPlaceholder}
-                      className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 outline-none focus:border-[#20808D]"
+                      className="w-full px-3.5 py-2 text-sm rounded-xl border border-ws-outline-variant dark:border-neutral-700 bg-ws-surface-low dark:bg-neutral-900 text-ws-on-surface dark:text-neutral-100 placeholder:text-ws-outline outline-none focus:bg-ws-surface-lowest focus:border-ws-primary focus:ring-1 focus:ring-ws-primary"
                     />
                   </div>
                 )}
 
                 <div>
-                  <label className="block text-[10px] text-neutral-400 mb-0.5">
+                  <label className="block text-xs font-medium text-ws-on-surface-variant dark:text-neutral-400 mb-1">
                     Data kontroli
                   </label>
                   <input
                     type="date"
                     value={inspectionDate}
                     onChange={(e) => setInspectionDate(e.target.value)}
-                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 outline-none focus:border-[#20808D]"
+                    className="w-full px-3.5 py-2 text-xs font-wsmono tabular-nums rounded-xl border border-ws-outline-variant dark:border-neutral-700 bg-ws-surface-low dark:bg-neutral-900 text-ws-on-surface dark:text-neutral-100 outline-none focus:bg-ws-surface-lowest focus:border-ws-primary focus:ring-1 focus:ring-ws-primary"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-[10px] text-neutral-400 mb-0.5">
+                  <label className="block text-xs font-medium text-ws-on-surface-variant dark:text-neutral-400 mb-1">
                     Dodatkowe wytyczne (opcjonalnie)
                   </label>
                   <textarea
@@ -1001,14 +1027,14 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
                     value={customInstructions}
                     onChange={(e) => setCustomInstructions(e.target.value)}
                     placeholder="np. szczególne uwagi, zalecenia inwestora..."
-                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 outline-none focus:border-[#20808D] resize-none"
+                    className="w-full px-3.5 py-2 text-sm rounded-xl border border-ws-outline-variant dark:border-neutral-700 bg-ws-surface-low dark:bg-neutral-900 text-ws-on-surface dark:text-neutral-100 placeholder:text-ws-outline outline-none focus:bg-ws-surface-lowest focus:border-ws-primary focus:ring-1 focus:ring-ws-primary resize-none"
                   />
                 </div>
               </div>
             )}
 
             {generateError && (
-              <div className="p-2 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-[11px] text-rose-700 dark:text-rose-300">
+              <div className="p-3 rounded-2xl bg-ws-error-container dark:bg-rose-950/30 border border-ws-error/25 dark:border-rose-800 text-xs text-ws-on-error-container dark:text-rose-300">
                 {generateError}
               </div>
             )}
@@ -1017,16 +1043,16 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
               type="button"
               onClick={handleGenerateClick}
               disabled={isGenerating}
-              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[#20808D] hover:bg-[#1a6b76] disabled:opacity-60 text-white text-xs font-medium transition-colors cursor-pointer"
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-ws-primary hover:bg-[#004A9F] disabled:opacity-60 text-white text-sm font-medium transition-colors cursor-pointer"
             >
               {isGenerating ? (
                 <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <Loader2 className="w-4 h-4 animate-spin" />
                   <span>Analizuję źródła i piszę...</span>
                 </>
               ) : (
                 <>
-                  <Sparkles className="w-3.5 h-3.5" />
+                  <Sparkles className="w-4 h-4" />
                   <span>Generuj: {protocolMeta.shortLabel}</span>
                 </>
               )}
@@ -1036,11 +1062,11 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
 
         {/* SECTION 3: COLLAPSIBLE TABLE OF CONTENTS */}
         {headings.length >= 2 && onSelectHeading && (
-          <section className="pt-4 border-t border-neutral-200/80 dark:border-neutral-800">
+          <section className="pt-5 border-t border-ws-outline-variant/60 dark:border-neutral-800">
             <button
               type="button"
               onClick={() => setShowToc(!showToc)}
-              className="w-full flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 mb-2 px-0.5 cursor-pointer"
+              className="w-full flex items-center justify-between text-xs font-semibold text-ws-on-surface-variant hover:text-ws-on-surface dark:hover:text-neutral-200 mb-2 px-0.5 cursor-pointer"
             >
               <span>Spis treści</span>
               {showToc ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
@@ -1055,12 +1081,12 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
                       key={h.id}
                       type="button"
                       onClick={() => onSelectHeading(h.id)}
-                      className={`w-full text-left py-1 rounded-lg text-xs leading-snug transition-colors cursor-pointer truncate ${
-                        h.level === 3 ? "pl-4 pr-2" : "px-2"
+                      className={`w-full text-left py-1.5 rounded-full text-xs leading-snug transition-colors cursor-pointer truncate ${
+                        h.level === 3 ? "pl-5 pr-3" : "px-3"
                       } ${
                         isActive
-                          ? "text-[#20808D] dark:text-[#2AB3C6] font-medium bg-[#20808D]/8"
-                          : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-200/50 dark:hover:bg-neutral-800/50"
+                          ? "text-ws-on-primary-container dark:text-blue-200 font-medium bg-ws-primary-container dark:bg-[#005BBF]/25"
+                          : "text-ws-on-surface-variant dark:text-neutral-400 hover:text-ws-on-surface dark:hover:text-neutral-100 hover:bg-ws-surface-low dark:hover:bg-neutral-800/50"
                       }`}
                       title={h.text}
                     >
@@ -1075,16 +1101,16 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
 
         {/* Checklist mini-progress */}
         {checklistStats && checklistStats.total > 0 && (
-          <div className="pt-3 border-t border-neutral-200/70 dark:border-neutral-800 px-0.5">
-            <div className="flex items-center justify-between text-[11px] text-neutral-500 dark:text-neutral-400 mb-1.5">
+          <div className="pt-4 border-t border-ws-outline-variant/60 dark:border-neutral-800 px-0.5">
+            <div className="flex items-center justify-between text-xs text-ws-on-surface-variant dark:text-neutral-400 mb-1.5">
               <span>Lista kontrolna</span>
-              <span className="font-semibold text-neutral-800 dark:text-neutral-200">
+              <span className="font-semibold text-ws-on-surface dark:text-neutral-200 tabular-nums">
                 {checklistStats.done}/{checklistStats.total}
               </span>
             </div>
-            <div className="h-1.5 bg-neutral-200/70 dark:bg-neutral-800 rounded-full overflow-hidden">
+            <div className="h-1.5 bg-ws-surface-container dark:bg-neutral-800 rounded-full overflow-hidden">
               <div
-                className="h-full bg-[#20808D] rounded-full transition-all duration-300"
+                className="h-full bg-ws-primary rounded-full transition-all duration-300"
                 style={{
                   width: `${Math.round((checklistStats.done / checklistStats.total) * 100)}%`,
                 }}
@@ -1213,6 +1239,18 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
           </div>
         </div>
       )}
+
+      {/* Modal importu z Dokumentów / Dysku Google */}
+      <GoogleDriveImportModal
+        isOpen={showGoogleDriveModal}
+        onClose={() => setShowGoogleDriveModal(false)}
+        defaultAsGlobalTemplate={uploadAsGlobalTemplate}
+        protocolShortLabel={protocolMeta.shortLabel}
+        selectedProtocolType={selectedProtocolType}
+        onImportFiles={async (files, scope, templateForType) => {
+          await onUploadFiles(files, scope, templateForType);
+        }}
+      />
     </div>
   );
 };

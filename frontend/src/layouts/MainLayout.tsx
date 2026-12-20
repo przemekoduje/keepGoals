@@ -68,12 +68,16 @@ export const MainLayout: React.FC = () => {
   };
 
   return (
-    <div className="flex h-screen overflow-hidden bg-[#F7F7F7] dark:bg-slate-900 font-sans text-[#143109] dark:text-slate-100">
+    <div className="flex h-screen overflow-hidden bg-ws-surface dark:bg-[#13151A] font-body text-ws-on-surface dark:text-slate-100 antialiased">
       {/* Desktop Sidebar */}
-      <div className={`hidden md:flex h-full flex-shrink-0 transition-all duration-200 relative ${isSidebarCollapsed ? 'w-[72px]' : 'w-64'}`}>
+      <div
+        className={`hidden md:block h-full flex-shrink-0 relative z-40 overflow-visible ${
+          isSidebarCollapsed ? 'w-[72px] sidebar-spring-close' : 'w-64 sidebar-spring-open'
+        }`}
+      >
         <Sidebar 
           isCollapsed={isSidebarCollapsed}
-          onToggleCollapse={() => setIsSidebarCollapsed(!isSidebarCollapsed)}
+          onToggleCollapse={() => setIsSidebarCollapsed((prev) => !prev)}
         />
       </div>
 
@@ -84,7 +88,7 @@ export const MainLayout: React.FC = () => {
             className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm transition-opacity"
             onClick={() => setMobileMenuOpen(false)}
           />
-          <div className="relative w-64 max-w-[80vw] h-full bg-[#F7F7F7] dark:bg-slate-800 z-10 shadow-2xl">
+          <div className="relative w-64 max-w-[80vw] h-full bg-ws-surface-lowest dark:bg-[#1B1D22] z-10 shadow-2xl">
             <button
               onClick={() => setMobileMenuOpen(false)}
               className="absolute top-4 right-4 p-2 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
@@ -98,7 +102,7 @@ export const MainLayout: React.FC = () => {
       )}
 
       {/* Main Content Area */}
-      <div className="flex-1 flex flex-col h-full overflow-hidden bg-[#F7F7F7] dark:bg-slate-800 relative">
+      <div className="flex-1 flex flex-col h-full overflow-hidden bg-ws-surface dark:bg-[#13151A] relative">
         {/* Mobile Top Navigation Bar */}
         <MobileTopBar
           onOpenMenu={() => setMobileMenuOpen(true)}

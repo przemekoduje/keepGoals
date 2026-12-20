@@ -21,12 +21,19 @@ from src.auth import verify_token
 from src.crud import get_note, get_notes_ref
 from src.database import get_db
 from src.services.ai_service import get_candidate_gemini_keys
+from src.services.floor_plan_service import (
+    generate_floor_plan_from_note,
+    generate_furnished_floor_plan_image,
+    normalize_floor_plan,
+)
 from src.services.inspection_protocols import INSPECTION_PROTOCOLS, build_protocol_prompt
 from src.services.protocol_renderer import (
     build_blueprint_fill_json_prompt,
+    build_deterministic_apartment_json_prompt,
     build_deterministic_building_json_prompt,
     build_template_blueprint_compiler_prompt,
     extract_blueprint_fields,
+    render_apartment_handover_protocol,
     render_blueprint_markdown,
     render_standard_building_protocol,
 )
@@ -167,12 +174,151 @@ def _extract_docx_text(file_bytes: bytes) -> str:
     return "\n\n".join(parts)[:MAX_EXTRACTED_TEXT_CHARS]
 
 
+def _xlsx_col_to_index(col_letters: str) -> int:
+    idx = 0
+    for ch in col_letters.upper():
+        if "A" <= ch <= "Z":
+            idx = idx * 26 + (ord(ch) - ord("A") + 1)
+    return max(0, idx - 1)
+
+
+def _extract_xlsx_text(file_bytes: bytes) -> str:
+    """
+    Wydobywa wszystkie arkusze i tabele z pliku Excel (.xlsx) wyłącznie biblioteką standardową Pythona
+    (zipfile + ElementTree), bez dodatkowych zależności. Formatuje każdy arkusz jako czytelny Markdown.
+    """
+    ns_main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    ns_rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    ns_pkg_rel = "http://schemas.openxmlformats.org/package/2006/relationships"
+
+    sections: List[str] = []
+    try:
+        with zipfile.ZipFile(io.BytesIO(file_bytes)) as zf:
+            names_set = set(zf.namelist())
+
+            # 1) Tabela sharedStrings
+            shared_strings: List[str] = []
+            if "xl/sharedStrings.xml" in names_set:
+                try:
+                    ss_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+                    for si in ss_root.findall(f"{{{ns_main}}}si"):
+                        txt = "".join(t.text or "" for t in si.iter(f"{{{ns_main}}}t"))
+                        shared_strings.append(txt.strip())
+                except Exception:
+                    pass
+
+            # 2) Mapa relacji workbook -> ścieżki arkuszy
+            rid_to_target: Dict[str, str] = {}
+            if "xl/_rels/workbook.xml.rels" in names_set:
+                try:
+                    rels_root = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+                    for rel in rels_root.findall(f"{{{ns_pkg_rel}}}Relationship"):
+                        rid = rel.attrib.get("Id")
+                        target = rel.attrib.get("Target") or ""
+                        if rid and target:
+                            norm = target.lstrip("/")
+                            if not norm.startswith("xl/"):
+                                norm = f"xl/{norm}"
+                            rid_to_target[rid] = norm
+                except Exception:
+                    pass
+
+            # 3) Lista arkuszy w kolejności z workbook.xml
+            ordered_sheets: List[tuple[str, str]] = []
+            if "xl/workbook.xml" in names_set:
+                try:
+                    wb_root = ET.fromstring(zf.read("xl/workbook.xml"))
+                    for sheet in wb_root.findall(f".//{{{ns_main}}}sheet"):
+                        s_name = sheet.attrib.get("name") or "Arkusz"
+                        rid = sheet.attrib.get(f"{{{ns_rel}}}id") or ""
+                        target = rid_to_target.get(rid)
+                        if target and target in names_set:
+                            ordered_sheets.append((s_name, target))
+                except Exception:
+                    pass
+
+            # Fallback jeśli workbook.xml nie rozwiązał relacji
+            if not ordered_sheets:
+                for n in sorted(names_set):
+                    if n.startswith("xl/worksheets/sheet") and n.endswith(".xml"):
+                        ordered_sheets.append((n.rsplit("/", 1)[-1].replace(".xml", ""), n))
+
+            # 4) Parsowanie każdego arkusza do tabeli Markdown
+            for sheet_title, sheet_path in ordered_sheets:
+                try:
+                    s_root = ET.fromstring(zf.read(sheet_path))
+                except Exception:
+                    continue
+
+                raw_rows: List[Dict[int, str]] = []
+                max_col = 0
+                for row in s_root.findall(f".//{{{ns_main}}}sheetData/{{{ns_main}}}row"):
+                    row_map: Dict[int, str] = {}
+                    fallback_col = 0
+                    for c in row.findall(f"{{{ns_main}}}c"):
+                        ref = c.attrib.get("r") or ""
+                        m_col = re.match(r"^([A-Za-z]+)", ref)
+                        col_idx = _xlsx_col_to_index(m_col.group(1)) if m_col else fallback_col
+                        fallback_col = col_idx + 1
+
+                        c_type = c.attrib.get("t") or ""
+                        val = ""
+                        if c_type == "s":
+                            v_el = c.find(f"{{{ns_main}}}v")
+                            if v_el is not None and v_el.text is not None:
+                                try:
+                                    idx = int(v_el.text.strip())
+                                    if 0 <= idx < len(shared_strings):
+                                        val = shared_strings[idx]
+                                except ValueError:
+                                    val = v_el.text.strip()
+                        elif c_type == "inlineStr":
+                            is_el = c.find(f"{{{ns_main}}}is")
+                            if is_el is not None:
+                                val = "".join(t.text or "" for t in is_el.iter(f"{{{ns_main}}}t")).strip()
+                        else:
+                            v_el = c.find(f"{{{ns_main}}}v")
+                            if v_el is not None and v_el.text is not None:
+                                val = v_el.text.strip()
+                                if c_type == "b":
+                                    val = "TAK" if val == "1" else "NIE"
+
+                        val = val.replace("\r\n", " ").replace("\n", " ").replace("|", "/").strip()
+                        if val:
+                            row_map[col_idx] = val
+                            if col_idx + 1 > max_col:
+                                max_col = col_idx + 1
+
+                    if row_map:
+                        raw_rows.append(row_map)
+
+                if not raw_rows or max_col == 0:
+                    continue
+
+                capped_cols = min(max_col, 24)
+                md_lines = [f"### Arkusz: {sheet_title}"]
+                for r_idx, row_map in enumerate(raw_rows[:400]):
+                    cells = [row_map.get(c_idx, "") for c_idx in range(capped_cols)]
+                    md_lines.append("| " + " | ".join(cells) + " |")
+                    if r_idx == 0:
+                        md_lines.append("| " + " | ".join("---" for _ in range(capped_cols)) + " |")
+                sections.append("\n".join(md_lines))
+    except Exception as e:
+        print(f"[Sources] Błąd ekstrakcji XLSX: {e}")
+        return ""
+
+    return "\n\n".join(sections)[:MAX_EXTRACTED_TEXT_CHARS]
+
+
 def extract_text_from_source(file_bytes: bytes, filename: str, mime_type: str) -> str:
     lower_name = (filename or "").lower()
     lower_mime = (mime_type or "").lower()
 
     if lower_name.endswith(".docx") or "wordprocessingml" in lower_mime:
         return _extract_docx_text(file_bytes)
+
+    if lower_name.endswith(".xlsx") or "spreadsheetml" in lower_mime:
+        return _extract_xlsx_text(file_bytes)
 
     if (
         lower_mime.startswith("text/")
@@ -286,6 +432,7 @@ def _serialize_generated_doc(doc_id: str, data: Dict[str, Any]) -> Dict[str, Any
         "attachments": data.get("attachments") or [],
         "google_doc_id": data.get("google_doc_id"),
         "google_doc_url": data.get("google_doc_url"),
+        "floor_plan": data.get("floor_plan"),
         "custom_instructions": data.get("custom_instructions") or "",
         "model_used": data.get("model_used") or "",
         "created_at": _serialize_dt(data.get("created_at")),
@@ -409,9 +556,29 @@ class ProtocolPhotoAttachment(BaseModel):
 class GeneratedDocumentUpdateRequest(BaseModel):
     title: Optional[str] = None
     content: Optional[str] = None
+    cover_photo_url: Optional[str] = None
     attachments: Optional[List[ProtocolPhotoAttachment]] = None
     google_doc_id: Optional[str] = None
     google_doc_url: Optional[str] = None
+    floor_plan: Optional[Dict[str, Any]] = None
+
+
+class GenerateFloorPlanRequest(BaseModel):
+    refinement_instruction: Optional[str] = ""
+    current_floor_plan: Optional[Dict[str, Any]] = None
+
+
+class RenderFloorPlanVisualRequest(BaseModel):
+    floor_plan: Dict[str, Any]
+    sketch_data_url: Optional[str] = None
+    style: str = "2d_furnished"  # "2d_furnished" | "3d_isometric"
+    extra_notes: Optional[str] = ""
+    add_to_gallery: bool = True
+
+
+class SaveFloorPlanPngRequest(BaseModel):
+    image_data_url: str
+    caption: Optional[str] = "Rzut poglądowy mieszkania 2D"
 
 
 # ─── Source File Endpoints ────────────────────────────────────────────────────
@@ -573,7 +740,7 @@ def finalize_source_from_url(
 
     extracted_text = ""
     if (
-        req.filename.lower().endswith((".docx", ".txt", ".md", ".csv"))
+        req.filename.lower().endswith((".docx", ".xlsx", ".txt", ".md", ".csv"))
         and req.size_bytes <= 15 * 1024 * 1024
     ):
         raw = download_source_bytes(req.blob_path, public_url)
@@ -899,6 +1066,188 @@ def _call_gemini_multimodal_generate(
     raise RuntimeError(f"Nie udało się wygenerować dokumentu w Gemini: {last_err}")
 
 
+def _collect_apartment_photos(
+    note: Dict[str, Any],
+    selected_sources: List[Dict[str, Any]],
+) -> List[Dict[str, str]]:
+    """
+    Zbiera bez duplikatów wszystkie zdjęcia / zrzuty mieszkania z:
+      1) captured_photos (zdjęcia zrobione w trakcie nagrania wideo),
+      2) zdjęć Markdown w treści notatki (`![opis](url)`),
+      3) wybranych załączników źródłowych będących obrazami (category=='photo' lub mime image/*).
+    """
+    collected: List[Dict[str, str]] = []
+    seen_urls: set[str] = set()
+
+    def _add(url: str, caption: str, section: str) -> None:
+        clean_url = (url or "").strip()
+        if not clean_url or clean_url in seen_urls:
+            return
+        # Pomiń linki wideo (tylko obrazy)
+        low_url = clean_url.lower().split("?")[0]
+        if any(low_url.endswith(ext) for ext in (".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4a", ".mp3", ".wav")):
+            return
+        if not (clean_url.startswith("http://") or clean_url.startswith("https://") or clean_url.startswith("/uploads/")):
+            return
+        seen_urls.add(clean_url)
+        clean_cap = re.sub(r"\.[a-zA-Z0-9]{2,5}$", "", (caption or "").strip()).replace("_", " ").strip()
+        collected.append(
+            {
+                "url": clean_url,
+                "caption": clean_cap or f"Zdjęcie mieszkania {len(collected) + 1}",
+                "section": section,
+            }
+        )
+
+    # 1) Zdjęcia z captured_photos (wideo na telefonie / klatki z inspekcji)
+    for idx, ph in enumerate(note.get("captured_photos") or [], start=1):
+        if isinstance(ph, dict):
+            _add(
+                ph.get("url") or "",
+                ph.get("caption") or ph.get("room") or f"Zdjęcie z oględzin {idx}",
+                ph.get("room") or "Zdjęcia z oględzin",
+            )
+
+    # 2) Zdjęcia osadzone w treści notatki Markdown
+    note_content = note.get("content") or ""
+    for m in re.finditer(r"!\[([^\]]*)\]\(([^)]+)\)", note_content):
+        alt_txt = (m.group(1) or "").strip()
+        img_url = (m.group(2) or "").strip()
+        _add(img_url, alt_txt or "Zdjęcie mieszkania", "Zdjęcia z notatki")
+
+    # 3) Załączniki źródłowe (obrazy z lewego panelu)
+    for s in selected_sources or []:
+        mime = (s.get("mime_type") or "").lower()
+        name = (s.get("name") or "").strip()
+        is_img = (
+            s.get("category") == "photo"
+            or mime.startswith("image/")
+            or any(name.lower().endswith(ext) for ext in (".jpg", ".jpeg", ".png", ".webp"))
+        )
+        if is_img and s.get("url"):
+            _add(s.get("url") or "", name or "Zdjęcie lokalu", "Dodatkowe zdjęcia")
+
+    return collected
+
+
+def _resolve_address_hint(property_address: str, note: Dict[str, Any]) -> str:
+    """
+    Wyznacza najbardziej precyzyjny adres/lokalizację nieruchomości do automatycznej
+    analizy walorów położenia (priorytet: pole z formularza -> adres z notatki -> tytuł notatki).
+    """
+    addr = (property_address or "").strip()
+    if len(addr) >= 4:
+        return addr
+
+    content = note.get("content") or ""
+    # Szukaj jawnej linii typu "Adres: ..." lub "Lokalizacja: ..."
+    m = re.search(
+        r"(?:Adres|Lokalizacja)\s*[:\-]\s*\*{0,2}\s*([^\n\*]{5,140})",
+        content,
+        flags=re.IGNORECASE,
+    )
+    if m:
+        candidate = m.group(1).strip(" .;,")
+        if len(candidate) >= 4 and "[do uzupełnienia]" not in candidate.lower():
+            return candidate
+
+    title = (note.get("title") or "").strip()
+    if len(title) >= 4:
+        return title
+    return ""
+
+
+def _enrich_location_highlights_with_gemini(address_hint: str, note_excerpt: str = "") -> str:
+    """
+    Automatycznie zbiera konkretne, rzetelne walory położenia nieruchomości na podstawie
+    adresu (ulica, dzielnica, miasto) korzystając z Gemini + Google Search grounding
+    (z bezpiecznym fallbackiem do wiedzy geograficznej modelu).
+    """
+    clean_hint = (address_hint or "").strip()
+    if len(clean_hint) < 4:
+        return ""
+
+    candidates = get_candidate_gemini_keys()
+    if not candidates:
+        return ""
+
+    prompt = f"""Jesteś lokalnym ekspertem rynku nieruchomości w Polsce.
+Na podstawie podanej lokalizacji nieruchomości przygotuj KRÓTKIE, KONKRETNE i PRAWDZIWE zestawienie walorów położenia tej nieruchomości (po polsku, maks. 12-15 zwięzłych punktów podzielonych na kategorie):
+
+Lokalizacja / adres: {clean_hint}
+Dodatkowy kontekst z notatki (jeśli zawiera wskazówki o dzielnicy/osiedlu):
+{note_excerpt[:1000]}
+
+Uwzględnij wyłącznie prawdziwe, charakterystyczne cechy tej ulicy / dzielnicy / osiedla / miasta:
+1. Komunikacja i dojazd (przystanki, główne ulice, trasy wylotowe np. DTŚ/A1/A4/S-ki, dojazd do centrum, dworzec).
+2. Sklepy, usługi i gastronomia w pobliżu.
+3. Edukacja i rodzina (przedszkola, szkoły, uczelnie, place zabaw).
+4. Zieleń, parki, sport i rekreacja.
+5. Charakter osiedla/dzielnicy oraz atrakcyjność mieszkaniowa / inwestycyjna.
+
+Jeśli adres jest ogólny (np. samo miasto lub ulica bez numeru), opisz rzetelnie atuty tej ulicy/dzielnicy/miasta bez zmyślania nieistniejących odległości co do metra."""
+
+    models_to_try = ["gemini-2.5-flash", "gemini-flash-latest"]
+
+    for key in candidates:
+        key_invalid = False
+        for model in models_to_try:
+            if key_invalid:
+                break
+            # Najpierw spróbuj z Google Search grounding, w razie błędu tools zrób fallback bez tools
+            for use_search in (True, False):
+                try:
+                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
+                    payload: Dict[str, Any] = {
+                        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                        "generationConfig": {
+                            "temperature": 0.25,
+                            "maxOutputTokens": 1200,
+                        },
+                    }
+                    if use_search:
+                        payload["tools"] = [{"google_search": {}}]
+
+                    req_obj = urllib.request.Request(
+                        url,
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req_obj, timeout=28) as resp:
+                        result = json.loads(resp.read().decode("utf-8"))
+
+                    cand_list = result.get("candidates") or []
+                    if cand_list:
+                        out_parts = cand_list[0].get("content", {}).get("parts", [])
+                        text = "".join(p.get("text", "") for p in out_parts).strip()
+                        if len(text) >= 60:
+                            print(
+                                f"[Location Enrich] Pobrano walory położenia dla '{clean_hint}' "
+                                f"({model}, google_search={use_search}, len={len(text)})"
+                            )
+                            return text
+                except urllib.error.HTTPError as e:
+                    err_body = ""
+                    try:
+                        err_body = e.read().decode("utf-8", errors="ignore")[:250]
+                    except Exception:
+                        pass
+                    print(f"[Location Enrich] HTTP {e.code} ({model}, search={use_search}): {err_body}")
+                    if e.code in (401, 403) or (
+                        e.code == 400
+                        and any(tok in err_body for tok in ("API key not valid", "API_KEY_INVALID"))
+                    ):
+                        key_invalid = True
+                        break
+                    continue
+                except Exception as e:
+                    print(f"[Location Enrich] Błąd ({model}, search={use_search}): {e}")
+                    continue
+
+    return ""
+
+
 @router.get("/{note_id}/documents")
 def list_generated_documents(
     note_id: str,
@@ -1014,6 +1363,25 @@ def generate_final_document(
         req.document_type in ("annual_building_inspection", "five_year_building_inspection")
         and not has_template
     )
+    use_deterministic_apartment = (
+        req.document_type == "apartment_handover_inspection"
+        and not has_template
+    )
+
+    apartment_photos: List[Dict[str, str]] = []
+    if use_deterministic_apartment:
+        apartment_photos = _collect_apartment_photos(note, all_selected)
+        if not (req.cover_photo_url or "").strip() and apartment_photos:
+            req.cover_photo_url = apartment_photos[0]["url"]
+
+    location_context = ""
+    if use_deterministic_apartment:
+        addr_hint = _resolve_address_hint(req.property_address or "", note)
+        if addr_hint:
+            location_context = _enrich_location_highlights_with_gemini(
+                addr_hint,
+                (note.get("content") or "")[:1500],
+            )
 
     if use_user_blueprint and primary_template is not None:
         base_prompt = build_blueprint_fill_json_prompt(
@@ -1032,6 +1400,21 @@ def generate_final_document(
             custom_instructions=req.custom_instructions or "",
             source_manifest_lines=source_manifest_lines,
             created_at_str=_serialize_dt(note.get("created_at")),
+        )
+    elif use_deterministic_apartment:
+        base_prompt = build_deterministic_apartment_json_prompt(
+            note=note,
+            inspector_name=req.inspector_name or "",
+            license_number=req.license_number or "",
+            inspection_date=req.inspection_date or "",
+            property_address=req.property_address or "",
+            protocol_number=(req.protocol_number or "").strip(),
+            cover_photo_url=(req.cover_photo_url or "").strip(),
+            custom_instructions=req.custom_instructions or "",
+            source_manifest_lines=source_manifest_lines,
+            created_at_str=_serialize_dt(note.get("created_at")),
+            location_context=location_context,
+            photo_captions=[p.get("caption") or "" for p in apartment_photos if p.get("caption")],
         )
     elif use_deterministic_standard:
         base_prompt = build_deterministic_building_json_prompt(
@@ -1169,6 +1552,21 @@ def generate_final_document(
                 inspection_date=req.inspection_date or "",
                 used_sources_meta=used_sources_meta,
             )
+        elif use_deterministic_apartment:
+            parsed_json, model_used = _call_gemini_json(
+                parts, max_output_tokens=16384, temperature=0.2
+            )
+            generated_md = render_apartment_handover_protocol(
+                data=parsed_json if isinstance(parsed_json, dict) else {},
+                protocol_number=proto_num,
+                property_address=req.property_address or "",
+                cover_photo_url=cover_url,
+                inspector_name=req.inspector_name or "",
+                license_number=req.license_number or "",
+                inspection_date=req.inspection_date or "",
+                apartment_photos=apartment_photos,
+                used_sources_meta=used_sources_meta,
+            )
         elif use_deterministic_standard:
             parsed_json, model_used = _call_gemini_json(
                 parts, max_output_tokens=16384, temperature=0.0
@@ -1220,13 +1618,40 @@ def generate_final_document(
         else f"{doc_type_label} — {subject_label} ({year_str})"
     )
 
+    initial_attachments: List[Dict[str, Any]] = []
+    if use_deterministic_apartment and apartment_photos:
+        for idx, ph in enumerate(apartment_photos[:20], start=1):
+            initial_attachments.append(
+                {
+                    "id": str(uuid.uuid4()),
+                    "url": ph["url"],
+                    "caption": ph.get("caption") or f"Zdjęcie mieszkania {idx}",
+                    "section": ph.get("section") or "Dokumentacja mieszkania",
+                    "topic_id": None,
+                }
+            )
+
+    initial_floor_plan: Optional[Dict[str, Any]] = None
+    if req.document_type == "apartment_handover_inspection":
+        try:
+            fp_data, fp_model = generate_floor_plan_from_note(
+                note=note,
+                protocol_content=generated_md,
+                fallback_title=f"Rzut poglądowy — {subject_label}",
+            )
+            initial_floor_plan = fp_data
+            print(f"[FloorPlan] Automatycznie wygenerowano rzut 2D ({len(fp_data.get('rooms') or [])} pom., model={fp_model})")
+        except Exception as fp_err:
+            print(f"[FloorPlan] Ostrzeżenie — nie udało się automatycznie wygenerować rzutu: {fp_err}")
+
     now = datetime.now(timezone.utc)
     doc_record = {
         "document_type": req.document_type,
         "document_type_label": doc_type_label,
         "protocol_number": proto_num or None,
         "cover_photo_url": cover_url or None,
-        "attachments": [],
+        "attachments": initial_attachments,
+        "floor_plan": initial_floor_plan,
         "title": doc_title,
         "content": generated_md,
         "used_sources": used_sources_meta,
@@ -1243,6 +1668,107 @@ def generate_final_document(
     return _serialize_generated_doc(doc_ref.id, doc_record)
 
 
+def _apply_cover_photo_to_markdown(
+    content: str,
+    old_cover_url: Optional[str],
+    new_cover_url: Optional[str],
+    alt_text: str = "Zdjęcie obiektu",
+) -> str:
+    """
+    Aktualizuje, wstawia lub usuwa zdjęcie na stronie tytułowej w treści Markdown protokołu.
+    Obsługuje:
+      1) standardową tabelę tytułową (`| **Zdjęcie tytułowe obiektu** | ... |`),
+      2) istniejące zdjęcie o poprzednim URL (`old_cover_url`),
+      3) placeholder `[brak zdjęcia tytułowego]` z własnego wzoru (blueprint),
+      4) dowolne istniejące zdjęcie w sekcji tytułowej (przed pierwszą sekcją `## `),
+      5) wstawienie nowego zdjęcia tuż przed pierwszą sekcją `## ` lub pod nagłówkiem `# `.
+    """
+    text = content or ""
+    old_url = (old_cover_url or "").strip()
+    new_url = (new_cover_url or "").strip()
+    clean_alt = (
+        (alt_text or "Zdjęcie obiektu")
+        .replace("[", "(")
+        .replace("]", ")")
+        .replace("|", "/")
+        .strip()
+        or "Zdjęcie obiektu"
+    )
+    new_img_md = f"![{clean_alt}]({new_url})" if new_url else ""
+
+    def _remove_match_cleanly(src: str, start: int, end: int) -> str:
+        line_start = src.rfind("\n", 0, start) + 1
+        line_end = src.find("\n", end)
+        if line_end == -1:
+            line_end = len(src)
+        line = src[line_start:line_end]
+        if line.lstrip().startswith("|"):
+            return src[:start] + "[brak zdjęcia tytułowego]" + src[end:]
+        remaining_line = (src[line_start:start] + src[end:line_end]).strip()
+        if not remaining_line:
+            cut_end = line_end + 1 if line_end < len(src) else line_end
+            updated = src[:line_start] + src[cut_end:]
+            return re.sub(r"\n{3,}", "\n\n", updated).strip() + ("\n" if src.endswith("\n") else "")
+        return src[:start] + src[end:]
+
+    # 1) Tabela tytułowa w standardowym protokole
+    table_row_re = re.compile(
+        r"^(\|\s*\*\*Zdjęcie\s+tytułowe[^|]*\*\*\s*\|\s*)(.*?)(\s*\|)\s*$",
+        re.IGNORECASE | re.MULTILINE,
+    )
+    m_table = table_row_re.search(text)
+    if m_table:
+        replacement_cell = new_img_md if new_url else "[do uzupełnienia]"
+        return (
+            text[: m_table.start()]
+            + f"{m_table.group(1)}{replacement_cell}{m_table.group(3)}"
+            + text[m_table.end() :]
+        )
+
+    # 2) Dokładne dopasowanie poprzedniego URL zdjęcia tytułowego
+    if old_url:
+        old_img_re = re.compile(r"!\[([^\]]*)\]\(" + re.escape(old_url) + r"\)")
+        m_old = old_img_re.search(text)
+        if m_old:
+            if new_url:
+                existing_alt = (m_old.group(1) or "").strip() or clean_alt
+                return text[: m_old.start()] + f"![{existing_alt}]({new_url})" + text[m_old.end() :]
+            return _remove_match_cleanly(text, m_old.start(), m_old.end())
+
+    # 3) Placeholder z blueprintu / wzoru
+    placeholder = "[brak zdjęcia tytułowego]"
+    if new_url and placeholder in text:
+        return text.replace(placeholder, new_img_md, 1)
+
+    # 4) Istniejące zdjęcie w części tytułowej (przed pierwszą sekcją ## )
+    m_first_sec = re.search(r"\n##\s+", text)
+    title_limit = m_first_sec.start() if m_first_sec else min(len(text), 1800)
+    title_head = text[:title_limit]
+    m_any_img = re.search(r"!\[([^\]]*)\]\(([^)\s]+)\)", title_head)
+    if m_any_img:
+        if new_url:
+            existing_alt = (m_any_img.group(1) or "").strip() or clean_alt
+            return (
+                text[: m_any_img.start()]
+                + f"![{existing_alt}]({new_url})"
+                + text[m_any_img.end() :]
+            )
+        return _remove_match_cleanly(text, m_any_img.start(), m_any_img.end())
+
+    # 5) Brak zdjęcia i brak placeholdera — wstaw nowe na stronę tytułową
+    if new_url:
+        img_block = f"\n{new_img_md}\n"
+        if m_first_sec:
+            idx = m_first_sec.start()
+            return text[:idx].rstrip() + "\n" + img_block + "\n" + text[idx:].lstrip("\n")
+        lines_md = text.splitlines()
+        if lines_md and lines_md[0].startswith("#"):
+            return lines_md[0] + "\n" + img_block + "\n" + "\n".join(lines_md[1:])
+        return f"{new_img_md}\n\n{text}".strip()
+
+    return text
+
+
 @router.patch("/{note_id}/documents/{doc_id}")
 def update_generated_document(
     note_id: str,
@@ -1257,20 +1783,301 @@ def update_generated_document(
     if not snap.exists:
         raise HTTPException(status_code=404, detail="Wygenerowany dokument nie został znaleziony.")
 
+    existing_data = snap.to_dict() or {}
     updates: Dict[str, Any] = {"updated_at": datetime.now(timezone.utc)}
     if req.title is not None and req.title.strip():
         updates["title"] = req.title.strip()
     if req.content is not None:
         updates["content"] = req.content
+    if req.cover_photo_url is not None:
+        new_cover = req.cover_photo_url.strip()
+        updates["cover_photo_url"] = new_cover or None
+        if req.content is None:
+            alt_label = (updates.get("title") or existing_data.get("title") or "Zdjęcie obiektu").strip()
+            updates["content"] = _apply_cover_photo_to_markdown(
+                existing_data.get("content") or "",
+                existing_data.get("cover_photo_url"),
+                new_cover,
+                alt_text=alt_label,
+            )
     if req.attachments is not None:
         updates["attachments"] = [a.model_dump() for a in req.attachments]
     if req.google_doc_id is not None:
         updates["google_doc_id"] = req.google_doc_id.strip() or None
     if req.google_doc_url is not None:
         updates["google_doc_url"] = req.google_doc_url.strip() or None
+    if req.floor_plan is not None:
+        updates["floor_plan"] = normalize_floor_plan(
+            req.floor_plan,
+            fallback_title=f"Rzut poglądowy — {existing_data.get('title') or 'Mieszkanie'}",
+        )
 
     doc_ref.update(updates)
-    merged = {**(snap.to_dict() or {}), **updates}
+    merged = {**existing_data, **updates}
+    return _serialize_generated_doc(doc_id, merged)
+
+
+def _decode_data_url_bytes(data_url: str) -> bytes:
+    clean = (data_url or "").strip()
+    if "," in clean:
+        clean = clean.split(",", 1)[1]
+    return base64.b64decode(clean)
+
+
+@router.post("/{note_id}/documents/{doc_id}/floor-plan/generate")
+def generate_protocol_floor_plan(
+    note_id: str,
+    doc_id: str,
+    req: GenerateFloorPlanRequest,
+    user: dict = Depends(verify_token),
+    db=Depends(get_db),
+):
+    """
+    Generuje lub modyfikuje (wg instrukcji użytkownika) edytowalny rzut 2D mieszkania (JSON)
+    na podstawie notatki, transkrypcji i wygenerowanego protokołu.
+    """
+    uid = user["uid"]
+    note = get_note(db, uid, note_id)
+    if not note:
+        raise HTTPException(status_code=404, detail="Notatka nie została znaleziona.")
+
+    doc_ref = _get_generated_docs_ref(db, uid, note_id).document(doc_id)
+    snap = doc_ref.get()
+    if not snap.exists:
+        raise HTTPException(status_code=404, detail="Wygenerowany dokument nie został znaleziony.")
+
+    existing_data = snap.to_dict() or {}
+    current_fp = req.current_floor_plan or existing_data.get("floor_plan")
+    fallback_title = f"Rzut poglądowy — {existing_data.get('title') or note.get('title') or 'Mieszkanie'}"
+
+    try:
+        fp_data, _ = generate_floor_plan_from_note(
+            note=note,
+            protocol_content=existing_data.get("content") or "",
+            current_floor_plan=current_fp,
+            refinement_instruction=req.refinement_instruction or "",
+            fallback_title=fallback_title,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Nie udało się wygenerować rzutu 2D: {e}")
+
+    now = datetime.now(timezone.utc)
+    updates = {"floor_plan": fp_data, "updated_at": now}
+    doc_ref.update(updates)
+    merged = {**existing_data, **updates}
+    return _serialize_generated_doc(doc_id, merged)
+
+
+@router.post("/{note_id}/documents/{doc_id}/floor-plan/render-visual")
+def render_protocol_floor_plan_visual(
+    note_id: str,
+    doc_id: str,
+    req: RenderFloorPlanVisualRequest,
+    user: dict = Depends(verify_token),
+    db=Depends(get_db),
+):
+    """
+    Wariant B: Renderuje marketingową wizualizację rzutu mieszkania z meblami (2D z góry lub 3D izometryczny)
+    na podstawie zatwierdzonego/poprawionego rzutu 2D (Gemini Image / Nano Banana).
+    Zapisuje obraz w Cloud Storage, aktualizuje floor_plan.rendered_image_url oraz (opcjonalnie)
+    dodaje gotową grafikę do galerii A4 (i eksportu AgentOS).
+    """
+    uid = user["uid"]
+    doc_ref = _get_generated_docs_ref(db, uid, note_id).document(doc_id)
+    snap = doc_ref.get()
+    if not snap.exists:
+        raise HTTPException(status_code=404, detail="Wygenerowany dokument nie został znaleziony.")
+
+    existing_data = snap.to_dict() or {}
+    norm_fp = normalize_floor_plan(
+        req.floor_plan,
+        fallback_title=f"Rzut poglądowy — {existing_data.get('title') or 'Mieszkanie'}",
+    )
+
+    sketch_bytes: Optional[bytes] = None
+    if req.sketch_data_url:
+        try:
+            sketch_bytes = _decode_data_url_bytes(req.sketch_data_url)
+        except Exception as dec_err:
+            print(f"[FloorPlan Visual] Ostrzeżenie dekodowania szkicu PNG: {dec_err}")
+
+    style = "3d_isometric" if req.style == "3d_isometric" else "2d_furnished"
+
+    try:
+        img_bytes, img_mime, _ = generate_furnished_floor_plan_image(
+            floor_plan=norm_fp,
+            sketch_png_bytes=sketch_bytes,
+            style=style,
+            extra_notes=req.extra_notes or "",
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+    ext = "png" if "png" in img_mime.lower() else ("webp" if "webp" in img_mime.lower() else "jpg")
+    stored_filename = f"floorplan_visual_{uuid.uuid4()}.{ext}"
+    cloud_url, _, _ = upload_source_file_sync(img_bytes, stored_filename, img_mime)
+    if not cloud_url:
+        _, local_url = save_media_file_local(img_bytes, stored_filename)
+        cloud_url = local_url
+
+    norm_fp["rendered_image_url"] = cloud_url
+    norm_fp["rendered_image_style"] = style
+    norm_fp["updated_at"] = datetime.now(timezone.utc).isoformat()
+
+    attachments: List[Dict[str, Any]] = list(existing_data.get("attachments") or [])
+    if req.add_to_gallery:
+        caption = (
+            "Wizualizacja rzutu mieszkania 3D z meblami (AI)"
+            if style == "3d_isometric"
+            else "Rzut mieszkania 2D z umeblowaniem (AI)"
+        )
+        new_att = {
+            "id": str(uuid.uuid4()),
+            "url": cloud_url,
+            "caption": caption,
+            "section": "Rzut mieszkania",
+            "topic_id": "floor_plan_visual",
+        }
+        replaced = False
+        for i, item in enumerate(attachments):
+            if item.get("topic_id") == "floor_plan_visual":
+                attachments[i] = new_att
+                replaced = True
+                break
+        if not replaced:
+            attachments.insert(0, new_att)
+
+    now = datetime.now(timezone.utc)
+    updates = {
+        "floor_plan": norm_fp,
+        "attachments": attachments,
+        "updated_at": now,
+    }
+    doc_ref.update(updates)
+    merged = {**existing_data, **updates}
+    return _serialize_generated_doc(doc_id, merged)
+
+
+@router.post("/{note_id}/documents/{doc_id}/floor-plan/save-png")
+def save_protocol_floor_plan_png(
+    note_id: str,
+    doc_id: str,
+    req: SaveFloorPlanPngRequest,
+    user: dict = Depends(verify_token),
+    db=Depends(get_db),
+):
+    """
+    Zapisuje wyeksportowany czysty rzut techniczny 2D (PNG) jako załącznik fotograficzny
+    w galerii A4 protokołu (gotowy do druku i wysłania do AgentOS).
+    """
+    uid = user["uid"]
+    doc_ref = _get_generated_docs_ref(db, uid, note_id).document(doc_id)
+    snap = doc_ref.get()
+    if not snap.exists:
+        raise HTTPException(status_code=404, detail="Wygenerowany dokument nie został znaleziony.")
+
+    try:
+        png_bytes = _decode_data_url_bytes(req.image_data_url)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Nieprawidłowy format obrazu PNG.")
+
+    if not png_bytes:
+        raise HTTPException(status_code=400, detail="Pusty plik obrazu rzutu.")
+
+    stored_filename = f"floorplan_2d_{uuid.uuid4()}.png"
+    cloud_url, _, _ = upload_source_file_sync(png_bytes, stored_filename, "image/png")
+    if not cloud_url:
+        _, local_url = save_media_file_local(png_bytes, stored_filename)
+        cloud_url = local_url
+
+    existing_data = snap.to_dict() or {}
+    attachments: List[Dict[str, Any]] = list(existing_data.get("attachments") or [])
+    new_att = {
+        "id": str(uuid.uuid4()),
+        "url": cloud_url,
+        "caption": (req.caption or "").strip() or "Rzut poglądowy mieszkania 2D",
+        "section": "Rzut mieszkania",
+        "topic_id": "floor_plan_2d",
+    }
+    replaced = False
+    for i, item in enumerate(attachments):
+        if item.get("topic_id") == "floor_plan_2d":
+            attachments[i] = new_att
+            replaced = True
+            break
+    if not replaced:
+        attachments.insert(0, new_att)
+
+    now = datetime.now(timezone.utc)
+    updates = {"attachments": attachments, "updated_at": now}
+    doc_ref.update(updates)
+    merged = {**existing_data, **updates}
+    return _serialize_generated_doc(doc_id, merged)
+
+
+@router.post("/{note_id}/documents/{doc_id}/cover-photo")
+async def upload_protocol_cover_photo(
+    note_id: str,
+    doc_id: str,
+    file: UploadFile = File(...),
+    user: dict = Depends(verify_token),
+    db=Depends(get_db),
+):
+    """
+    Wgrywa nowe zdjęcie (również HEIC/HEIF z iPhone'a) i ustawia je jako zdjęcie na stronie
+    tytułowej wygenerowanego protokołu, automatycznie podmieniając je w treści Markdown.
+    """
+    uid = user["uid"]
+    doc_ref = _get_generated_docs_ref(db, uid, note_id).document(doc_id)
+    snap = doc_ref.get()
+    if not snap.exists:
+        raise HTTPException(status_code=404, detail="Wygenerowany dokument nie został znaleziony.")
+
+    file_bytes = await file.read()
+    if not file_bytes:
+        raise HTTPException(status_code=400, detail="Przesłany plik zdjęcia jest pusty.")
+
+    original_name = (file.filename or "okladka.jpg").strip()
+    guessed_mime, _ = mimetypes.guess_type(original_name)
+    raw_mime = file.content_type or guessed_mime or "image/jpeg"
+
+    ext = original_name.rsplit(".", 1)[-1].lower() if "." in original_name else "jpg"
+    try:
+        from src.services.storage_service import normalize_image_for_web
+
+        file_bytes, raw_mime, norm_ext = normalize_image_for_web(
+            file_bytes, original_name, raw_mime
+        )
+        if norm_ext:
+            ext = norm_ext.lstrip(".")
+    except Exception:
+        pass
+
+    ext = re.sub(r"[^a-z0-9]", "", ext)[:10] or "jpg"
+    stored_filename = f"cover_{uuid.uuid4()}.{ext}"
+
+    cloud_url, _, _ = upload_source_file_sync(file_bytes, stored_filename, raw_mime)
+    if not cloud_url:
+        _, local_url = save_media_file_local(file_bytes, stored_filename)
+        cloud_url = local_url
+
+    existing_data = snap.to_dict() or {}
+    alt_label = (existing_data.get("title") or "Zdjęcie tytułowe obiektu").strip()
+    updated_content = _apply_cover_photo_to_markdown(
+        existing_data.get("content") or "",
+        existing_data.get("cover_photo_url"),
+        cloud_url,
+        alt_text=alt_label,
+    )
+
+    now = datetime.now(timezone.utc)
+    updates = {
+        "cover_photo_url": cloud_url,
+        "content": updated_content,
+        "updated_at": now,
+    }
+    doc_ref.update(updates)
+    merged = {**existing_data, **updates}
     return _serialize_generated_doc(doc_id, merged)
 
 
@@ -1521,13 +2328,23 @@ def suggest_protocol_photo_topics(
     note_content = (note.get("content") or "").strip()
     raw_transcript = (note.get("raw_transcript") or "").strip()
 
-    prompt = f"""Jesteś doświadczonym inspektorem budowlanym przygotowującym dokumentację fotograficzną (załączniki zdjęciowe) do protokołu przeglądu budowlanego.
+    is_apartment_doc = (req.document_type or "") == "apartment_handover_inspection"
+    if is_apartment_doc:
+        role_hint = "doświadczonym inspektorem odbiorów mieszkań i doradcą ds. nieruchomości przygotowującym galerię zdjęć do protokołu odbioru i oferty sprzedaży mieszkania"
+        focus_hint = "konkretnych pomieszczeniach, atutach wnętrza oraz ewentualnych usterkach wspomnianych w protokole lub podczas oględzin (np. salon, kuchnia, łazienka, sypialnie, balkon/widok z okna, stolarka okienna, podłogi, ewentualne usterki, budynek z zewnątrz)"
+        caption_style = "atrakcyjnym, konkretnym językiem mieszkaniowo-technicznym po polsku (1 krótkie zdanie)"
+    else:
+        role_hint = "doświadczonym inspektorem budowlanym przygotowującym dokumentację fotograficzną (załączniki zdjęciowe) do protokołu przeglądu budowlanego"
+        focus_hint = "konkretnych elementach i usterkach wspomnianych w protokole lub podczas oględzin (np. kominy, obróbki blacharskie, pokrycie dachowe, rynny, pęknięcia elewacji, balkony, instalacje, cokoły, widoki ogólne)"
+        caption_style = "rzeczowym językiem inżynierskim po polsku (1 krótkie zdanie)"
 
-Na podstawie poniższego protokołu oraz notatki i transkrypcji z oględzin wytypuj od 4 do {req.max_topics} NAJWAŻNIEJSZYCH tematów / elementów budynku / usterek, które MUSZĄ lub POWINNY zostać przedstawione w formie zdjęcia w protokole.
+    prompt = f"""Jesteś {role_hint}.
+
+Na podstawie poniższego protokołu oraz notatki i transkrypcji z oględzin wytypuj od 4 do {req.max_topics} NAJWAŻNIEJSZYCH tematów / elementów / ujęć, które MUSZĄ lub POWINNY zostać przedstawione w formie zdjęcia w protokole.
 
 ZASADY:
-1. Skup się wyłącznie na konkretnych elementach i usterkach wspomnianych w protokole lub podczas oględzin (np. kominy, obróbki blacharskie, pokrycie dachowe, rynny, pęknięcia elewacji, balkony, instalacje, cokoły, widoki ogólne).
-2. Dla każdego tematu przygotuj profesjonalny, gotowy podpis zdjęcia do protokołu (`auto_caption`), napisany rzeczowym językiem inżynierskim po polsku (1 krótkie zdanie).
+1. Skup się wyłącznie na {focus_hint}.
+2. Dla każdego tematu przygotuj profesjonalny, gotowy podpis zdjęcia do protokołu (`auto_caption`), napisany {caption_style}.
 3. Nadaj priorytet: `"high"` (usterka / zalecenie pilne / kluczowy element), `"medium"` (ważny element oceny stanu), `"low"` (zdjęcie poglądowe).
 4. Zwróć WYŁĄCZNIE poprawny JSON w formacie:
 {{

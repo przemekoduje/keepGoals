@@ -54,6 +54,9 @@ export interface Note {
   agentos_property_url?: string;
   agentos_synced_at?: string;
   inspection_type?: InspectionProtocolType | string;
+  color?: string | null;
+  is_archived?: boolean;
+  reminder_at?: string | null;
 }
 
 export interface Project {
@@ -143,7 +146,7 @@ export async function createNote(noteData: { title?: string; content: string; no
   return response.json();
 }
 
-export async function updateNote(noteId: string, noteData: { title?: string; content?: string; note_type?: string; is_pinned?: boolean; project_id?: string | null; project_ids?: string[]; assigned_user_ids?: string[]; is_real_estate?: boolean }): Promise<Note> {
+export async function updateNote(noteId: string, noteData: { title?: string; content?: string; note_type?: string; is_pinned?: boolean; project_id?: string | null; project_ids?: string[]; assigned_user_ids?: string[]; is_real_estate?: boolean; color?: string | null; is_archived?: boolean; reminder_at?: string | null }): Promise<Note> {
   const headers = await getAuthHeaders();
   const response = await fetch(`${API_URL}/api/v1/notes/${noteId}`, {
     method: "PUT",
@@ -973,7 +976,9 @@ export async function uploadLiveInspectionPhoto(
 ): Promise<{ url: string; caption: string }> {
   const headers = await getAuthHeaders(true);
   const formData = new FormData();
-  formData.append("file", blob, `inspection_${Date.now()}.jpg`);
+  const uploadFilename =
+    blob instanceof File && blob.name ? blob.name : `inspection_${Date.now()}.jpg`;
+  formData.append("file", blob, uploadFilename);
   formData.append("caption", caption);
 
   const response = await fetch(`${API_URL}/api/v1/live/photo`, {
@@ -1171,7 +1176,8 @@ export type InspectionProtocolType =
   | "five_year_building_inspection"
   | "gas_installation_inspection"
   | "chimney_inspection"
-  | "electrical_inspection";
+  | "electrical_inspection"
+  | "apartment_handover_inspection";
 
 export type SourceCategory =
   | "previous_protocol"
@@ -1220,6 +1226,68 @@ export interface ProtocolPhotoAttachment {
   topic_id?: string | null;
 }
 
+export type FloorPlanRoomType =
+  | "living"
+  | "bedroom"
+  | "kitchen"
+  | "bathroom"
+  | "wc"
+  | "hallway"
+  | "balcony"
+  | "storage"
+  | "other";
+
+export type WallSide = "top" | "right" | "bottom" | "left";
+
+export interface FloorPlanOpening {
+  id: string;
+  wall: WallSide;
+  offset: number;
+  width_m: number;
+  swing?: "in" | "out";
+}
+
+export type FloorPlanWallKind = "wall" | "partition" | "line";
+
+export interface FloorPlanWall {
+  id: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  kind: FloorPlanWallKind;
+}
+
+export interface FloorPlanPoint {
+  x: number;
+  y: number;
+}
+
+export interface FloorPlanRoom {
+  id: string;
+  name: string;
+  type: FloorPlanRoomType;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  polygon?: FloorPlanPoint[];
+  windows?: FloorPlanOpening[];
+  doors?: FloorPlanOpening[];
+}
+
+export interface FloorPlanData {
+  title?: string;
+  scale_note?: string;
+  north_deg?: number;
+  total_area_declared?: string | null;
+  rooms: FloorPlanRoom[];
+  walls?: FloorPlanWall[];
+  rendered_image_url?: string | null;
+  rendered_image_style?: string | null;
+  updated_at?: string;
+}
+
 export interface GeneratedDocument {
   id: string;
   document_type: string;
@@ -1233,6 +1301,7 @@ export interface GeneratedDocument {
   attachments?: ProtocolPhotoAttachment[];
   google_doc_id?: string | null;
   google_doc_url?: string | null;
+  floor_plan?: FloorPlanData | null;
   custom_instructions?: string;
   model_used?: string;
   created_at: string;
@@ -1461,9 +1530,11 @@ export async function updateGeneratedDocument(
   updates: {
     title?: string;
     content?: string;
+    cover_photo_url?: string | null;
     attachments?: ProtocolPhotoAttachment[];
     google_doc_id?: string | null;
     google_doc_url?: string | null;
+    floor_plan?: FloorPlanData | null;
   }
 ): Promise<GeneratedDocument> {
   const headers = await getAuthHeaders();
@@ -1474,6 +1545,122 @@ export async function updateGeneratedDocument(
   });
   if (!response.ok) {
     throw new Error(`Błąd zapisu dokumentu (${response.status})`);
+  }
+  return response.json();
+}
+
+export async function generateProtocolFloorPlan(
+  noteId: string,
+  docId: string,
+  payload: {
+    refinement_instruction?: string;
+    current_floor_plan?: FloorPlanData | null;
+  } = {}
+): Promise<GeneratedDocument> {
+  const headers = await getAuthHeaders();
+  const response = await fetch(
+    `${API_URL}/api/v1/notes/${noteId}/documents/${docId}/floor-plan/generate`,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+    }
+  );
+  if (!response.ok) {
+    let detail = `Błąd generowania rzutu 2D (${response.status})`;
+    try {
+      const errData = await response.json();
+      if (errData?.detail) detail = typeof errData.detail === "string" ? errData.detail : detail;
+    } catch {}
+    throw new Error(detail);
+  }
+  return response.json();
+}
+
+export async function renderProtocolFloorPlanVisual(
+  noteId: string,
+  docId: string,
+  payload: {
+    floor_plan: FloorPlanData;
+    sketch_data_url?: string;
+    style: "2d_furnished" | "3d_isometric";
+    extra_notes?: string;
+    add_to_gallery?: boolean;
+  }
+): Promise<GeneratedDocument> {
+  const headers = await getAuthHeaders();
+  const response = await fetch(
+    `${API_URL}/api/v1/notes/${noteId}/documents/${docId}/floor-plan/render-visual`,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+    }
+  );
+  if (!response.ok) {
+    let detail = `Błąd renderowania wizualizacji rzutu (${response.status})`;
+    try {
+      const errData = await response.json();
+      if (errData?.detail) detail = typeof errData.detail === "string" ? errData.detail : detail;
+    } catch {}
+    throw new Error(detail);
+  }
+  return response.json();
+}
+
+export async function saveProtocolFloorPlanPng(
+  noteId: string,
+  docId: string,
+  imageDataUrl: string,
+  caption?: string
+): Promise<GeneratedDocument> {
+  const headers = await getAuthHeaders();
+  const response = await fetch(
+    `${API_URL}/api/v1/notes/${noteId}/documents/${docId}/floor-plan/save-png`,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        image_data_url: imageDataUrl,
+        caption: caption || "Rzut poglądowy mieszkania 2D",
+      }),
+    }
+  );
+  if (!response.ok) {
+    let detail = `Błąd zapisu rzutu PNG do galerii (${response.status})`;
+    try {
+      const errData = await response.json();
+      if (errData?.detail) detail = typeof errData.detail === "string" ? errData.detail : detail;
+    } catch {}
+    throw new Error(detail);
+  }
+  return response.json();
+}
+
+export async function uploadProtocolCoverPhoto(
+  noteId: string,
+  docId: string,
+  file: File
+): Promise<GeneratedDocument> {
+  const headers = await getAuthHeaders(true);
+  const formData = new FormData();
+  formData.append("file", file);
+
+  const response = await fetch(
+    `${API_URL}/api/v1/notes/${noteId}/documents/${docId}/cover-photo`,
+    {
+      method: "POST",
+      headers,
+      body: formData,
+    }
+  );
+  if (!response.ok) {
+    let detail = `Błąd zmiany zdjęcia tytułowego (${response.status})`;
+    try {
+      const errData = await response.json();
+      if (errData?.detail) detail = typeof errData.detail === "string" ? errData.detail : detail;
+    } catch {}
+    throw new Error(detail);
   }
   return response.json();
 }

@@ -274,6 +274,58 @@ INSPECTION_PROTOCOLS: Dict[str, Dict[str, str]] = {
 ## 12. Podpisy i pieczęcie
 (Wykonujący pomiary [SEP E], Sprawdzający [SEP D], Właściciel / Zarządca, data sporządzenia).""",
     },
+    "apartment_handover_inspection": {
+        "id": "apartment_handover_inspection",
+        "label": "Odbiór / przegląd techniczny mieszkania",
+        "short_label": "Odbiór mieszkania",
+        "legal_basis": "Odbiór techniczny lokalu mieszkalnego · Karta stanu + Szkic oferty sprzedaży",
+        "cycle": "jednorazowy",
+        "role_persona": (
+            "Jesteś doświadczonym inżynierem odbiorów technicznych mieszkań (rynek pierwotny i wtórny) "
+            "oraz certyfikowanym doradcą ds. nieruchomości. Łączysz rzetelną ocenę techniczną lokalu "
+            "z umiejętnością wyeksponowania jego walorów użytkowych, lokalizacyjnych i sprzedażowych."
+        ),
+        "license_label": "Inspektor / Doradca ds. nieruchomości",
+        "domain_rules": (
+            "- Przeprowadź kompleksową ocenę techniczną mieszkania: ściany/tynki/kąty, podłogi/wylewki, "
+            "okna i parapety, drzwi wejściowe i wewnętrzne, instalacja elektryczna, instalacja wod-kan i CO, "
+            "wentylacja i wilgotność, kuchnia i łazienka, balkon/loggia/piwnica, stan budynku i części wspólnych.\n"
+            "- Przygotuj atrakcyjny, konkretny opis mieszkania (układ pomieszczeń, doświetlenie, ekspozycja, "
+            "standard wykończenia, wyposażenie) na podstawie oględzin, transkrypcji i zdjęć.\n"
+            "- Na podstawie podanego adresu/lokalizacji OBOWIĄZKOWO opracuj sekcję „Walory położenia nieruchomości” "
+            "(komunikacja i dojazd, sklepy i usługi, szkoły/przedszkola, tereny zielone i rekreacja, charakter dzielnicy).\n"
+            "- Przygotuj gotowy do publikacji lub eksportu do AgentOS „Szkic oferty sprzedaży nieruchomości” "
+            "(chwytliwy tytuł ogłoszenia, lead sprzedażowy, punktowane atuty oraz spójny opis ofertowy).\n"
+            "- Każde stwierdzone zastrzeżenie techniczne ujmij rzeczowo w tabeli usterek z priorytetem i uwagą "
+            "do odbioru lub ewentualnego odświeżenia/remontu."
+        ),
+        "statutory_structure": """# PROTOKÓŁ ODBIORU I PRZEGLĄDU TECHNICZNEGO MIESZKANIA
+*(karta stanu technicznego, dokumentacja fotograficzna, walory położenia oraz szkic oferty sprzedaży)*
+
+## 1. Wizytówka mieszkania i parametry kluczowe
+(Tabela Markdown: Adres, Dzielnica/Osiedle, Powierzchnia użytkowa, Liczba pokoi, Piętro / Winda, Rok budowy i technologia, Ogrzewanie i ciepła woda, Ekspozycja okien, Standard wykończenia, Balkon/taras i przynależności, Forma własności / KW, Czynsz administracyjny, Data odbioru/oględzin).
+
+## 2. Opis mieszkania i rozkład pomieszczeń
+(Czytelny opis wnętrza oraz tabela pomieszczeń: Pomieszczenie | Szacowany metraż | Opis wykończenia, wyposażenia i atutów).
+
+## 3. Zdjęcia i zrzuty mieszkania z oględzin
+(Osadzone zdjęcia mieszkania z opisami).
+
+## 4. Szczegółowa ocena stanu technicznego lokalu
+(Tabela oceny 10 kluczowych obszarów: Ściany/tynki, Podłogi/wylewki, Okna/parapety, Drzwi, Elektryka, Wod-kan/CO, Wentylacja/wilgotność, Kuchnia i łazienka, Balkon/przynależności, Budynek i części wspólne + stan liczników i kluczy).
+
+## 5. Wykaz stwierdzonych usterek i prac do wykonania
+(Tabela: Lp. | Pomieszczenie / Element | Opis usterki lub uwagi | Priorytet | Szacowany zakres prac / uwaga do odbioru).
+
+## 6. Walory położenia nieruchomości (automatyczna analiza lokalizacji)
+(Komunikacja i dojazd, sklepy i usługi, szkoły/przedszkola, tereny zielone i rekreacja, charakter okolicy i potencjał rynkowy).
+
+## 7. Gotowy szkic oferty sprzedaży nieruchomości (do AgentOS / portali)
+(Chwytliwy tytuł ogłoszenia, lead, najważniejsze atuty mieszkania w punktach oraz pełny opis sprzedażowy).
+
+## 8. Podsumowanie odbioru i podpisy
+(Ocena ogólna lokalu, rekomendacja techniczna/sprzedażowa, podpisy stron).""",
+    },
 }
 
 

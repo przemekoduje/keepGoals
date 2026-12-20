@@ -20,13 +20,13 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
   const { user } = useAuth();
 
   return (
-    <div className="w-full px-3 py-2 md:hidden">
-      <div className="bg-[#EFEFEF] dark:bg-[#202124] rounded-full border border-[#AAAE7F]/40 shadow-md flex items-center px-3 py-1.5 space-x-2">
+    <div className="w-full px-3 py-2.5 md:hidden">
+      <div className="bg-ws-surface-lowest dark:bg-[#1B1D22] rounded-full border border-ws-outline-variant dark:border-neutral-800 shadow-xs flex items-center px-3 py-1.5 space-x-2">
         {/* Menu Button */}
         <button
           type="button"
           onClick={onOpenMenu}
-          className="p-1.5 text-[#143109] dark:text-slate-300 hover:bg-[#D0D6B3]/40 rounded-full transition-colors"
+          className="p-1.5 text-ws-on-surface-variant dark:text-slate-300 hover:bg-ws-surface-container rounded-full transition-colors"
           aria-label="Otwórz menu"
         >
           <Menu className="w-5 h-5" />
@@ -34,13 +34,13 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
 
         {/* Search Input */}
         <div className="flex-1 flex items-center space-x-2">
-          <Search className="w-4 h-4 text-[#143109]/60 dark:text-slate-500 flex-shrink-0" />
+          <Search className="w-4 h-4 text-ws-on-surface-variant dark:text-slate-500 flex-shrink-0" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder="Wyszukaj notatki"
-            className="w-full bg-transparent border-none text-[#143109] dark:text-slate-100 placeholder-[#143109]/60 dark:placeholder-slate-500 text-sm focus:outline-none focus:ring-0"
+            className="w-full bg-transparent border-none text-ws-on-surface dark:text-slate-100 placeholder-ws-on-surface-variant/75 dark:placeholder-slate-500 text-sm focus:outline-none focus:ring-0"
           />
         </div>
 
@@ -48,7 +48,7 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
         <button
           type="button"
           onClick={onToggleView}
-          className="p-1.5 text-[#143109] dark:text-slate-300 hover:bg-[#D0D6B3]/40 rounded-full transition-colors"
+          className="p-1.5 text-ws-on-surface-variant dark:text-slate-300 hover:bg-ws-surface-container rounded-full transition-colors"
           title={isGridView ? "Widok jednokolumnowy" : "Widok dwukolumnowy"}
         >
           {isGridView ? (
@@ -60,7 +60,7 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
 
         {/* Avatar */}
         <div className="flex-shrink-0">
-          <div className="w-8 h-8 rounded-full bg-[#D0D6B3] text-[#143109] flex items-center justify-center font-bold text-xs border border-[#AAAE7F]">
+          <div className="w-8 h-8 rounded-full bg-ws-primary-container text-ws-on-primary-container flex items-center justify-center font-semibold text-xs border border-ws-primary/20">
             {user?.email ? user.email.charAt(0).toUpperCase() : <User className="w-4 h-4" />}
           </div>
         </div>

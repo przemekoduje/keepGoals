@@ -1,0 +1,556 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>keepGoals — Strona główna | Inspekcja AI</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" src="../../tailwind.config.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Commissioner:wght@400;500;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Source+Code+Pro:wght@400;500&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body antialiased">
+  <div class="min-h-screen flex bg-surface">
+
+    <!-- LEFT NAVIGATION RAIL -->
+    <aside class="min-h-screen w-64 shrink-0 bg-surface-container-lowest border-r border-outline-variant/60 p-md flex flex-col justify-between gap-lg">
+      <div class="flex flex-col gap-lg">
+        <!-- Brand Header -->
+        <div class="flex items-center gap-sm px-sm py-xs">
+          <button
+            data-component-id="button-icon"
+            data-component-type="button"
+            data-component-variant="icon"
+            type="button"
+            aria-label="Zwiń menu"
+            class="inline-flex items-center justify-center w-9 h-9 rounded-full text-on-surface-variant hover:bg-surface-container transition-colors duration-state-change"
+          >
+            <span class="material-symbols-outlined text-[20px]" aria-hidden="true">menu</span>
+          </button>
+          <div class="flex items-center gap-sm">
+            <span class="inline-flex items-center justify-center w-8 h-8 rounded bg-primary text-on-primary">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">architecture</span>
+            </span>
+            <span class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">keepGoals</span>
+          </div>
+        </div>
+
+        <!-- Primary Navigation -->
+        <nav aria-label="Nawigacja główna" class="flex flex-col gap-xs">
+          <a
+            href="#keep"
+            class="flex items-center gap-md px-md py-sm rounded-full bg-primary-container text-on-primary-container font-label text-label-lg transition-colors duration-state-change"
+          >
+            <span class="material-symbols-outlined text-[20px]" aria-hidden="true">lightbulb</span>
+            <span data-design-text-token="label-lg">keep</span>
+          </a>
+
+          <a
+            href="#projects"
+            class="flex items-center gap-md px-md py-sm rounded-full text-on-surface-variant hover:bg-surface-container font-label text-label-lg transition-colors duration-state-change"
+          >
+            <span class="material-symbols-outlined text-[20px]" aria-hidden="true">folder_open</span>
+            <span data-design-text-token="label-lg">projects</span>
+          </a>
+
+          <a
+            href="#goals"
+            class="flex items-center justify-between gap-sm px-md py-sm rounded-full text-on-surface-variant hover:bg-surface-container font-label text-label-lg transition-colors duration-state-change"
+          >
+            <span class="flex items-center gap-md">
+              <span class="material-symbols-outlined text-[20px]" aria-hidden="true">track_changes</span>
+              <span data-design-text-token="label-lg">goals</span>
+            </span>
+            <span class="inline-flex items-center px-sm py-xs rounded-full bg-surface-container text-on-surface-variant font-label text-label-sm" data-design-text-token="label-sm">
+              WKRÓTCE
+            </span>
+          </a>
+
+          <a
+            href="#trash"
+            class="flex items-center gap-md px-md py-sm rounded-full text-on-surface-variant hover:bg-surface-container font-label text-label-lg transition-colors duration-state-change"
+          >
+            <span class="material-symbols-outlined text-[20px]" aria-hidden="true">delete</span>
+            <span data-design-text-token="label-lg">trash</span>
+          </a>
+
+          <a
+            href="#settings"
+            class="flex items-center gap-md px-md py-sm rounded-full text-on-surface-variant hover:bg-surface-container font-label text-label-lg transition-colors duration-state-change"
+          >
+            <span class="material-symbols-outlined text-[20px]" aria-hidden="true">settings</span>
+            <span data-design-text-token="label-lg">settings</span>
+          </a>
+        </nav>
+      </div>
+
+      <!-- User Footer -->
+      <div class="border-t border-outline-variant/60 pt-md flex flex-col gap-sm px-xs">
+        <div class="flex items-center gap-sm text-on-surface-variant">
+          <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">language</span>
+          <span class="font-body text-body-sm" data-design-text-token="body-sm">przemokoduje.com</span>
+        </div>
+        <div class="flex items-center gap-sm text-on-surface-variant">
+          <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">account_circle</span>
+          <span class="font-body text-body-sm break-all" data-design-text-token="body-sm">przemek.rakotny@gmail.com</span>
+        </div>
+        <button
+          data-component-id="button-tertiary"
+          data-component-type="button"
+          data-component-variant="tertiary"
+          type="button"
+          class="mt-xs w-full inline-flex items-center justify-center gap-xs px-md py-sm rounded-full bg-surface-container-low border border-outline-variant text-on-surface font-label text-label-md hover:bg-surface-container transition-colors duration-state-change"
+        >
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">logout</span>
+          <span data-design-text-token="label-md">Wyloguj się</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- MAIN WORKSPACE -->
+    <main class="flex-1 min-w-0 p-lg lg:p-xl flex flex-col gap-xl max-w-[1360px] mx-auto">
+
+      <!-- Top Quick-Capture Bar (Google Keep / Workspace Style) -->
+      <section aria-label="Szybkie tworzenie notatki" class="w-full max-w-2xl mx-auto">
+        <div class="flex items-center justify-between gap-md rounded-full bg-surface-container-lowest border border-outline-variant px-lg py-sm transition-colors duration-state-change focus-within:border-primary focus-within:ring-1 focus-within:ring-primary">
+          <input
+            type="text"
+            placeholder="Utwórz notatkę..."
+            aria-label="Utwórz notatkę"
+            class="flex-1 min-w-0 border-0 bg-transparent p-0 font-body text-body-lg text-on-surface placeholder:text-on-surface-variant focus:ring-0"
+          >
+          <div class="flex items-center gap-xs shrink-0">
+            <button
+              data-component-id="button-icon"
+              data-component-type="button"
+              data-component-variant="icon"
+              type="button"
+              aria-label="Nowa lista kontrolna"
+              class="inline-flex items-center justify-center w-9 h-9 rounded-full text-on-surface-variant hover:bg-surface-container transition-colors duration-state-change"
+            >
+              <span class="material-symbols-outlined text-[20px]" aria-hidden="true">check_circle</span>
+            </button>
+            <button
+              data-component-id="button-icon"
+              data-component-type="button"
+              data-component-variant="icon"
+              type="button"
+              aria-label="Nagraj notatkę głosową"
+              class="inline-flex items-center justify-center w-9 h-9 rounded-full text-on-surface-variant hover:bg-surface-container transition-colors duration-state-change"
+            >
+              <span class="material-symbols-outlined text-[20px]" aria-hidden="true">mic</span>
+            </button>
+            <button
+              data-component-id="button-icon"
+              data-component-type="button"
+              data-component-variant="icon"
+              type="button"
+              aria-label="Dodaj zdjęcia z przeglądu"
+              class="inline-flex items-center justify-center w-9 h-9 rounded-full text-on-surface-variant hover:bg-surface-container transition-colors duration-state-change"
+            >
+              <span class="material-symbols-outlined text-[20px]" aria-hidden="true">image</span>
+            </button>
+            <button
+              data-component-id="button-icon"
+              data-component-type="button"
+              data-component-variant="icon"
+              type="button"
+              aria-label="Nowy protokół budowlany"
+              class="inline-flex items-center justify-center w-9 h-9 rounded-full text-primary hover:bg-primary-container transition-colors duration-state-change"
+            >
+              <span class="material-symbols-outlined text-[20px]" aria-hidden="true">note_add</span>
+            </button>
+            <button
+              data-component-id="button-icon"
+              data-component-type="button"
+              data-component-variant="icon"
+              type="button"
+              aria-label="Nowe nagranie wideo"
+              class="inline-flex items-center justify-center w-9 h-9 rounded-full text-success hover:bg-success-container transition-colors duration-state-change"
+            >
+              <span class="material-symbols-outlined text-[20px]" aria-hidden="true">videocam</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Filter Chips & Sort Controls -->
+      <section aria-label="Filtrowanie i sortowanie" class="flex flex-wrap items-center justify-between gap-md">
+        <div class="flex flex-wrap items-center gap-sm" role="group" aria-label="Kategorie notatek">
+          <button
+            type="button"
+            onclick="selectFilter(this)"
+            class="filter-chip inline-flex items-center gap-sm px-md py-sm rounded-full bg-primary text-on-primary font-label text-label-md transition-colors duration-state-change"
+          >
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">grid_view</span>
+            <span data-design-text-token="label-md">Wszystkie (27)</span>
+          </button>
+
+          <button
+            type="button"
+            onclick="selectFilter(this)"
+            class="filter-chip inline-flex items-center gap-sm px-md py-sm rounded-full bg-surface-container-lowest border border-outline-variant text-on-surface font-label text-label-md hover:bg-surface-container-low transition-colors duration-state-change"
+          >
+            <span class="material-symbols-outlined text-[18px] text-primary" aria-hidden="true">apartment</span>
+            <span data-design-text-token="label-md">Nieruchomości (3)</span>
+          </button>
+
+          <button
+            type="button"
+            onclick="selectFilter(this)"
+            class="filter-chip inline-flex items-center gap-sm px-md py-sm rounded-full bg-surface-container-lowest border border-outline-variant text-on-surface font-label text-label-md hover:bg-surface-container-low transition-colors duration-state-change"
+          >
+            <span class="material-symbols-outlined text-[18px] text-on-surface-variant" aria-hidden="true">videocam</span>
+            <span data-design-text-token="label-md">Wideo (15)</span>
+          </button>
+
+          <button
+            type="button"
+            onclick="selectFilter(this)"
+            class="filter-chip inline-flex items-center gap-sm px-md py-sm rounded-full bg-surface-container-lowest border border-outline-variant text-on-surface font-label text-label-md hover:bg-surface-container-low transition-colors duration-state-change"
+          >
+            <span class="material-symbols-outlined text-[18px] text-on-surface-variant" aria-hidden="true">mic</span>
+            <span data-design-text-token="label-md">Audio (12)</span>
+          </button>
+
+          <button
+            type="button"
+            onclick="selectFilter(this)"
+            class="filter-chip inline-flex items-center gap-sm px-md py-sm rounded-full bg-surface-container-lowest border border-outline-variant text-on-surface font-label text-label-md hover:bg-surface-container-low transition-colors duration-state-change"
+          >
+            <span class="material-symbols-outlined text-[18px] text-on-surface-variant" aria-hidden="true">photo_library</span>
+            <span data-design-text-token="label-md">Ze zdjęciami (3)</span>
+          </button>
+        </div>
+
+        <label class="inline-flex items-center gap-sm">
+          <span class="material-symbols-outlined text-[18px] text-on-surface-variant" aria-hidden="true">swap_vert</span>
+          <span class="font-label text-label-md text-on-surface-variant" data-design-text-token="label-md">Sortuj:</span>
+          <select class="rounded-full bg-surface-container-lowest border border-outline-variant px-md py-xs font-label text-label-md text-on-surface focus:border-primary focus:ring-1 focus:ring-primary">
+            <option selected>Od najnowszych</option>
+            <option>Od najstarszych</option>
+            <option>Alfabetycznie</option>
+          </select>
+        </label>
+      </section>
+
+      <!-- SECTION: PRZYPIĘTE -->
+      <section class="flex flex-col gap-md">
+        <div class="flex items-center justify-between gap-md">
+          <h2 class="font-label text-label-md text-on-surface-variant tracking-wider uppercase" data-design-text-token="label-md">
+            Przypięte
+          </h2>
+          <span class="font-body text-body-sm text-on-surface-variant tabular-nums" data-design-text-token="body-sm">4 dokumenty</span>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-md items-stretch">
+
+          <!-- Card 1 -->
+          <article
+            data-component-id="card-elevated"
+            data-component-type="card"
+            data-component-variant="elevated"
+            class="h-full bg-surface-container-lowest rounded-lg border border-outline-variant/70 p-lg flex flex-col justify-between gap-md transition-colors duration-state-change hover:border-primary/50"
+          >
+            <div class="flex flex-col gap-sm">
+              <div class="flex items-center justify-between gap-sm">
+                <span class="inline-flex items-center px-sm py-xs rounded-full bg-primary-container text-on-primary-container font-label text-label-sm" data-design-text-token="label-sm">
+                  Roczny przegląd
+                </span>
+                <button
+                  data-component-id="button-icon"
+                  data-component-type="button"
+                  data-component-variant="icon"
+                  type="button"
+                  aria-label="Odepnij przegląd"
+                  class="inline-flex items-center justify-center w-8 h-8 rounded-full text-primary bg-primary-container/50 hover:bg-primary-container transition-colors duration-state-change"
+                >
+                  <span class="material-symbols-outlined text-[18px]" style="font-variation-settings: 'FILL' 1;" aria-hidden="true">keep</span>
+                </button>
+              </div>
+
+              <h3 class="font-headline text-headline-sm text-on-surface text-balance" data-design-text-token="headline-sm">
+                Roczny przegląd budowlany: Gliwice, Pocztowa 29B
+              </h3>
+
+              <p class="font-body text-body-sm text-on-surface-variant text-pretty" data-design-text-token="body-sm">
+                art. 62 ust. 1 pkt 1 lit. a–b ustawy Prawo budowlane · Notatka własna (bez AI)
+              </p>
+            </div>
+
+            <div class="flex flex-col gap-sm pt-sm border-t border-outline-variant/50">
+              <div class="flex items-center justify-between gap-sm font-mono text-mono-sm text-on-surface-variant tabular-nums">
+                <span data-design-text-token="mono-sm">18.12.2026 17:56</span>
+                <span data-design-text-token="mono-sm">2 wideo</span>
+              </div>
+              <div class="flex items-center justify-between gap-sm">
+                <span class="font-body text-body-sm text-on-surface-variant tabular-nums" data-design-text-token="body-sm">5 410 znaków</span>
+                <span class="inline-flex items-center gap-xs font-label text-label-md text-primary" data-design-text-token="label-md">
+                  Otwórz
+                  <span class="material-symbols-outlined text-[16px]" aria-hidden="true">arrow_forward</span>
+                </span>
+              </div>
+            </div>
+          </article>
+
+          <!-- Card 2 -->
+          <article
+            data-component-id="card-elevated"
+            data-component-type="card"
+            data-component-variant="elevated"
+            class="h-full bg-surface-container-lowest rounded-lg border border-outline-variant/70 p-lg flex flex-col justify-between gap-md transition-colors duration-state-change hover:border-primary/50"
+          >
+            <div class="flex flex-col gap-sm">
+              <div class="flex items-center justify-between gap-sm">
+                <span class="inline-flex items-center px-sm py-xs rounded-full bg-secondary-container text-on-secondary-container font-label text-label-sm" data-design-text-token="label-sm">
+                  5-letni przegląd
+                </span>
+                <button
+                  data-component-id="button-icon"
+                  data-component-type="button"
+                  data-component-variant="icon"
+                  type="button"
+                  aria-label="Odepnij przegląd"
+                  class="inline-flex items-center justify-center w-8 h-8 rounded-full text-primary bg-primary-container/50 hover:bg-primary-container transition-colors duration-state-change"
+                >
+                  <span class="material-symbols-outlined text-[18px]" style="font-variation-settings: 'FILL' 1;" aria-hidden="true">keep</span>
+                </button>
+              </div>
+
+              <h3 class="font-headline text-headline-sm text-on-surface text-balance" data-design-text-token="headline-sm">
+                5-letni przegląd budowlany: Mikołów, Paprotek 26
+              </h3>
+
+              <p class="font-body text-body-sm text-on-surface-variant text-pretty" data-design-text-token="body-sm">
+                art. 62 ust. 1 pkt 2 ustawy Prawo budowlane · Notatka własna (bez AI)
+              </p>
+            </div>
+
+            <div class="flex flex-col gap-sm pt-sm border-t border-outline-variant/50">
+              <div class="flex items-center justify-between gap-sm font-mono text-mono-sm text-on-surface-variant tabular-nums">
+                <span data-design-text-token="mono-sm">17.12.2026 17:38</span>
+                <span data-design-text-token="mono-sm">4 wideo</span>
+              </div>
+              <div class="flex items-center justify-between gap-sm">
+                <span class="font-body text-body-sm text-on-surface-variant tabular-nums" data-design-text-token="body-sm">8 582 znaków</span>
+                <span class="inline-flex items-center gap-xs font-label text-label-md text-primary" data-design-text-token="label-md">
+                  Otwórz
+                  <span class="material-symbols-outlined text-[16px]" aria-hidden="true">arrow_forward</span>
+                </span>
+              </div>
+            </div>
+          </article>
+
+          <!-- Card 3 -->
+          <article
+            data-component-id="card-elevated"
+            data-component-type="card"
+            data-component-variant="elevated"
+            class="h-full bg-surface-container-lowest rounded-lg border border-outline-variant/70 p-lg flex flex-col justify-between gap-md transition-colors duration-state-change hover:border-primary/50"
+          >
+            <div class="flex flex-col gap-sm">
+              <div class="flex items-center justify-between gap-sm">
+                <span class="inline-flex items-center px-sm py-xs rounded-full bg-primary-container text-on-primary-container font-label text-label-sm" data-design-text-token="label-sm">
+                  Roczny przegląd
+                </span>
+                <button
+                  data-component-id="button-icon"
+                  data-component-type="button"
+                  data-component-variant="icon"
+                  type="button"
+                  aria-label="Odepnij przegląd"
+                  class="inline-flex items-center justify-center w-8 h-8 rounded-full text-primary bg-primary-container/50 hover:bg-primary-container transition-colors duration-state-change"
+                >
+                  <span class="material-symbols-outlined text-[18px]" style="font-variation-settings: 'FILL' 1;" aria-hidden="true">keep</span>
+                </button>
+              </div>
+
+              <h3 class="font-headline text-headline-sm text-on-surface text-balance" data-design-text-token="headline-sm">
+                Roczny przegląd budowlany: Zabrze, ul. 3-go maja 31
+              </h3>
+
+              <p class="font-body text-body-sm text-on-surface-variant text-pretty" data-design-text-token="body-sm">
+                art. 62 ust. 1 pkt 1 lit. a–b ustawy Prawo budowlane · Notatka własna (bez AI)
+              </p>
+            </div>
+
+            <div class="flex flex-col gap-sm pt-sm border-t border-outline-variant/50">
+              <div class="flex items-center justify-between gap-sm font-mono text-mono-sm text-on-surface-variant tabular-nums">
+                <span data-design-text-token="mono-sm">17.12.2026 09:15</span>
+                <span data-design-text-token="mono-sm">5 wideo</span>
+              </div>
+              <div class="flex items-center justify-between gap-sm">
+                <span class="font-body text-body-sm text-on-surface-variant tabular-nums" data-design-text-token="body-sm">14 985 znaków</span>
+                <span class="inline-flex items-center gap-xs font-label text-label-md text-primary" data-design-text-token="label-md">
+                  Otwórz
+                  <span class="material-symbols-outlined text-[16px]" aria-hidden="true">arrow_forward</span>
+                </span>
+              </div>
+            </div>
+          </article>
+
+          <!-- Card 4 -->
+          <article
+            data-component-id="card-elevated"
+            data-component-type="card"
+            data-component-variant="elevated"
+            class="h-full bg-surface-container-lowest rounded-lg border border-outline-variant/70 p-lg flex flex-col justify-between gap-md transition-colors duration-state-change hover:border-primary/50"
+          >
+            <div class="flex flex-col gap-sm">
+              <div class="flex items-center justify-between gap-sm">
+                <span class="inline-flex items-center gap-xs px-sm py-xs rounded-full bg-success-container text-on-success-container font-label text-label-sm" data-design-text-token="label-sm">
+                  <span class="material-symbols-outlined text-[14px]" aria-hidden="true">auto_awesome</span>
+                  Protokół AI
+                </span>
+                <button
+                  data-component-id="button-icon"
+                  data-component-type="button"
+                  data-component-variant="icon"
+                  type="button"
+                  aria-label="Odepnij protokół"
+                  class="inline-flex items-center justify-center w-8 h-8 rounded-full text-primary bg-primary-container/50 hover:bg-primary-container transition-colors duration-state-change"
+                >
+                  <span class="material-symbols-outlined text-[18px]" style="font-variation-settings: 'FILL' 1;" aria-hidden="true">keep</span>
+                </button>
+              </div>
+
+              <h3 class="font-headline text-headline-sm text-on-surface text-balance" data-design-text-token="headline-sm">
+                Protokół przeglądu: Gliwice, Paderewskiego 72-92
+              </h3>
+
+              <p class="font-body text-body-sm text-on-surface-variant text-pretty" data-design-text-token="body-sm">
+                Gemini 4 Live (wideo + głos) · Archiwum wideo w chmurze · 445 768 tokenów
+              </p>
+            </div>
+
+            <div class="flex flex-col gap-sm pt-sm border-t border-outline-variant/50">
+              <div class="flex items-center justify-between gap-sm font-mono text-mono-sm text-on-surface-variant tabular-nums">
+                <span data-design-text-token="mono-sm">15.12.2026 07:04</span>
+                <span data-design-text-token="mono-sm">6 min 27 s</span>
+              </div>
+              <div class="flex items-center justify-between gap-sm">
+                <span class="font-body text-body-sm text-on-surface-variant tabular-nums" data-design-text-token="body-sm">Szac. koszt: ~2,31 zł</span>
+                <span class="inline-flex items-center gap-xs font-label text-label-md text-primary" data-design-text-token="label-md">
+                  Otwórz
+                  <span class="material-symbols-outlined text-[16px]" aria-hidden="true">arrow_forward</span>
+                </span>
+              </div>
+            </div>
+          </article>
+
+        </div>
+      </section>
+
+      <!-- SECTION: INNE -->
+      <section class="flex flex-col gap-md">
+        <div class="flex items-center justify-between gap-md">
+          <h2 class="font-label text-label-md text-on-surface-variant tracking-wider uppercase" data-design-text-token="label-md">
+            Inne
+          </h2>
+          <span class="font-body text-body-sm text-on-surface-variant tabular-nums" data-design-text-token="body-sm">23 notatki</span>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-md items-stretch">
+          <article
+            data-component-id="card-elevated"
+            data-component-type="card"
+            data-component-variant="elevated"
+            class="h-full bg-surface-container-lowest rounded-lg border border-outline-variant/70 p-lg flex flex-col justify-between gap-md transition-colors duration-state-change hover:border-primary/50"
+          >
+            <div class="flex flex-col gap-sm">
+              <div class="flex items-center justify-between gap-sm">
+                <span class="inline-flex items-center px-sm py-xs rounded-full bg-surface-container text-on-surface-variant font-label text-label-sm" data-design-text-token="label-sm">
+                  Notatka wideo
+                </span>
+                <button
+                  data-component-id="button-icon"
+                  data-component-type="button"
+                  data-component-variant="icon"
+                  type="button"
+                  aria-label="Przypnij notatkę"
+                  class="inline-flex items-center justify-center w-8 h-8 rounded-full text-on-surface-variant hover:bg-surface-container transition-colors duration-state-change"
+                >
+                  <span class="material-symbols-outlined text-[18px]" aria-hidden="true">keep</span>
+                </button>
+              </div>
+              <h3 class="font-headline text-headline-sm text-on-surface text-balance" data-design-text-token="headline-sm">
+                Oględziny dachu i obróbek blacharskich: Katowice, Ligocka 14
+              </h3>
+              <p class="font-body text-body-sm text-on-surface-variant text-pretty" data-design-text-token="body-sm">
+                Sprawdzenie rynien oraz szczelności przejść kominowych po opadach.
+              </p>
+            </div>
+            <div class="flex items-center justify-between gap-sm pt-sm border-t border-outline-variant/50 font-mono text-mono-sm text-on-surface-variant tabular-nums">
+              <span data-design-text-token="mono-sm">12.12.2026 14:20</span>
+              <span data-design-text-token="mono-sm">1 wideo</span>
+            </div>
+          </article>
+
+          <article
+            data-component-id="card-elevated"
+            data-component-type="card"
+            data-component-variant="elevated"
+            class="h-full bg-surface-container-lowest rounded-lg border border-outline-variant/70 p-lg flex flex-col justify-between gap-md transition-colors duration-state-change hover:border-primary/50"
+          >
+            <div class="flex flex-col gap-sm">
+              <div class="flex items-center justify-between gap-sm">
+                <span class="inline-flex items-center px-sm py-xs rounded-full bg-surface-container text-on-surface-variant font-label text-label-sm" data-design-text-token="label-sm">
+                  Notatka audio
+                </span>
+                <button
+                  data-component-id="button-icon"
+                  data-component-type="button"
+                  data-component-variant="icon"
+                  type="button"
+                  aria-label="Przypnij notatkę"
+                  class="inline-flex items-center justify-center w-8 h-8 rounded-full text-on-surface-variant hover:bg-surface-container transition-colors duration-state-change"
+                >
+                  <span class="material-symbols-outlined text-[18px]" aria-hidden="true">keep</span>
+                </button>
+              </div>
+              <h3 class="font-headline text-headline-sm text-on-surface text-balance" data-design-text-token="headline-sm">
+                Lista zaleceń pokontrolnych — wspólnota mieszkaniowa
+              </h3>
+              <p class="font-body text-body-sm text-on-surface-variant text-pretty" data-design-text-token="body-sm">
+                Priorytety napraw na I kwartał 2027: uzupełnienie ubytków tynku i regulacja samozamykaczy.
+              </p>
+            </div>
+            <div class="flex items-center justify-between gap-sm pt-sm border-t border-outline-variant/50 font-mono text-mono-sm text-on-surface-variant tabular-nums">
+              <span data-design-text-token="mono-sm">10.12.2026 11:05</span>
+              <span data-design-text-token="mono-sm">Audio 3:12</span>
+            </div>
+          </article>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <script>
+    function selectFilter(activeBtn) {
+      document.querySelectorAll('.filter-chip').forEach((btn) => {
+        btn.classList.remove('bg-primary', 'text-on-primary');
+        btn.classList.add('bg-surface-container-lowest', 'border', 'border-outline-variant', 'text-on-surface');
+      });
+      activeBtn.classList.add('bg-primary', 'text-on-primary');
+      activeBtn.classList.remove('bg-surface-container-lowest', 'border', 'border-outline-variant', 'text-on-surface');
+    }
+  </script>
+</body>
+</html>

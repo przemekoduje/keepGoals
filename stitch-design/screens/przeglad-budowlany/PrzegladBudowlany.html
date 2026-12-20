@@ -1,0 +1,749 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Roczny przegląd budowlany: Gliwice, Pocztowa 29B — Inspekcja AI</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" src="../../tailwind.config.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Commissioner:wght@400;500;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Source+Code+Pro:wght@400;500&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body antialiased">
+  <div class="min-h-screen flex flex-col bg-surface">
+
+    <!-- Sticky Hairline-Ruled Top Bar -->
+    <header class="sticky top-0 z-30 bg-surface-container-lowest border-b border-outline-variant/60 px-lg py-sm">
+      <div class="max-w-[1600px] mx-auto flex items-center justify-between gap-md">
+        <div class="flex items-center gap-md min-w-0">
+          <button
+            data-component-id="button-tertiary"
+            data-component-type="button"
+            data-component-variant="tertiary"
+            type="button"
+            class="inline-flex items-center gap-xs px-md py-sm rounded-full bg-surface-container-low text-on-surface font-label text-label-lg transition-colors duration-state-change ease-state-change hover:bg-surface-container focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary shrink-0"
+          >
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">arrow_back</span>
+            <span data-design-text-token="label-lg">Wróć</span>
+          </button>
+
+          <div class="flex items-center gap-sm min-w-0">
+            <span class="text-outline-variant shrink-0" aria-hidden="true">/</span>
+            <span class="font-title text-title-md text-on-surface truncate" data-design-text-token="title-md">
+              Roczny przegląd budowlany: Gliwice, Pocztowa 29B
+            </span>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-sm shrink-0">
+          <button
+            data-component-id="button-tertiary"
+            data-component-type="button"
+            data-component-variant="tertiary"
+            type="button"
+            class="inline-flex items-center gap-xs px-md py-sm rounded-full bg-surface-container-lowest border border-outline-variant text-on-surface font-label text-label-lg transition-colors duration-state-change ease-state-change hover:bg-surface-container-low focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+          >
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">edit</span>
+            <span data-design-text-token="label-lg">Edytuj</span>
+          </button>
+
+          <button
+            data-component-id="button-with-icon"
+            data-component-type="button"
+            data-component-variant="with-icon"
+            type="button"
+            class="inline-flex items-center gap-sm px-lg py-sm rounded-full bg-primary-container text-on-primary-container font-label text-label-lg transition-colors duration-state-change ease-state-change hover:bg-surface-container-high focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+          >
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">auto_awesome</span>
+            <span data-design-text-token="label-lg">Zapytaj AI</span>
+          </button>
+
+          <div class="hidden sm:flex items-center gap-xs pl-xs">
+            <button
+              data-component-id="button-icon"
+              data-component-type="button"
+              data-component-variant="icon"
+              type="button"
+              aria-label="Przypnij przegląd"
+              class="inline-flex items-center justify-center w-9 h-9 rounded-full text-on-surface-variant transition-colors duration-state-change hover:bg-surface-container"
+            >
+              <span class="material-symbols-outlined text-[20px]" aria-hidden="true">keep</span>
+            </button>
+            <button
+              data-component-id="button-icon"
+              data-component-type="button"
+              data-component-variant="icon"
+              type="button"
+              aria-label="Udostępnij"
+              class="inline-flex items-center justify-center w-9 h-9 rounded-full text-on-surface-variant transition-colors duration-state-change hover:bg-surface-container"
+            >
+              <span class="material-symbols-outlined text-[20px]" aria-hidden="true">share</span>
+            </button>
+            <button
+              data-component-id="button-icon"
+              data-component-type="button"
+              data-component-variant="icon"
+              type="button"
+              aria-label="Ustawienia dokumentu"
+              class="inline-flex items-center justify-center w-9 h-9 rounded-full text-on-surface-variant transition-colors duration-state-change hover:bg-surface-container"
+            >
+              <span class="material-symbols-outlined text-[20px]" aria-hidden="true">settings</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- Airy 3-Pane Google Workspace Layout -->
+    <div class="flex-1 w-full max-w-[1600px] mx-auto p-md lg:p-lg grid grid-cols-1 lg:grid-cols-[310px_minmax(0,1fr)_340px] gap-md lg:gap-lg items-start">
+
+      <!-- LEFT PANE: Źródła dla AI & Dane protokołu -->
+      <aside class="min-h-screen bg-surface-container-lowest rounded-lg border border-outline-variant/60 p-lg flex flex-col gap-lg">
+
+        <!-- Źródła dla AI -->
+        <section class="flex flex-col gap-md">
+          <div class="flex items-center justify-between gap-sm">
+            <div class="flex items-center gap-sm">
+              <span class="material-symbols-outlined text-[20px] text-primary" aria-hidden="true">folder_open</span>
+              <h2 class="font-headline text-headline-sm text-on-surface" data-design-text-token="headline-sm">Źródła dla AI</h2>
+            </div>
+            <span
+              data-component-id="badge-numeric"
+              data-component-type="badge"
+              data-component-variant="numeric"
+              role="status"
+              class="inline-flex items-center px-sm py-xs rounded-full bg-surface-container text-on-surface-variant font-label text-label-sm tabular-nums"
+            >
+              <span data-design-text-token="label-sm">0 aktyw.</span>
+            </span>
+          </div>
+
+          <button
+            type="button"
+            class="w-full rounded-md border border-dashed border-outline-variant bg-surface-container-low p-md flex flex-col items-center text-center gap-xs transition-colors duration-state-change hover:bg-surface-container hover:border-primary/50"
+          >
+            <span class="material-symbols-outlined text-[22px] text-primary" aria-hidden="true">upload_file</span>
+            <span class="font-label text-label-lg text-on-surface" data-design-text-token="label-lg">Dodaj pliki źródłowe</span>
+            <span class="font-body text-body-sm text-on-surface-variant" data-design-text-token="body-sm">PDF, zdjęcia, DOCX, XLSX, wzory</span>
+          </button>
+
+          <button
+            data-component-id="button-secondary"
+            data-component-type="button"
+            data-component-variant="secondary"
+            type="button"
+            class="w-full inline-flex items-center justify-center gap-sm px-md py-sm rounded-full bg-primary-container text-on-primary-container font-label text-label-lg transition-colors duration-state-change hover:bg-surface-container-high"
+          >
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">add_to_drive</span>
+            <span data-design-text-token="label-lg">Importuj z Dysku / Docs</span>
+          </button>
+
+          <label class="flex items-start gap-sm cursor-pointer pt-xs">
+            <input type="checkbox" class="mt-0.5 rounded-sm border-outline-variant text-primary focus:ring-primary">
+            <span class="font-body text-body-sm text-on-surface-variant" data-design-text-token="body-sm">
+              Zapisz jako wspólny wzór (Roczny budowlany)
+            </span>
+          </label>
+        </section>
+
+        <hr class="border-outline-variant/60">
+
+        <!-- Dokument końcowy AI -->
+        <section class="flex flex-col gap-md">
+          <div class="flex items-center justify-between gap-sm">
+            <div class="flex items-center gap-sm">
+              <span class="material-symbols-outlined text-[20px] text-primary" aria-hidden="true">fact_check</span>
+              <h2 class="font-headline text-headline-sm text-on-surface" data-design-text-token="headline-sm">Dokument końcowy AI</h2>
+            </div>
+            <span class="inline-flex items-center px-sm py-xs rounded-full bg-primary-container text-on-primary-container font-label text-label-sm" data-design-text-token="label-sm">
+              Roczny
+            </span>
+          </div>
+
+          <!-- Typ protokołu -->
+          <label class="flex flex-col gap-xs">
+            <span class="font-label text-label-md text-on-surface-variant" data-design-text-token="label-md">Typ protokołu (Prawo budowlane)</span>
+            <select class="w-full rounded bg-surface-container-low border border-outline-variant px-md py-sm font-body text-body-md text-on-surface focus:bg-surface-container-lowest focus:border-primary focus:ring-1 focus:ring-primary">
+              <option selected>Roczny przegląd budowlany</option>
+              <option>Pięcioletni przegląd budowlany</option>
+              <option>Przegląd okresowy doraźny</option>
+            </select>
+            <span class="font-mono text-mono-sm text-on-surface-variant" data-design-text-token="mono-sm">art. 62 ust. 1 pkt 1 lit. a–b PB</span>
+          </label>
+
+          <!-- Kontekst dla AI -->
+          <div class="rounded bg-surface-container-low px-md py-sm flex items-center justify-between gap-sm">
+            <span class="font-body text-body-sm text-on-surface-variant" data-design-text-token="body-sm">Kontekst dla AI</span>
+            <span class="font-label text-label-md text-on-surface tabular-nums" data-design-text-token="label-md">Notatka + 0 pliki</span>
+          </div>
+
+          <!-- Dane protokołu, nr i miniatura -->
+          <details open class="group flex flex-col gap-md">
+            <summary class="flex items-center justify-between cursor-pointer list-none py-xs font-title text-title-md text-on-surface">
+              <span data-design-text-token="title-md">Dane protokołu, nr i miniatura</span>
+              <span class="material-symbols-outlined text-[20px] text-on-surface-variant transition-transform duration-state-change group-open:rotate-180" aria-hidden="true">expand_more</span>
+            </summary>
+
+            <div class="flex flex-col gap-md pt-sm">
+              <label data-component-id="input-field-text" data-component-type="input-field" data-component-variant="text" class="flex flex-col gap-xs">
+                <span class="font-label text-label-md text-on-surface-variant" data-design-text-token="label-md">Nr protokołu</span>
+                <input
+                  type="text"
+                  placeholder="np. PB/01/2026"
+                  class="w-full rounded bg-surface-container-low border border-outline-variant px-md py-sm font-mono text-mono-sm text-on-surface placeholder:text-outline focus:bg-surface-container-lowest focus:border-primary focus:ring-1 focus:ring-primary"
+                >
+              </label>
+
+              <label data-component-id="input-field-text" data-component-type="input-field" data-component-variant="text" class="flex flex-col gap-xs">
+                <span class="font-label text-label-md text-on-surface-variant" data-design-text-token="label-md">Adres / nazwa obiektu</span>
+                <input
+                  type="text"
+                  value="Roczny przegląd budowlany: Gliwice, Pocztowa 29B"
+                  class="w-full rounded bg-surface-container-low border border-outline-variant px-md py-sm font-body text-body-md text-on-surface focus:bg-surface-container-lowest focus:border-primary focus:ring-1 focus:ring-primary"
+                >
+              </label>
+
+              <div class="flex flex-col gap-xs">
+                <span class="font-label text-label-md text-on-surface-variant" data-design-text-token="label-md">Zdjęcie na stronę tytułową</span>
+                <button
+                  type="button"
+                  class="w-full inline-flex items-center justify-center gap-sm px-md py-sm rounded bg-surface-container-low border border-outline-variant text-on-surface font-label text-label-md transition-colors duration-state-change hover:bg-surface-container"
+                >
+                  <span class="material-symbols-outlined text-[18px] text-primary" aria-hidden="true">add_a_photo</span>
+                  <span data-design-text-token="label-md">Wgraj zdjęcie tytułowe</span>
+                </button>
+              </div>
+
+              <label data-component-id="input-field-text" data-component-type="input-field" data-component-variant="text" class="flex flex-col gap-xs">
+                <span class="font-label text-label-md text-on-surface-variant" data-design-text-token="label-md">Osoba kontrolująca</span>
+                <input
+                  type="text"
+                  placeholder="mgr inż. Jan Kowalski"
+                  class="w-full rounded bg-surface-container-low border border-outline-variant px-md py-sm font-body text-body-md text-on-surface placeholder:text-outline focus:bg-surface-container-lowest focus:border-primary focus:ring-1 focus:ring-primary"
+                >
+              </label>
+
+              <label data-component-id="input-field-text" data-component-type="input-field" data-component-variant="text" class="flex flex-col gap-xs">
+                <span class="font-label text-label-md text-on-surface-variant" data-design-text-token="label-md">Nr uprawnień budowlanych / OIIB</span>
+                <input
+                  type="text"
+                  placeholder="np. SLK/1234/OWOK/18 · OIIB"
+                  class="w-full rounded bg-surface-container-low border border-outline-variant px-md py-sm font-mono text-mono-sm text-on-surface placeholder:text-outline focus:bg-surface-container-lowest focus:border-primary focus:ring-1 focus:ring-primary"
+                >
+              </label>
+
+              <label data-component-id="input-field-text" data-component-type="input-field" data-component-variant="text" class="flex flex-col gap-xs">
+                <span class="font-label text-label-md text-on-surface-variant" data-design-text-token="label-md">Data kontroli</span>
+                <input
+                  type="date"
+                  value="2026-12-19"
+                  class="w-full rounded bg-surface-container-low border border-outline-variant px-md py-sm font-mono text-mono-sm text-on-surface tabular-nums focus:bg-surface-container-lowest focus:border-primary focus:ring-1 focus:ring-primary"
+                >
+              </label>
+
+              <label class="flex flex-col gap-xs">
+                <span class="font-label text-label-md text-on-surface-variant" data-design-text-token="label-md">Dodatkowe wytyczne (opcjonalnie)</span>
+                <textarea
+                  rows="2"
+                  placeholder="np. szczególne uwagi, zalecenia inwestora..."
+                  class="w-full rounded bg-surface-container-low border border-outline-variant px-md py-sm font-body text-body-md text-on-surface placeholder:text-outline focus:bg-surface-container-lowest focus:border-primary focus:ring-1 focus:ring-primary"
+                ></textarea>
+              </label>
+            </div>
+          </details>
+        </section>
+
+      </aside>
+
+      <!-- CENTER PANE: Główny dokument przeglądu -->
+      <main class="min-h-screen bg-surface-container-lowest rounded-lg border border-outline-variant/60 p-lg lg:p-xl">
+        <div class="max-w-3xl mx-auto flex flex-col gap-lg">
+
+          <!-- Document Header & Metadata -->
+          <header class="flex flex-col gap-md">
+            <div class="flex flex-wrap items-center gap-sm text-on-surface-variant">
+              <span class="inline-flex items-center px-sm py-xs rounded-full bg-primary-container text-on-primary-container font-label text-label-sm" data-design-text-token="label-sm">
+                Przegląd techniczny
+              </span>
+              <span class="font-body text-body-sm tabular-nums" data-design-text-token="body-sm">18 grudnia 18:56</span>
+              <span aria-hidden="true">·</span>
+              <span class="font-body text-body-sm tabular-nums" data-design-text-token="body-sm">~4 min czytania</span>
+              <button
+                type="button"
+                class="inline-flex items-center gap-xs px-sm py-xs rounded-full bg-surface-container-low border border-outline-variant font-label text-label-sm text-on-surface hover:bg-surface-container transition-colors duration-state-change"
+              >
+                <span class="material-symbols-outlined text-[15px] text-on-surface-variant" aria-hidden="true">folder</span>
+                <span data-design-text-token="label-sm">Projekt</span>
+                <span class="material-symbols-outlined text-[15px]" aria-hidden="true">expand_more</span>
+              </button>
+            </div>
+
+            <h1 class="font-headline text-headline-lg text-on-surface text-balance" data-design-text-token="headline-lg">
+              Roczny przegląd budowlany: Gliwice, Pocztowa 29B
+            </h1>
+
+            <!-- Segmented Pill Tabs -->
+            <div
+              data-component-id="tabs-with-icon"
+              data-component-type="tabs"
+              data-component-variant="with-icon"
+              class="pt-xs"
+            >
+              <div role="tablist" aria-label="Widoki dokumentu" class="inline-flex flex-wrap items-center gap-xs p-xs rounded-full bg-surface-container-low border border-outline-variant/60">
+                <button
+                  role="tab"
+                  id="tab-notatka"
+                  aria-selected="true"
+                  aria-controls="panel-notatka"
+                  tabindex="0"
+                  onclick="switchTab('notatka')"
+                  class="tab-btn inline-flex items-center gap-sm px-md py-sm rounded-full bg-primary-container text-on-primary-container font-label text-label-lg transition-colors duration-state-change"
+                >
+                  <span class="material-symbols-outlined text-[18px]" aria-hidden="true">description</span>
+                  <span data-design-text-token="label-lg">Notatka</span>
+                </button>
+                <button
+                  role="tab"
+                  id="tab-dokumenty"
+                  aria-selected="false"
+                  aria-controls="panel-dokumenty"
+                  tabindex="-1"
+                  onclick="switchTab('dokumenty')"
+                  class="tab-btn inline-flex items-center gap-sm px-md py-sm rounded-full text-on-surface-variant hover:bg-surface-container font-label text-label-lg transition-colors duration-state-change"
+                >
+                  <span class="material-symbols-outlined text-[18px]" aria-hidden="true">auto_awesome</span>
+                  <span data-design-text-token="label-lg">Dokumenty AI</span>
+                </button>
+                <button
+                  role="tab"
+                  id="tab-transkrypcja"
+                  aria-selected="false"
+                  aria-controls="panel-transkrypcja"
+                  tabindex="-1"
+                  onclick="switchTab('transkrypcja')"
+                  class="tab-btn inline-flex items-center gap-sm px-md py-sm rounded-full text-on-surface-variant hover:bg-surface-container font-label text-label-lg transition-colors duration-state-change"
+                >
+                  <span class="material-symbols-outlined text-[18px]" aria-hidden="true">subject</span>
+                  <span data-design-text-token="label-lg">Transkrypcja</span>
+                </button>
+              </div>
+            </div>
+          </header>
+
+          <!-- TAB PANEL 1: Notatka -->
+          <div id="panel-notatka" role="tabpanel" aria-labelledby="tab-notatka" class="flex flex-col gap-xl">
+
+            <!-- Clean Structured Metadata Summary Card -->
+            <section class="rounded-md bg-surface-container-low p-lg flex flex-col gap-md">
+              <div class="flex items-center justify-between gap-md">
+                <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Roczny przegląd budowlany</h2>
+                <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">Notatka własna (bez AI)</span>
+              </div>
+
+              <dl class="grid grid-cols-1 sm:grid-cols-2 gap-md pt-xs">
+                <div class="flex flex-col gap-xs">
+                  <dt class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">Podstawa prawna</dt>
+                  <dd class="font-body text-body-md text-on-surface" data-design-text-token="body-md">art. 62 ust. 1 pkt 1 lit. a–b ustawy z dnia 7 lipca 1994 r. – Prawo budowlane</dd>
+                </div>
+                <div class="flex flex-col gap-xs">
+                  <dt class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">Data utworzenia</dt>
+                  <dd class="font-mono text-mono-sm text-on-surface tabular-nums" data-design-text-token="mono-sm">18.12.2026 17:56</dd>
+                </div>
+                <div class="flex flex-col gap-xs">
+                  <dt class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">Obiekt / Lokalizacja</dt>
+                  <dd class="font-body text-body-md text-on-surface" data-design-text-token="body-md">Gliwice, Pocztowa 29B</dd>
+                </div>
+                <div class="flex flex-col gap-xs">
+                  <dt class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">Załączone materiały</dt>
+                  <dd class="font-body text-body-md text-on-surface tabular-nums" data-design-text-token="body-md">Transkrypcja: 5 410 znaków · Wideo: 2</dd>
+                </div>
+              </dl>
+            </section>
+
+            <!-- Uwagi i notatki z oględzin -->
+            <section class="flex flex-col gap-sm">
+              <div class="flex items-center gap-sm">
+                <span class="material-symbols-outlined text-[20px] text-primary" aria-hidden="true">edit_note</span>
+                <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Uwagi i notatki z oględzin</h2>
+              </div>
+              <div class="rounded-md border border-outline-variant/70 bg-surface-container-lowest p-md">
+                <p class="font-body text-body-lg text-on-surface text-pretty" data-design-text-token="body-lg">
+                  notatka testowa
+                </p>
+              </div>
+            </section>
+
+            <!-- Materiały wideo z przeglądu -->
+            <section class="flex flex-col gap-sm">
+              <div class="flex items-center gap-sm">
+                <span class="material-symbols-outlined text-[20px] text-primary" aria-hidden="true">videocam</span>
+                <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Materiały wideo z przeglądu (2)</h2>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-md">
+                <button
+                  type="button"
+                  class="flex items-center justify-between gap-md rounded-md bg-surface-container-low border border-primary/30 p-md text-left transition-colors duration-state-change hover:bg-primary-container/40"
+                >
+                  <div class="flex items-center gap-sm min-w-0">
+                    <span class="material-symbols-outlined text-[20px] text-primary shrink-0" aria-hidden="true">play_circle</span>
+                    <div class="flex flex-col min-w-0">
+                      <span class="font-mono text-mono-sm text-primary truncate" data-design-text-token="mono-sm">IMG_1879.mp4</span>
+                      <span class="font-body text-body-sm text-on-surface-variant" data-design-text-token="body-sm">Główne nagranie w odtwarzaczu</span>
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  class="flex items-center justify-between gap-md rounded-md bg-surface-container-low border border-outline-variant/60 p-md text-left transition-colors duration-state-change hover:bg-surface-container"
+                >
+                  <div class="flex items-center gap-sm min-w-0">
+                    <span class="material-symbols-outlined text-[20px] text-on-surface-variant shrink-0" aria-hidden="true">movie</span>
+                    <div class="flex flex-col min-w-0">
+                      <span class="font-mono text-mono-sm text-on-surface truncate" data-design-text-token="mono-sm">IMG_1888.mp4</span>
+                      <span class="font-body text-body-sm text-on-surface-variant" data-design-text-token="body-sm">Klatka schodowa i posadzki</span>
+                    </div>
+                  </div>
+                </button>
+              </div>
+            </section>
+
+            <!-- Transkrypcja audio z przeglądu (clean readable dialogue turns) -->
+            <section class="flex flex-col gap-md">
+              <div class="flex items-center justify-between gap-sm">
+                <div class="flex items-center gap-sm">
+                  <span class="material-symbols-outlined text-[20px] text-primary" aria-hidden="true">graphic_eq</span>
+                  <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Transkrypcja audio z przeglądu</h2>
+                </div>
+                <span class="font-body text-body-sm text-on-surface-variant tabular-nums" data-design-text-token="body-sm">5 410 znaków</span>
+              </div>
+
+              <div class="flex flex-col gap-md max-w-prose">
+                <div class="rounded-md bg-surface-container-low p-md flex flex-col gap-xs">
+                  <span class="font-label text-label-sm text-primary" data-design-text-token="label-sm">Inspektor</span>
+                  <p class="font-body text-body-md text-on-surface text-pretty" data-design-text-token="body-md">
+                    Rozpoczynam przegląd budowlany budynku na ulicy Pocztowej 29B. Budynek typu galeriowego z zewnętrznymi klatkami — nadbudowana klatka i galerie z wejściami do mieszkań. Udostępniam obraz.
+                  </p>
+                </div>
+
+                <div class="rounded-md bg-surface-container-lowest border border-outline-variant/60 p-md flex flex-col gap-xs">
+                  <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">Asystent AI</span>
+                  <p class="font-body text-body-md text-on-surface text-pretty" data-design-text-token="body-md">
+                    Rozumiem, zaczynamy przegląd. Widzę białe kombi zaparkowane przed budynkiem z balkonami lub galeriami oraz widocznymi bramami garażowymi. Zauważam powtarzające się zapadliska w kostce brukowej przy wjazdach do garaży.
+                  </p>
+                </div>
+
+                <div class="rounded-md bg-surface-container-low p-md flex flex-col gap-xs">
+                  <span class="font-label text-label-sm text-primary" data-design-text-token="label-sm">Inspektor</span>
+                  <p class="font-body text-body-md text-on-surface text-pretty" data-design-text-token="body-md">
+                    Konstrukcja żelbetowa i barierki stalowe. W przyziemiu mamy część garażową — w ostatnich przeglądach zwracamy uwagę na zapadliska w kostce w rejonie wjazdów. Teraz sprawdzam płyty balkonowe pod kątem szczelności i uszkodzeń mechanicznych.
+                  </p>
+                </div>
+
+                <div class="rounded-md bg-surface-container-lowest border border-outline-variant/60 p-md flex flex-col gap-xs">
+                  <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">Asystent AI</span>
+                  <p class="font-body text-body-md text-on-surface text-pretty" data-design-text-token="body-md">
+                    Zgadzam się, płyty balkonowe wydają się w dobrym stanie, bez widocznych pęknięć czy zacieków. Ogólny stan elewacji oceniam jako dobry.
+                  </p>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <!-- TAB PANEL 2: Dokumenty AI -->
+          <div id="panel-dokumenty" role="tabpanel" aria-labelledby="tab-dokumenty" hidden class="flex flex-col gap-lg">
+            <div class="rounded-md bg-surface-container-low p-xl flex flex-col items-center text-center gap-md">
+              <span class="material-symbols-outlined text-[36px] text-primary" aria-hidden="true">auto_awesome</span>
+              <div class="flex flex-col gap-xs max-w-md">
+                <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Wygeneruj protokół końcowy AI</h2>
+                <p class="font-body text-body-md text-on-surface-variant text-pretty" data-design-text-token="body-md">
+                  Na podstawie notatki, transkrypcji oraz 2 zaakceptowanych załączników zdjęciowych AI przygotuje projekt protokołu zgodny z art. 62 PB.
+                </p>
+              </div>
+              <button
+                data-component-id="button-primary"
+                data-component-type="button"
+                data-component-variant="primary"
+                type="button"
+                class="inline-flex items-center gap-sm px-lg py-sm rounded-full bg-primary text-on-primary font-label text-label-lg transition-colors duration-state-change hover:opacity-90"
+              >
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">auto_awesome</span>
+                <span data-design-text-token="label-lg">Generuj dokument AI</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- TAB PANEL 3: Transkrypcja -->
+          <div id="panel-transkrypcja" role="tabpanel" aria-labelledby="tab-transkrypcja" hidden class="flex flex-col gap-md">
+            <div class="rounded-md bg-surface-container-low p-lg flex flex-col gap-md max-w-prose">
+              <div class="flex items-center justify-between">
+                <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Pełna transkrypcja nagrania</h2>
+                <span class="font-mono text-mono-sm text-on-surface-variant tabular-nums" data-design-text-token="mono-sm">02:35 · 5 410 zn.</span>
+              </div>
+              <p class="font-body text-body-md text-on-surface leading-relaxed text-pretty" data-design-text-token="body-md">
+                [00:00] Rozpoczynam przegląd budowlany budynku na ulicy Pocztowej 29B. Budynek typu galeriowego z zewnętrznymi klatkami. Konstrukcja żelbetowa i barierki stalowe. W przyziemiu część garażowa z powtarzającymi się zapadliskami kostki brukowej przy wjazdach. Płyty balkonowe w dobrym stanie, bez widocznych pęknięć i zacieków.
+              </p>
+            </div>
+          </div>
+
+        </div>
+      </main>
+
+      <!-- RIGHT PANE: Nagranie wideo & Załączniki zdjęciowe AI -->
+      <aside class="min-h-screen bg-surface-container-lowest rounded-lg border border-outline-variant/60 p-lg flex flex-col gap-lg">
+
+        <!-- Nagranie wideo -->
+        <section class="flex flex-col gap-sm">
+          <div class="flex items-center justify-between gap-sm">
+            <div class="flex items-center gap-sm">
+              <span class="material-symbols-outlined text-[20px] text-primary" aria-hidden="true">smart_display</span>
+              <h2 class="font-headline text-headline-sm text-on-surface" data-design-text-token="headline-sm">Nagranie wideo</h2>
+            </div>
+            <button
+              type="button"
+              class="inline-flex items-center gap-xs px-sm py-xs rounded-full bg-surface-container-low border border-outline-variant text-on-surface-variant font-label text-label-sm hover:bg-surface-container transition-colors duration-state-change"
+            >
+              <span class="material-symbols-outlined text-[15px]" aria-hidden="true">download</span>
+              <span data-design-text-token="label-sm">Plik</span>
+            </button>
+          </div>
+
+          <div class="relative rounded-md overflow-hidden bg-on-surface">
+            <img
+              src="../../images/inspection_garage_video.jpg"
+              alt="Klatka z nagrania przeglądu budynku — elewacja i bramy garażowe"
+              class="w-full aspect-video object-cover"
+            >
+            <div class="absolute inset-x-0 bottom-0 bg-on-surface/80 text-surface-container-lowest px-md py-sm flex items-center justify-between gap-sm">
+              <div class="flex items-center gap-sm">
+                <button type="button" aria-label="Odtwórz nagranie" class="inline-flex items-center justify-center hover:opacity-80">
+                  <span class="material-symbols-outlined text-[20px]" aria-hidden="true">play_arrow</span>
+                </button>
+                <span class="font-mono text-mono-sm tabular-nums" data-design-text-token="mono-sm">0:00 / 2:35</span>
+              </div>
+              <div class="flex items-center gap-xs">
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">volume_up</span>
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">fullscreen</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <hr class="border-outline-variant/60">
+
+        <!-- Załączniki zdjęciowe (AI + klatki) -->
+        <section class="flex flex-col gap-md">
+          <div class="flex items-center justify-between gap-sm">
+            <div class="flex items-center gap-sm min-w-0">
+              <span class="material-symbols-outlined text-[20px] text-primary shrink-0" aria-hidden="true">photo_library</span>
+              <h2 class="font-headline text-headline-sm text-on-surface truncate" data-design-text-token="headline-sm">Załączniki zdjęciowe</h2>
+            </div>
+            <span
+              data-component-id="badge-success"
+              data-component-type="badge"
+              data-component-variant="success"
+              role="status"
+              class="inline-flex items-center px-sm py-xs rounded-full bg-success-container text-on-success-container font-label text-label-sm tabular-nums shrink-0"
+            >
+              <span data-design-text-token="label-sm">3/6</span>
+            </span>
+          </div>
+
+          <p class="font-body text-body-sm text-on-surface-variant tabular-nums" data-design-text-token="body-sm">
+            2 wideo · 0 zdjęć · AI + klatki
+          </p>
+
+          <!-- Krok 1 -->
+          <div class="flex flex-col gap-sm">
+            <div class="flex items-center justify-between gap-sm">
+              <span class="font-label text-label-md text-on-surface-variant" data-design-text-token="label-md">Krok 1 · Tematy do wyszukania</span>
+              <button type="button" class="inline-flex items-center gap-xs font-label text-label-sm text-primary hover:underline">
+                <span class="material-symbols-outlined text-[15px]" aria-hidden="true">refresh</span>
+                <span data-design-text-token="label-sm">Odśwież</span>
+              </button>
+            </div>
+
+            <div class="flex flex-col gap-sm">
+              <!-- Finding 1 -->
+              <article
+                data-component-id="card-outlined"
+                data-component-type="card"
+                data-component-variant="outlined"
+                class="rounded-md bg-surface-container-low border border-outline-variant/70 p-md flex flex-col gap-xs"
+              >
+                <div class="flex items-start justify-between gap-sm">
+                  <h3 class="font-title text-title-md text-on-surface" data-design-text-token="title-md">1. Pęknięcia i odspojony tynk na klatce</h3>
+                  <button type="button" aria-label="Usuń temat" class="text-on-surface-variant hover:text-error shrink-0">
+                    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">delete_outline</span>
+                  </button>
+                </div>
+                <p class="font-body text-body-sm text-on-surface-variant" data-design-text-token="body-sm">Elewacja / Klatka schodowa · 3 propozycje</p>
+                <div class="flex flex-wrap items-center gap-xs pt-xs">
+                  <span
+                    data-component-id="badge-error"
+                    data-component-type="badge"
+                    data-component-variant="error"
+                    role="status"
+                    class="inline-flex items-center px-sm py-xs rounded-full bg-error-container text-on-error-container font-label text-label-sm"
+                  >
+                    <span data-design-text-token="label-sm">Pilne</span>
+                  </span>
+                  <span
+                    data-component-id="badge-success"
+                    data-component-type="badge"
+                    data-component-variant="success"
+                    role="status"
+                    class="inline-flex items-center gap-xs px-sm py-xs rounded-full bg-success-container text-on-success-container font-label text-label-sm"
+                  >
+                    <span class="material-symbols-outlined text-[14px]" aria-hidden="true">check</span>
+                    <span data-design-text-token="label-sm">W protokole</span>
+                  </span>
+                </div>
+              </article>
+
+              <!-- Finding 2 -->
+              <article
+                data-component-id="card-outlined"
+                data-component-type="card"
+                data-component-variant="outlined"
+                class="rounded-md bg-surface-container-low border border-outline-variant/70 p-md flex flex-col gap-xs"
+              >
+                <div class="flex items-start justify-between gap-sm">
+                  <h3 class="font-title text-title-md text-on-surface" data-design-text-token="title-md">2. Zapadliska kostki brukowej przy wjazdach</h3>
+                  <button type="button" aria-label="Usuń temat" class="text-on-surface-variant hover:text-error shrink-0">
+                    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">delete_outline</span>
+                  </button>
+                </div>
+                <p class="font-body text-body-sm text-on-surface-variant" data-design-text-token="body-sm">Teren wokół budynku · 2 propozycje</p>
+                <div class="flex flex-wrap items-center gap-xs pt-xs">
+                  <span
+                    data-component-id="badge-error"
+                    data-component-type="badge"
+                    data-component-variant="error"
+                    role="status"
+                    class="inline-flex items-center px-sm py-xs rounded-full bg-error-container text-on-error-container font-label text-label-sm"
+                  >
+                    <span data-design-text-token="label-sm">Pilne</span>
+                  </span>
+                  <span
+                    data-component-id="badge-success"
+                    data-component-type="badge"
+                    data-component-variant="success"
+                    role="status"
+                    class="inline-flex items-center gap-xs px-sm py-xs rounded-full bg-success-container text-on-success-container font-label text-label-sm"
+                  >
+                    <span class="material-symbols-outlined text-[14px]" aria-hidden="true">check</span>
+                    <span data-design-text-token="label-sm">W protokole</span>
+                  </span>
+                </div>
+              </article>
+
+              <!-- Finding 3 -->
+              <article
+                data-component-id="card-outlined"
+                data-component-type="card"
+                data-component-variant="outlined"
+                class="rounded-md bg-surface-container-low border border-outline-variant/70 p-md flex flex-col gap-xs"
+              >
+                <div class="flex items-start justify-between gap-sm">
+                  <h3 class="font-title text-title-md text-on-surface" data-design-text-token="title-md">3. Zawilgocenia poddasza przy oknach dachowych</h3>
+                  <button type="button" aria-label="Usuń temat" class="text-on-surface-variant hover:text-error shrink-0">
+                    <span class="material-symbols-outlined text-[18px]" aria-hidden="true">delete_outline</span>
+                  </button>
+                </div>
+              </article>
+            </div>
+
+            <button type="button" class="inline-flex items-center gap-xs py-xs font-label text-label-md text-primary hover:underline self-start">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">add</span>
+              <span data-design-text-token="label-md">Dodaj własny temat zdjęcia</span>
+            </button>
+
+            <button
+              data-component-id="button-primary"
+              data-component-type="button"
+              data-component-variant="primary"
+              type="button"
+              class="w-full inline-flex items-center justify-center gap-xs px-md py-sm rounded-full bg-primary text-on-primary font-label text-label-md transition-colors duration-state-change hover:opacity-90"
+            >
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">search</span>
+              <span data-design-text-token="label-md">Ponów wyszukiwanie (6 tematów)</span>
+            </button>
+          </div>
+
+          <hr class="border-outline-variant/60">
+
+          <!-- Krok 3: Klatki wideo -->
+          <div class="flex flex-col gap-sm">
+            <div class="flex items-center justify-between gap-sm">
+              <span class="font-label text-label-md text-on-surface-variant truncate" data-design-text-token="label-md">Krok 3 · Stan posadzek i stopni</span>
+              <button type="button" class="font-label text-label-sm text-primary hover:underline shrink-0" data-design-text-token="label-sm">
+                Wszystkie (12)
+              </button>
+            </div>
+
+            <div class="rounded-md bg-surface-container-low border border-outline-variant/70 overflow-hidden flex flex-col">
+              <div class="relative">
+                <img
+                  src="../../images/inspection_stairwell_frame.jpg"
+                  alt="Klatka z wideo IMG_1888.mp4 — posadzka z płytek oraz stopnie"
+                  class="w-full aspect-[4/3] object-cover"
+                >
+                <span class="absolute top-sm left-sm px-sm py-xs rounded-full bg-on-surface/80 text-surface-container-lowest font-mono text-mono-sm tabular-nums" data-design-text-token="mono-sm">
+                  00:19
+                </span>
+              </div>
+              <div class="p-sm flex flex-col gap-xs">
+                <span class="font-mono text-mono-sm text-on-surface" data-design-text-token="mono-sm">IMG_1888.mp4</span>
+                <span class="font-body text-body-sm text-on-surface-variant" data-design-text-token="body-sm">Posadzka z płytek oraz stopnie...</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+      </aside>
+
+    </div>
+  </div>
+
+  <script>
+    function switchTab(tabId) {
+      const tabs = ['notatka', 'dokumenty', 'transkrypcja'];
+      tabs.forEach((id) => {
+        const btn = document.getElementById('tab-' + id);
+        const panel = document.getElementById('panel-' + id);
+        const isActive = id === tabId;
+
+        btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+        btn.setAttribute('tabindex', isActive ? '0' : '-1');
+
+        if (isActive) {
+          btn.classList.add('bg-primary-container', 'text-on-primary-container');
+          btn.classList.remove('text-on-surface-variant', 'hover:bg-surface-container');
+          panel.removeAttribute('hidden');
+        } else {
+          btn.classList.remove('bg-primary-container', 'text-on-primary-container');
+          btn.classList.add('text-on-surface-variant', 'hover:bg-surface-container');
+          panel.setAttribute('hidden', '');
+        }
+      });
+    }
+  </script>
+</body>
+</html>

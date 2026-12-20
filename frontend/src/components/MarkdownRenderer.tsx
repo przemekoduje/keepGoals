@@ -1,13 +1,36 @@
 import React from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Check } from "lucide-react";
+import { Check, Play, Image as ImageIcon, Volume2 } from "lucide-react";
+
+export interface MarkdownMediaLinkPayload {
+  type: "video" | "audio" | "image";
+  url: string;
+  title: string;
+}
 
 interface MarkdownRendererProps {
   content: string;
   onChange?: (newContent: string) => void;
   variant?: "card" | "document";
   onImageClick?: (src: string, alt?: string) => void;
+  onMediaLinkClick?: (media: MarkdownMediaLinkPayload) => void;
+  activeMediaUrl?: string | null;
+}
+
+function detectMediaLinkType(href: string, label: string): "video" | "audio" | "image" | null {
+  const cleanHref = (href || "").split("#")[0].split("?")[0];
+  let decodedHref = cleanHref;
+  try {
+    decodedHref = decodeURIComponent(cleanHref);
+  } catch {
+    // keep raw path
+  }
+  const combined = `${decodedHref.toLowerCase()} ${(label || "").toLowerCase()}`;
+  if (/\.(mp4|mov|webm|m4v|avi|mkv)(\b|$)/i.test(combined)) return "video";
+  if (/\.(mp3|wav|m4a|ogg|aac)(\b|$)/i.test(combined)) return "audio";
+  if (/\.(jpg|jpeg|png|webp|gif|heic|heif)(\b|$)/i.test(combined)) return "image";
+  return null;
 }
 
 export interface DocumentHeading {
@@ -168,6 +191,8 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
   onChange,
   variant = "card",
   onImageClick,
+  onMediaLinkClick,
+  activeMediaUrl,
 }) => {
   const isDoc = variant === "document";
 
@@ -199,7 +224,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
         h1: ({ children, ...props }: any) => (
           <h1
             id={nextHeadingId(children)}
-            className="text-xl sm:text-2xl font-semibold text-neutral-900 dark:text-neutral-50 mt-8 mb-3 tracking-tight first:mt-0 scroll-mt-6"
+            className="font-headline text-xl sm:text-2xl font-semibold text-ws-on-surface dark:text-neutral-50 mt-8 mb-3 tracking-[-0.2px] first:mt-0 scroll-mt-6"
             {...props}
           >
             {children}
@@ -208,7 +233,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
         h2: ({ children, ...props }: any) => (
           <h2
             id={nextHeadingId(children)}
-            className="text-lg sm:text-[19px] font-semibold text-neutral-900 dark:text-neutral-100 mt-7 mb-2.5 pt-5 border-t border-neutral-100 dark:border-neutral-800/80 tracking-tight first:mt-0 first:pt-0 first:border-t-0 scroll-mt-6"
+            className="font-headline text-lg sm:text-[20px] font-semibold text-ws-on-surface dark:text-neutral-100 mt-7 mb-2.5 pt-5 border-t border-ws-outline-variant/60 dark:border-neutral-800/80 tracking-[-0.15px] first:mt-0 first:pt-0 first:border-t-0 scroll-mt-6"
             {...props}
           >
             {children}
@@ -217,7 +242,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
         h3: ({ children, ...props }: any) => (
           <h3
             id={nextHeadingId(children)}
-            className="text-[15px] sm:text-base font-semibold text-neutral-800 dark:text-neutral-200 mt-5 mb-2 tracking-tight first:mt-0 scroll-mt-6"
+            className="font-headline text-[15px] sm:text-base font-semibold text-ws-on-surface dark:text-neutral-200 mt-5 mb-2 first:mt-0 scroll-mt-6"
             {...props}
           >
             {children}
@@ -225,7 +250,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
         ),
         h4: ({ children, ...props }: any) => (
           <h4
-            className="text-sm font-semibold text-neutral-700 dark:text-neutral-300 mt-4 mb-1.5 tracking-tight"
+            className="text-sm font-semibold text-ws-on-surface-variant dark:text-neutral-300 mt-4 mb-1.5"
             {...props}
           >
             {children}
@@ -233,7 +258,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
         ),
         p: ({ ...props }: any) => (
           <p
-            className="text-[15px] leading-[1.72] text-neutral-700 dark:text-neutral-300 mb-3.5 last:mb-0"
+            className="text-[15px] leading-[1.7] text-ws-on-surface dark:text-neutral-300 mb-3.5 last:mb-0"
             {...props}
           />
         ),
@@ -248,16 +273,16 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
                   onImageClick(src, alt);
                 }
               }}
-              className={`max-w-full max-h-[420px] w-auto h-auto rounded-xl border border-neutral-200/80 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900 object-contain ${
+              className={`max-w-full max-h-[420px] w-auto h-auto rounded-2xl border border-ws-outline-variant/80 dark:border-neutral-800 bg-ws-surface-low dark:bg-neutral-900 object-contain ${
                 onImageClick
-                  ? "cursor-zoom-in hover:border-[#20808D]/60 transition-colors"
+                  ? "cursor-zoom-in hover:border-ws-primary/60 transition-colors"
                   : ""
               }`}
               loading="lazy"
               {...props}
             />
             {alt && alt.trim() && alt.trim().toLowerCase() !== "image" && (
-              <figcaption className="mt-1.5 text-xs text-neutral-500 dark:text-neutral-400">
+              <figcaption className="mt-1.5 text-xs text-ws-on-surface-variant dark:text-neutral-400">
                 {alt}
               </figcaption>
             )}
@@ -265,45 +290,45 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
         ),
         ul: ({ ...props }: any) => (
           <ul
-            className="list-disc pl-5 mb-3.5 space-y-1.5 text-[15px] leading-[1.7] text-neutral-700 dark:text-neutral-300 marker:text-neutral-400 dark:marker:text-neutral-500"
+            className="list-disc pl-5 mb-3.5 space-y-1.5 text-[15px] leading-[1.7] text-ws-on-surface dark:text-neutral-300 marker:text-ws-outline dark:marker:text-neutral-500"
             {...props}
           />
         ),
         ol: ({ ...props }: any) => (
           <ol
-            className="list-decimal pl-5 mb-3.5 space-y-1.5 text-[15px] leading-[1.7] text-neutral-700 dark:text-neutral-300 marker:text-neutral-400 dark:marker:text-neutral-500"
+            className="list-decimal pl-5 mb-3.5 space-y-1.5 text-[15px] leading-[1.7] text-ws-on-surface dark:text-neutral-300 marker:text-ws-outline dark:marker:text-neutral-500"
             {...props}
           />
         ),
         li: ({ ...props }: any) => (
-          <li className="text-neutral-700 dark:text-neutral-300 pl-0.5" {...props} />
+          <li className="text-ws-on-surface dark:text-neutral-300 pl-0.5" {...props} />
         ),
         blockquote: ({ ...props }: any) => (
           <blockquote
-            className="my-4 pl-4 py-1 border-l-2 border-[#20808D] text-neutral-600 dark:text-neutral-400"
+            className="my-4 pl-4 py-1.5 border-l-2 border-ws-primary bg-ws-surface-low/80 dark:bg-neutral-900/40 rounded-r-xl text-ws-on-surface-variant dark:text-neutral-400"
             {...props}
           />
         ),
         hr: ({ ...props }: any) => (
-          <hr className="my-6 border-neutral-200/80 dark:border-neutral-800" {...props} />
+          <hr className="my-6 border-ws-outline-variant/70 dark:border-neutral-800" {...props} />
         ),
         table: ({ ...props }: any) => (
-          <div className="my-4 overflow-x-auto rounded-xl border border-neutral-200 dark:border-neutral-800">
+          <div className="my-4 overflow-x-auto rounded-2xl border border-ws-outline-variant/80 dark:border-neutral-800">
             <table className="w-full text-sm text-left border-collapse" {...props} />
           </div>
         ),
         thead: ({ ...props }: any) => (
           <thead
-            className="bg-neutral-50 dark:bg-neutral-900 text-xs font-medium text-neutral-500 dark:text-neutral-400 border-b border-neutral-200 dark:border-neutral-800"
+            className="bg-ws-surface-low dark:bg-neutral-900 text-xs font-medium text-ws-on-surface-variant dark:text-neutral-400 border-b border-ws-outline-variant/80 dark:border-neutral-800"
             {...props}
           />
         ),
         th: ({ ...props }: any) => (
-          <th className="px-3.5 py-2.5 font-semibold" {...props} />
+          <th className="px-4 py-2.5 font-semibold" {...props} />
         ),
         td: ({ ...props }: any) => (
           <td
-            className="px-3.5 py-2.5 border-t border-neutral-100 dark:border-neutral-800/80 text-neutral-700 dark:text-neutral-300"
+            className="px-4 py-2.5 border-t border-ws-outline-variant/50 dark:border-neutral-800/80 text-ws-on-surface dark:text-neutral-300"
             {...props}
           />
         ),
@@ -312,7 +337,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
           if (isBlock) {
             return (
               <code
-                className="block p-4 my-4 rounded-xl bg-neutral-950 text-neutral-100 text-[13px] font-mono overflow-x-auto leading-relaxed border border-neutral-800"
+                className="block p-4 my-4 rounded-2xl bg-[#191C23] text-neutral-100 text-[13px] font-wsmono overflow-x-auto leading-relaxed border border-neutral-800"
                 {...props}
               >
                 {children}
@@ -321,24 +346,64 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
           }
           return (
             <code
-              className="px-1.5 py-0.5 rounded bg-neutral-100 dark:bg-neutral-800 text-[13.5px] font-mono text-neutral-800 dark:text-neutral-200"
+              className="px-1.5 py-0.5 rounded-md bg-ws-surface-container dark:bg-neutral-800 text-[13px] font-wsmono text-ws-on-surface dark:text-neutral-200"
               {...props}
             >
               {children}
             </code>
           );
         },
-        a: ({ ...props }: any) => (
-          <a
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={(e) => e.stopPropagation()}
-            className="text-[#20808D] dark:text-[#2AB3C6] font-medium hover:underline underline-offset-2 transition-colors"
-            {...props}
-          />
-        ),
+        a: ({ href, children, ...props }: any) => {
+          const linkText = getReactNodeText(children).trim();
+          const mediaType = href ? detectMediaLinkType(href, linkText) : null;
+          if (mediaType && onMediaLinkClick && href) {
+            const isActive = Boolean(activeMediaUrl && activeMediaUrl === href);
+            return (
+              <a
+                href={href}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onMediaLinkClick({
+                    type: mediaType,
+                    url: href,
+                    title: linkText || "Materiał z przeglądu",
+                  });
+                }}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[13px] font-medium align-middle transition-colors cursor-pointer no-underline ${
+                  isActive
+                    ? "bg-ws-primary-container dark:bg-[#005BBF]/30 text-ws-on-primary-container dark:text-blue-200 ring-1 ring-ws-primary/35"
+                    : "bg-ws-surface-low dark:bg-neutral-800/80 text-ws-primary dark:text-blue-300 border border-ws-outline-variant/80 dark:border-neutral-700 hover:bg-ws-primary-container/60 dark:hover:bg-[#005BBF]/20 hover:border-ws-primary/40"
+                }`}
+                title="Otwórz w podglądzie w prawym panelu (bez opuszczania strony)"
+                {...props}
+              >
+                {mediaType === "video" ? (
+                  <Play className="w-3.5 h-3.5 fill-current shrink-0" />
+                ) : mediaType === "audio" ? (
+                  <Volume2 className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span className="font-wsmono text-xs">{children}</span>
+              </a>
+            );
+          }
+          return (
+            <a
+              href={href}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => e.stopPropagation()}
+              className="text-ws-primary dark:text-blue-300 font-medium hover:underline underline-offset-2 transition-colors"
+              {...props}
+            >
+              {children}
+            </a>
+          );
+        },
         strong: ({ ...props }: any) => (
-          <strong className="font-semibold text-neutral-900 dark:text-neutral-50" {...props} />
+          <strong className="font-semibold text-ws-on-surface dark:text-neutral-50" {...props} />
         ),
         input: ({ ...props }: any) => {
           if (props.type === "checkbox") {
@@ -347,7 +412,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
                 type="checkbox"
                 checked={props.checked}
                 disabled
-                className="rounded border-neutral-300 text-[#20808D] dark:border-neutral-600 h-4 w-4 mr-2 accent-[#20808D] align-middle"
+                className="rounded border-ws-outline-variant text-ws-primary dark:border-neutral-600 h-4 w-4 mr-2 accent-ws-primary align-middle"
                 {...props}
               />
             );
@@ -497,8 +562,8 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
                         aria-checked={item.checked}
                         className={`mt-[3px] w-[18px] h-[18px] rounded-[5px] flex items-center justify-center shrink-0 border transition-colors ${
                           item.checked
-                            ? "bg-[#20808D] border-[#20808D] text-white"
-                            : "bg-white dark:bg-neutral-900 border-neutral-300 dark:border-neutral-600 group-hover:border-[#20808D]"
+                            ? "bg-ws-primary border-ws-primary text-white"
+                            : "bg-ws-surface-lowest dark:bg-neutral-900 border-ws-outline-variant dark:border-neutral-600 group-hover:border-ws-primary"
                         }`}
                       >
                         {item.checked && <Check className="w-3 h-3 stroke-[3]" />}

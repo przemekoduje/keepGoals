@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -831,4 +832,424 @@ def render_blueprint_markdown(
         result = result + "\n" + "\n".join(extra_lines).rstrip()
 
     return result
+
+
+# ─── DETERMINISTYCZNY RENDERER: ODBIÓR / PRZEGLĄD TECHNICZNY MIESZKANIA ──────
+
+APARTMENT_ELEMENT_ROWS: List[tuple[str, str, str]] = [
+    ("Ściany, tynki, sufity i kąty", "stan_sciany_tynki", "opis_sciany_tynki"),
+    ("Podłogi, wylewki i listwy przypodłogowe", "stan_podlogi_wylewki", "opis_podlogi_wylewki"),
+    ("Okna, przeszklenia, uszczelki i parapety", "stan_okna_parapety", "opis_okna_parapety"),
+    ("Drzwi wejściowe i wewnętrzne", "stan_drzwi", "opis_drzwi"),
+    ("Instalacja elektryczna, rozdzielnica i osprzęt", "stan_elektryka", "opis_elektryka"),
+    ("Instalacja wodno-kanalizacyjna i CO (grzejniki)", "stan_wod_kan_co", "opis_wod_kan_co"),
+    ("Wentylacja, wilgotność i izolacyjność termiczna", "stan_wentylacja_wilgoc", "opis_wentylacja_wilgoc"),
+    ("Kuchnia i łazienka (armatura, zabudowa, okładziny)", "stan_kuchnia_lazienka", "opis_kuchnia_lazienka"),
+    ("Balkon / loggia / taras / przynależności", "stan_balkon_przynaleznosci", "opis_balkon_przynaleznosci"),
+    ("Budynek, klatka schodowa, winda i części wspólne", "stan_budynek_czesci_wspolne", "opis_budynek_czesci_wspolne"),
+]
+
+
+def build_deterministic_apartment_json_prompt(
+    note: Dict[str, Any],
+    inspector_name: str,
+    license_number: str,
+    inspection_date: str,
+    property_address: str,
+    protocol_number: str,
+    cover_photo_url: str,
+    custom_instructions: str,
+    source_manifest_lines: List[str],
+    created_at_str: str,
+    location_context: str = "",
+    photo_captions: Optional[List[str]] = None,
+) -> str:
+    """
+    Buduje prompt zmuszający Gemini do zwrócenia kompletnego obiektu JSON
+    dla protokołu odbioru / przeglądu technicznego mieszkania wraz z automatycznymi
+    walorami położenia oraz gotowym szkicem oferty sprzedaży nieruchomości.
+    """
+    today_str = _format_polish_date(inspection_date)
+
+    info_lines = [
+        "- Rodzaj dokumentu: Odbiór / przegląd techniczny mieszkania + gotowy szkic oferty sprzedaży",
+        f"- Data oględzin / odbioru: {today_str}",
+    ]
+    if protocol_number:
+        info_lines.append(f"- Numer protokołu: {protocol_number}")
+    if property_address:
+        info_lines.append(f"- Adres mieszkania: {property_address}")
+    if inspector_name:
+        info_lines.append(f"- Inspektor / Doradca: {inspector_name}")
+    if license_number:
+        info_lines.append(f"- Uprawnienia / nr licencji: {license_number}")
+    if cover_photo_url:
+        info_lines.append(f"- Zdjęcie główne mieszkania: obecne ({cover_photo_url})")
+
+    manifest_text = "\n".join(source_manifest_lines) if source_manifest_lines else "(brak dodatkowych plików źródłowych)"
+    extra_block = f"\nDODATKOWE WYTYCZNE UŻYTKOWNIKA:\n{custom_instructions.strip()}\n" if custom_instructions.strip() else ""
+
+    location_block = ""
+    if location_context and location_context.strip():
+        location_block = (
+            "\n--- ZWERYFIKOWANE INFORMACJE O LOKALIZACJI I OKOLICY (WYSZUKANE AUTOMATYCZNIE WG ADRESU) ---\n"
+            f"{location_context.strip()}\n"
+            "Wykorzystaj powyższe konkretne informacje o okolicy, dzielnicy, komunikacji, sklepach, szkołach i terenach zielonych "
+            "do pełnego, atrakcyjnego i prawdziwego wypełnienia sekcji walorów położenia oraz szkicu oferty sprzedaży.\n"
+        )
+    else:
+        location_block = (
+            "\n--- WSKAZÓWKA DOT. WALORÓW POŁOŻENIA ---\n"
+            "Na podstawie adresu mieszkania (ulica, osiedle, dzielnica, miasto z notatki lub formularza) "
+            "automatycznie uzupełnij realistyczne i pomocne walory położenia nieruchomości (komunikacja, infrastruktura, "
+            "edukacja, zieleń, charakter osiedla). Jeśli w ogóle nie podano żadnej lokalizacji, wpisz `[do uzupełnienia]`.\n"
+        )
+
+    photos_hint = ""
+    if photo_captions:
+        joined = "\n".join(f"- {c}" for c in photo_captions[:20])
+        photos_hint = f"\n--- DOSTĘPNE ZDJĘCIA / ZRZUTY MIESZKANIA ---\n{joined}\n"
+
+    schema_example = {
+        "numer_protokolu": "string lub [do uzupełnienia]",
+        "adres_mieszkania": "pełny adres lokalu (ulica, numer, miasto)",
+        "dzielnica_osiedle": "nazwa dzielnicy lub osiedla (np. Śródmieście / Osiedle Wojska Polskiego)",
+        "miejscowosc": "nazwa miasta",
+        "powierzchnia_uzytkowa": "np. 54,5 m² lub [do uzupełnienia]",
+        "liczba_pokoi": "np. 3 pokoje (salon + 2 sypialnie + osobna kuchnia)",
+        "pietro_i_winda": "np. 3. piętro / 4 (bez windy) lub 11/11 (z windą)",
+        "rok_budowy_technologia": "np. lata 80., wielka płyta po termomodernizacji / nowe budownictwo 2024",
+        "ogrzewanie_ciepla_woda": "np. ogrzewanie miejskie, ciepła woda z sieci / gazowe",
+        "ekspozycja_okien": "np. dwustronne (południe–północ) lub [do uzupełnienia]",
+        "standard_wykonczenia": "np. Do zamieszkania / Do odświeżenia / Do remontu / Stan deweloperski",
+        "balkon_przynaleznosci": "np. Balkon ok. 4 m², piwnica, wspólny wiatrołap / brak",
+        "forma_wlasnosci_kw": "np. Pełna własność z KW / Spółdzielcze własnościowe / [do uzupełnienia]",
+        "czynsz_administracyjny": "np. ok. 650 zł / mies. lub [do uzupełnienia]",
+        "cel_ogledzin_lub_cena": "np. Odbiór techniczny / Przygotowanie do sprzedaży (cena: [do uzupełnienia])",
+        "uczestnicy_odbioru": "np. Właściciel lokalu / Kupujący / Przedstawiciel dewelopera",
+        "opis_mieszkania": "3–6 zdań: konkretny, rzeczowy i przyjazny opis mieszkania (układ, wysokość, doświetlenie, widok, wrażenia z oględzin i zdjęć).",
+        "pomieszczenia": [
+            {
+                "nazwa": "Salon z wyjściem na balkon",
+                "metraz": "ok. 20 m² lub [do pomiaru]",
+                "opis": "Konkretny opis wykończenia, podłóg, okien, wyposażenia i atutów pomieszczenia.",
+            }
+        ],
+        "stan_sciany_tynki": "Dobry | Zadowalający | Niezadowalający | Zły | Brak danych",
+        "opis_sciany_tynki": "Opis stanu tynków, gładzi, malowania, ewentualnych rys lub zawilgoceń.",
+        "stan_podlogi_wylewki": "Dobry | Zadowalający | Niezadowalający | Zły | Brak danych",
+        "opis_podlogi_wylewki": "Opis paneli, parkietu, płytek, wylewek, równości posadzek i listew.",
+        "stan_okna_parapety": "Dobry | Zadowalający | Niezadowalający | Zły | Brak danych",
+        "opis_okna_parapety": "Opis stolarki okiennej (PCV/drewno, pakiety szybowe, szczelność, regulacja okuć, parapety).",
+        "stan_drzwi": "Dobry | Zadowalający | Niezadowalający | Zły | Brak danych",
+        "opis_drzwi": "Opis drzwi wejściowych (antywłamaniowe/standard) i drzwi wewnętrznych z ościeżnicami.",
+        "stan_elektryka": "Dobry | Zadowalający | Niezadowalający | Zły | Brak danych",
+        "opis_elektryka": "Opis instalacji elektrycznej (miedziana/aluminiowa, rozdzielnica, RCD, gniazda, oświetlenie).",
+        "stan_wod_kan_co": "Dobry | Zadowalający | Niezadowalający | Zły | Brak danych",
+        "opis_wod_kan_co": "Opis pionów, podejść wod-kan, grzejników, zaworów termostatycznych i ewentualnych wycieków.",
+        "stan_wentylacja_wilgoc": "Dobry | Zadowalający | Niezadowalający | Zły | Brak danych",
+        "opis_wentylacja_wilgoc": "Opis ciągu wentylacyjnego w kuchni i łazience, oznak wilgoci, pleśni lub mostków termicznych.",
+        "stan_kuchnia_lazienka": "Dobry | Zadowalający | Niezadowalający | Zły | Brak danych",
+        "opis_kuchnia_lazienka": "Opis zabudowy kuchennej, AGD, płytek, armatury, wanny/prysznica, szczelności silikonów.",
+        "stan_balkon_przynaleznosci": "Dobry | Zadowalający | Niezadowalający | Zły | Nie występuje | Brak danych",
+        "opis_balkon_przynaleznosci": "Opis posadzki balkonu, balustrady, obróbek blacharskich, piwnicy / komórki lokatorskiej.",
+        "stan_budynek_czesci_wspolne": "Dobry | Zadowalający | Niezadowalający | Zły | Brak danych",
+        "opis_budynek_czesci_wspolne": "Opis elewacji, termomodernizacji, klatki schodowej, windy, domofonu, parkingu pod blokiem.",
+        "liczniki_i_klucze": "Informacje o licznikach (prąd, woda zimna/ciepła, gaz, ciepłomierz) oraz kluczach/pilotach lub [do uzupełnienia przy przekazaniu].",
+        "usterki": [
+            {
+                "lokalizacja": "np. Łazienka / Salon – okno balkonowe",
+                "opis": "Konkretny opis usterki lub elementu do poprawy/odświeżenia",
+                "pilnosc": "Pilne (przed zamieszkaniem) | Zalecane (odświeżenie) | Kosmetyczne / Opcjonalne",
+                "uwaga_naprawcza": "Zalecany sposób usunięcia lub wpływ na budżet / odbiór",
+            }
+        ],
+        "szacowany_naklad_prac": "Krótkie podsumowanie: czy mieszkanie jest gotowe do zamieszkania od zaraz, wymaga lekkiego odświeżenia czy remontu oraz jakie są główne pozycje.",
+        "ocena_ogolna_techniczna": "np. dobry (gotowe do zamieszkania) / zadowalający (do odświeżenia) / wymagający remontu",
+        "walory_lokalizacji_podsumowanie": "2–3 zdania podsumowujące atrakcyjność położenia mieszkania dla przyszłego nabywcy lub najemcy.",
+        "komunikacja_i_dojazd": "Konkretny opis komunikacji miejskiej (autobusy, tramwaje, kolej), dróg wyjazdowych (np. DTŚ, A1, A4) i czasu dojazdu do centrum.",
+        "sklepy_i_uslugi": "Sklepy spożywcze, dyskonty, apteki, przychodnie, punkty usługowe, restauracje i galerie w najbliższej okolicy.",
+        "edukacja_i_rodzina": "Żłobki, przedszkola, szkoły podstawowe/średnie, uczelnie, place zabaw w pobliżu.",
+        "zielen_i_rekreacja": "Parki, skwery, ścieżki rowerowe, tereny spacerowe, baseny, siłownie i obiekty sportowe w sąsiedztwie.",
+        "charakter_okolicy_i_potencjal": "Spokój/dynamika dzielnicy, bezpieczeństwo, parkingi, profil mieszkańców oraz potencjał inwestycyjny / na wynajem / odsprzedaż.",
+        "oferta_tytul": "Chwytliwy, konkretny tytuł ogłoszenia sprzedaży (max 95 znaków, np. 'Słoneczne 3 pokoje 64 m² z balkonem i pięknym widokiem – Gliwice, ul. Ordona')",
+        "oferta_lead": "2–3 zdania otwierające ogłoszenie, które od razu budują emocję i wskazują główną wartość lokalu.",
+        "oferta_atuty": [
+            "Konkretny atut 1 (np. Funkcjonalny układ 3 niezależnych pokoi + osobna widna kuchnia)",
+            "Konkretny atut 2 (np. Balkon od strony południowej z otwartym widokiem na osiedle)",
+            "Konkretny atut 3 (np. Świetna lokalizacja – pełna infrastruktura, szkoły i tereny zielone w zasięgu spaceru)",
+        ],
+        "oferta_opis_sprzedazowy": "Kompletny, angażujący, profesjonalny opis oferty sprzedaży (3–4 akapity) gotowy do skopiowania na Otodom/OLX lub do AgentOS: opisujący wnętrze, standard, stan techniczny w uczciwy i atrakcyjny sposób, walory lokalizacji oraz zachętę do kontaktu/prezentacji.",
+        "rekomendacja_odbioru": "1–2 zdania podsumowujące odbiór techniczny i gotowość nieruchomości do przekazania / wystawienia na sprzedaż.",
+    }
+
+    prompt = f"""Jesteś doświadczonym inżynierem odbiorów technicznych mieszkań oraz ekspertem rynku nieruchomości (pośrednik / doradca sprzedaży).
+Twoim zadaniem jest przeanalizowanie wszystkich dostarczonych materiałów (notatka z oględzin, transkrypcja, zdjęcia mieszkania, załączniki PDF/XLSX/DOCX oraz automatycznie pobrany kontekst lokalizacji) i zwrócenie WYŁĄCZNIE jednego obiektu JSON zgodnego ze schematem poniżej.
+
+DANE PODSTAWOWE Z FORMULARZA:
+{chr(10).join(info_lines)}
+{extra_block}
+WYKAZ ZAŁĄCZONYCH PLIKÓW ŹRÓDŁOWYCH:
+{manifest_text}
+{photos_hint}{location_block}
+ZASADY KRYTYCZNE:
+1. Zwróć WYŁĄCZNIE czysty, poprawny JSON (bez bloków ```json i bez komentarzy).
+2. Dla danych technicznych i liczbowych lokalu (metraż, piętro, czynsz, KW, rok budowy) NIGDY nie zmyślaj liczb nieobecnych w materiałach — jeśli brak konkretnej wartości, wpisz `[do uzupełnienia]`.
+3. W sekcji **Walory położenia nieruchomości** (`walory_lokalizacji_podsumowanie`, `komunikacja_i_dojazd`, `sklepy_i_uslugi`, `edukacja_i_rodzina`, `zielen_i_rekreacja`, `charakter_okolicy_i_potencjal`) OBOWIĄZKOWO opisz realne, konkretne atuty lokalizacji wynikające z adresu mieszkania i dostarczonego kontekstu lokalizacyjnego!
+4. W sekcji **Szkic oferty sprzedaży** (`oferta_tytul`, `oferta_lead`, `oferta_atuty`, `oferta_opis_sprzedazowy`) stwórz gotowy, nowoczesny, profesjonalny tekst ofertowy, który agent nieruchomości może jednym kliknięciem przenieść do AgentOS lub opublikować na portalach. Nie zmyślaj parametrów technicznych, których nie ma w materiałach, ale pięknie wyeksponuj wszystko, co wynika z oględzin, zdjęć i położenia.
+5. Jeśli załączono zdjęcia mieszkania, opisz dokładnie widoczne na nich wykończenie, meble, podłogi, okna, światło oraz ewentualne mankamenty w polach `opis_mieszkania`, `pomieszczenia` i `opis_*`.
+6. Pisz naturalną, profesjonalną polszczyzną.
+
+WYMAGANY SCHEMAT JSON:
+{json.dumps(schema_example, ensure_ascii=False, indent=2)}
+
+--- BIEŻĄCA NOTATKA Z OGLĘDZIN MIESZKANIA ---
+Tytuł notatki: {note.get("title") or "Bez tytułu"}
+Data utworzenia: {created_at_str}
+
+Treść notatki:
+{note.get("content") or "(brak treści)"}
+"""
+    if note.get("raw_transcript"):
+        prompt += f"\n\n--- SUROWA TRANSKRYPCJA Z OGLĘDZIN ---\n{note.get('raw_transcript')[:30000]}\n"
+
+    return prompt
+
+
+def render_apartment_handover_protocol(
+    data: Dict[str, Any],
+    *,
+    protocol_number: str = "",
+    property_address: str = "",
+    cover_photo_url: str = "",
+    inspector_name: str = "",
+    license_number: str = "",
+    inspection_date: str = "",
+    apartment_photos: Optional[List[Dict[str, str]]] = None,
+    used_sources_meta: Optional[List[Dict[str, Any]]] = None,
+) -> str:
+    """
+    Deterministyczny, atrakcyjny renderer protokołu odbioru / przeglądu technicznego mieszkania.
+    Zawiera od razu:
+      - okładkę z głównym zdjęciem mieszkania,
+      - wizytówkę parametrów lokalu,
+      - opis mieszkania i rozkład pomieszczeń,
+      - osadzone zrzuty i zdjęcia mieszkania z oględzin,
+      - szczegółową ocenę stanu technicznego (10 obszarów) + wykaz usterek,
+      - automatycznie dopisane walory położenia nieruchomości,
+      - gotowy szkic oferty sprzedaży nieruchomości (do 1-klikowego przeniesienia do AgentOS).
+    """
+    d = data if isinstance(data, dict) else {}
+
+    num_proto = _clean_cell(protocol_number or d.get("numer_protokolu"))
+    addr_from_form = (property_address or "").strip()
+    addr_from_ai = str(d.get("adres_mieszkania") or "").strip()
+    resolved_address = _clean_cell(addr_from_form or addr_from_ai)
+    date_pl = _format_polish_date(inspection_date)
+    insp_name = _clean_prose(inspector_name or d.get("kontrolujacy_imie_nazwisko"))
+    lic_str = _clean_prose(license_number, "—")
+    miejscowosc = _clean_prose(
+        d.get("miejscowosc")
+        if d.get("miejscowosc") and str(d.get("miejscowosc")).strip() != "[do uzupełnienia]"
+        else _extract_city_from_address(resolved_address)
+    )
+
+    photos_list = [p for p in (apartment_photos or []) if isinstance(p, dict) and (p.get("url") or "").strip()]
+    effective_cover = (cover_photo_url or "").strip()
+    if not effective_cover and photos_list:
+        effective_cover = photos_list[0]["url"].strip()
+
+    cover_cell = (
+        f"![{resolved_address}]({effective_cover})"
+        if effective_cover
+        else "[do uzupełnienia]"
+    )
+
+    lines: List[str] = [
+        "# PROTOKÓŁ ODBIORU I PRZEGLĄDU TECHNICZNEGO MIESZKANIA",
+        "*(karta stanu technicznego, dokumentacja fotograficzna, walory położenia oraz gotowy szkic oferty sprzedaży)*",
+        "",
+        "| | |",
+        "| :--- | :--- |",
+        f"| **Numer protokołu** | {num_proto} |",
+        f"| **Adres / nazwa obiektu** | {resolved_address} |",
+        f"| **Zdjęcie tytułowe obiektu** | {cover_cell} |",
+        "",
+        "## 1. WIZYTÓWKA MIESZKANIA I PARAMETRY KLUCZOWE",
+        "",
+        "| Parametr lokalu | Wartość / Charakterystyka |",
+        "| :--- | :--- |",
+        f"| **Adres nieruchomości** | {_clean_cell(addr_from_ai or addr_from_form)} |",
+        f"| **Dzielnica / Osiedle** | {_clean_cell(d.get('dzielnica_osiedle'))} |",
+        f"| **Powierzchnia użytkowa** | {_clean_cell(d.get('powierzchnia_uzytkowa'))} |",
+        f"| **Liczba pokoi i układ** | {_clean_cell(d.get('liczba_pokoi'))} |",
+        f"| **Piętro / Winda** | {_clean_cell(d.get('pietro_i_winda'))} |",
+        f"| **Rok budowy i technologia** | {_clean_cell(d.get('rok_budowy_technologia'))} |",
+        f"| **Ogrzewanie i ciepła woda** | {_clean_cell(d.get('ogrzewanie_ciepla_woda'))} |",
+        f"| **Ekspozycja okien** | {_clean_cell(d.get('ekspozycja_okien'))} |",
+        f"| **Standard wykończenia** | {_clean_cell(d.get('standard_wykonczenia'))} |",
+        f"| **Balkon / Loggia / Przynależności** | {_clean_cell(d.get('balkon_przynaleznosci'))} |",
+        f"| **Forma własności / KW** | {_clean_cell(d.get('forma_wlasnosci_kw'))} |",
+        f"| **Czynsz administracyjny** | {_clean_cell(d.get('czynsz_administracyjny'))} |",
+        f"| **Cel przeglądu / Cena** | {_clean_cell(d.get('cel_ogledzin_lub_cena'), 'Odbiór techniczny / przygotowanie oferty sprzedaży')} |",
+        f"| **Data oględzin** | {date_pl} |",
+        "",
+        "## 2. OPIS MIESZKANIA I ROZKŁAD POMIESZCZEŃ",
+        "",
+        _clean_prose(d.get("opis_mieszkania"), "Opis mieszkania do uzupełnienia na podstawie oględzin."),
+        "",
+    ]
+
+    rooms = d.get("pomieszczenia") if isinstance(d.get("pomieszczenia"), list) else []
+    valid_rooms = [r for r in rooms if isinstance(r, dict) and (r.get("nazwa") or r.get("opis"))]
+    if valid_rooms:
+        lines.extend(
+            [
+                "| Pomieszczenie | Metraż (szac.) | Wykończenie, wyposażenie i wrażenia z oględzin |",
+                "| :--- | :--- | :--- |",
+            ]
+        )
+        for r in valid_rooms:
+            lines.append(
+                f"| **{_clean_cell(r.get('nazwa'))}** | {_clean_cell(r.get('metraz'), '—')} | {_clean_cell(r.get('opis'))} |"
+            )
+        lines.append("")
+
+    # Sekcja 3: Zrzuty i zdjęcia mieszkania bezpośrednio w protokole
+    lines.extend(
+        [
+            "## 3. ZDJĘCIA I ZRZUTY MIESZKANIA Z OGLĘDZIN",
+            "",
+        ]
+    )
+    if photos_list:
+        lines.append(
+            f"*Dokumentacja wizualna lokalu ({len(photos_list)} "
+            f"{'zdjęcie' if len(photos_list) == 1 else ('zdjęcia' if len(photos_list) < 5 else 'zdjęć')}) "
+            "pobrana automatycznie z materiałów z przeglądu — pełna wersja do druku znajduje się także w galerii A4 na końcu dokumentu.*"
+        )
+        lines.append("")
+        # Pokaż do 8 kluczowych zdjęć w estetycznych parach / wierszach
+        display_photos = photos_list[:8]
+        for idx, ph in enumerate(display_photos, start=1):
+            cap = _clean_prose(ph.get("caption"), f"Zdjęcie mieszkania {idx}")
+            cap_safe = cap.replace("[", "(").replace("]", ")")
+            lines.append(f"![Fot. {idx}: {cap_safe}]({ph['url'].strip()})")
+            lines.append(f"*Fot. {idx}: {cap_safe}*")
+            lines.append("")
+        if len(photos_list) > 8:
+            lines.append(
+                f"*Pozostałe zdjęcia ({len(photos_list) - 8}) zostały dołączone automatycznie do galerii fotograficznej A4 na końcu protokołu.*"
+            )
+            lines.append("")
+    else:
+        lines.append(
+            "*Brak załączonych zdjęć mieszkania. Dodaj zdjęcia lub wytnij kadry z nagrania wideo w prawym panelu — zostaną automatycznie umieszczone w galerii A4 oraz na stronie tytułowej.*"
+        )
+        lines.append("")
+
+    # Sekcja 4: Szczegółowa ocena stanu technicznego lokalu
+    lines.extend(
+        [
+            "## 4. SZCZEGÓŁOWA OCENA STANU TECHNICZNEGO LOKALU",
+            "",
+            "| Element / Instalacja lokalu | Ocena stanu | Szczegółowy opis techniczny i obserwacje |",
+            "| :--- | :--- | :--- |",
+        ]
+    )
+    for label, state_key, desc_key in APARTMENT_ELEMENT_ROWS:
+        state_val = _normalize_tech_state(d.get(state_key))
+        desc_val = _clean_cell(d.get(desc_key), "Brak uwag / nie stwierdzono widocznych nieprawidłowości.")
+        lines.append(f"| **{label}** | {state_val} | {desc_val} |")
+
+    lines.extend(
+        [
+            "",
+            "*Skala ocen stanu technicznego: Dobry / Zadowalający / Niezadowalający / Zły / Nie występuje / Brak danych.*",
+            "",
+            f"- **Stan liczników i przekazane klucze:** {_clean_prose(d.get('liczniki_i_klucze'), '[do uzupełnienia przy przekazaniu lokalu]')}",
+            f"- **Ogólna ocena techniczna lokalu:** **{_clean_prose(d.get('ocena_ogolna_techniczna'), 'zadowalający')}**",
+            f"- **Szacowany nakład prac przed zamieszkaniem / sprzedażą:** {_clean_prose(d.get('szacowany_naklad_prac'), 'Do określenia indywidualnie wg preferencji kupującego.')}",
+            "",
+            "## 5. WYKAZ STWIERDZONYCH USTEREK I PRAC DO WYKONANIA",
+            "",
+            "| Lp. | Pomieszczenie / Element | Charakterystyka usterki lub uwagi | Priorytet | Uwaga naprawcza / wpływ na odbiór |",
+            "| :---: | :--- | :--- | :--- | :--- |",
+        ]
+    )
+
+    defects = d.get("usterki") if isinstance(d.get("usterki"), list) else []
+    valid_defects = [u for u in defects if isinstance(u, dict) and (u.get("opis") or u.get("lokalizacja"))]
+    if valid_defects:
+        for idx, u in enumerate(valid_defects, start=1):
+            lines.append(
+                f"| {idx} | {_clean_cell(u.get('lokalizacja'))} | {_clean_cell(u.get('opis'))} "
+                f"| {_clean_cell(u.get('pilnosc'), 'Zalecane (odświeżenie)')} "
+                f"| {_clean_cell(u.get('uwaga_naprawcza') or u.get('technologia_naprawy'), 'Do uwzględnienia przy odbiorze / odświeżeniu')} |"
+            )
+    else:
+        lines.append(
+            "| 1 | Cały lokal | Nie stwierdzono istotnych usterek technicznych zagrażających użytkowaniu. | — | Lokal gotowy do dalszych prac lub zamieszkania |"
+        )
+
+    # Sekcja 6: Automatyczne walory położenia nieruchomości
+    lines.extend(
+        [
+            "",
+            "## 6. WALORY POŁOŻENIA NIERUCHOMOŚCI (AUTOMATYCZNA ANALIZA LOKALIZACJI)",
+            "",
+            f"> {_clean_prose(d.get('walory_lokalizacji_podsumowanie'), 'Atrakcyjna lokalizacja mieszkaniowa zapewniająca wygodny dostęp do miejskiej infrastruktury.')}",
+            "",
+            f"- **Komunikacja i dojazd:** {_clean_prose(d.get('komunikacja_i_dojazd'))}",
+            f"- **Sklepy, punkty usługowe i gastronomia:** {_clean_prose(d.get('sklepy_i_uslugi'))}",
+            f"- **Szkoły, przedszkola i udogodnienia dla rodzin:** {_clean_prose(d.get('edukacja_i_rodzina'))}",
+            f"- **Tereny zielone, parki i rekreacja:** {_clean_prose(d.get('zielen_i_rekreacja'))}",
+            f"- **Charakter okolicy i potencjał rynkowy:** {_clean_prose(d.get('charakter_okolicy_i_potencjal'))}",
+            "",
+            "## 7. GOTOWY SZKIC OFERTY SPRZEDAŻY NIERUCHOMOŚCI (DO AGENTOS / PORTALI)",
+            "",
+            f"### {_clean_prose(d.get('oferta_tytul'), f'Mieszkanie na sprzedaż – {resolved_address}')}",
+            "",
+            _clean_prose(d.get("oferta_lead"), _clean_prose(d.get("opis_mieszkania"))),
+            "",
+            "**Najważniejsze atuty nieruchomości:**",
+            "",
+        ]
+    )
+
+    atuty = d.get("oferta_atuty") if isinstance(d.get("oferta_atuty"), list) else []
+    clean_atuty = [str(a).strip() for a in atuty if str(a or "").strip()]
+    if clean_atuty:
+        for item in clean_atuty:
+            lines.append(f"- {item}")
+    else:
+        lines.append(f"- Sprawdzony stan techniczny lokalu potwierdzony przeglądem z dnia {date_pl}")
+        lines.append(f"- Atrakcyjna lokalizacja: {resolved_address}")
+
+    lines.extend(
+        [
+            "",
+            _clean_prose(d.get("oferta_opis_sprzedazowy"), _clean_prose(d.get("opis_mieszkania"))),
+            "",
+            "## 8. PODSUMOWANIE ODBIORU I PODPISY",
+            "",
+            f"- **Rekomendacja końcowa:** {_clean_prose(d.get('rekomendacja_odbioru'), 'Lokal został sprawdzony technicznie i posiada kompletny zestaw danych gotowy do przekazania lub publikacji oferty sprzedaży.')}",
+            f"- **Osoba przeprowadzająca przegląd / doradca:** {insp_name}" + (f" ({lic_str})" if lic_str != "—" else ""),
+            f"- **Uczestnicy oględzin:** {_clean_prose(d.get('uczestnicy_odbioru'), '[do uzupełnienia]')}",
+            f"- **Miejscowość i data:** {miejscowosc}, {date_pl}",
+            "",
+            "| Osoba przeprowadzająca przegląd / Doradca | Właściciel / Kupujący / Strona przekazująca |",
+            "| :---: | :---: |",
+            "| <br><br>......................................................<br>*(podpis)* | <br><br>......................................................<br>*(podpis)* |",
+        ]
+    )
+
+    # Informacja o wykorzystanych źródłach, jeśli były
+    if used_sources_meta:
+        src_names = [str(s.get("name") or "").strip() for s in used_sources_meta if s.get("name")]
+        if src_names:
+            lines.extend(["", "---", f"*Materiały uwzględnione w analizie: {', '.join(src_names)}.*"])
+
+    return "\n".join(lines).strip()
+
 

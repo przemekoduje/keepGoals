@@ -603,7 +603,9 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
     <div
       id="keep-input-bar"
       ref={containerRef}
-      className="w-full max-w-2xl mx-auto bg-[#EFEFEF] dark:bg-[#202124] rounded-2xl border border-[#AAAE7F]/40 shadow-lg transition-all duration-300 overflow-hidden mb-8"
+      className={`w-full max-w-2xl mx-auto bg-ws-surface-lowest dark:bg-[#1B1D22] border border-ws-outline-variant dark:border-neutral-800 transition-all duration-200 overflow-hidden mb-7 focus-within:border-ws-primary focus-within:ring-1 focus-within:ring-ws-primary ${
+        isExpanded ? "rounded-[24px] shadow-md" : "rounded-full shadow-xs"
+      }`}
     >
       <input
         type="file"
@@ -617,10 +619,10 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
       {!isExpanded && (
         <div
           onClick={() => setIsExpanded(true)}
-          className="p-4 flex items-center justify-between cursor-text"
+          className="px-6 py-2.5 flex items-center justify-between gap-3 cursor-text"
         >
-          <span className="text-[#143109]/60 dark:text-slate-400 font-medium">Utwórz notatkę...</span>
-          <div className="flex items-center space-x-1 sm:space-x-2">
+          <span className="text-[15px] text-ws-on-surface-variant dark:text-slate-400">Utwórz notatkę...</span>
+          <div className="flex items-center gap-1 shrink-0">
             {/* New Checklist mode trigger */}
             <button
               onClick={(e) => {
@@ -628,10 +630,10 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
                 setIsExpanded(true);
                 setInputMode("list");
               }}
-              className="p-2 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-full transition-colors"
+              className="w-9 h-9 inline-flex items-center justify-center text-ws-on-surface-variant dark:text-slate-400 hover:bg-ws-surface-container dark:hover:bg-neutral-800 rounded-full transition-colors cursor-pointer"
               title="Nowa lista"
             >
-              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-6 h-6">
+              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.8} stroke="currentColor" className="w-5 h-5">
                 <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75 11.25 15 15 9.75M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" />
               </svg>
             </button>
@@ -643,10 +645,10 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
                 setIsExpanded(true);
                 setInputMode("drawing");
               }}
-              className="p-2 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-full transition-colors"
+              className="w-9 h-9 inline-flex items-center justify-center text-ws-on-surface-variant dark:text-slate-400 hover:bg-ws-surface-container dark:hover:bg-neutral-800 rounded-full transition-colors cursor-pointer"
               title="Nowy szkic"
             >
-              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-6 h-6">
+              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.8} stroke="currentColor" className="w-5 h-5">
                 <path strokeLinecap="round" strokeLinejoin="round" d="M9.53 16.122A3 3 0 0 0 10.47 18h3.06a3 3 0 0 0 .94-1.878l.254-2.032a3 3 0 0 0-.712-2.195L14 11.182V9.636h-4v1.545l-.012.011a3 3 0 0 0-.712 2.195l.254 2.032Z" />
                 <path strokeLinecap="round" strokeLinejoin="round" d="M12 5.909V3m0 2.909a3 3 0 1 1 0 6 3 3 0 0 1 0-6Z" />
               </svg>
@@ -658,10 +660,10 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
                 e.stopPropagation();
                 fileInputRef.current?.click();
               }}
-              className="p-2 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-full transition-colors"
+              className="w-9 h-9 inline-flex items-center justify-center text-ws-on-surface-variant dark:text-slate-400 hover:bg-ws-surface-container dark:hover:bg-neutral-800 rounded-full transition-colors cursor-pointer"
               title="Nowa notatka ze zdjęciem"
             >
-              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-6 h-6">
+              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.8} stroke="currentColor" className="w-5 h-5">
                 <path strokeLinecap="round" strokeLinejoin="round" d="m2.25 15.75 5.159-5.159a2.25 2.25 0 0 1 3.182 0l5.159 5.159m-1.5-1.5 1.409-1.409a2.25 2.25 0 0 1 3.182 0l2.909 2.909m-18 3.75h16.5a1.5 1.5 0 0 0 1.5-1.5V6a1.5 1.5 0 0 0-1.5-1.5H3.75A1.5 1.5 0 0 0 2.25 6v12a1.5 1.5 0 0 0 1.5 1.5Zm10.5-11.25h.008v.008h-.008V8.25Zm.375 0a.375.375 0 1 1-.75 0 .375.375 0 0 1 .75 0Z" />
               </svg>
             </button>
@@ -672,10 +674,10 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
                 e.stopPropagation();
                 startRecording("audio");
               }}
-              className="p-2 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-full transition-colors md:hidden"
+              className="w-9 h-9 inline-flex items-center justify-center text-ws-on-surface-variant dark:text-slate-400 hover:bg-ws-surface-container dark:hover:bg-neutral-800 rounded-full transition-colors md:hidden cursor-pointer"
               title="Nagraj notatkę głosową"
             >
-              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-6 h-6">
+              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.8} stroke="currentColor" className="w-5 h-5">
                 <path strokeLinecap="round" strokeLinejoin="round" d="M12 18.75a6 6 0 0 0 6-6v-1.5m-6 7.5a6 6 0 0 1-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 0 1-3-3V4.5a3 3 0 1 1 6 0v8.25a3 3 0 0 1-3 3Z" />
               </svg>
             </button>
@@ -686,10 +688,10 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
                 e.stopPropagation();
                 setIsManualInspectionOpen(true);
               }}
-              className="p-2 text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40 rounded-full transition-colors"
+              className="w-9 h-9 inline-flex items-center justify-center text-ws-primary dark:text-blue-400 hover:bg-ws-primary-container dark:hover:bg-[#005BBF]/25 rounded-full transition-colors cursor-pointer"
               title="Własna notatka z przeglądu budowlanego (transkrypcja, wideo, zdjęcia — bez AI)"
             >
-              <ClipboardPlus className="w-6 h-6" />
+              <ClipboardPlus className="w-5 h-5" />
             </button>
 
             {/* Video / Gemini Live Inspector Button */}
@@ -698,10 +700,10 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
                 e.stopPropagation();
                 setIsLiveInspectorOpen(true);
               }}
-              className="p-2 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-full transition-colors"
+              className="w-9 h-9 inline-flex items-center justify-center text-ws-success dark:text-emerald-400 hover:bg-ws-success-container dark:hover:bg-emerald-950/40 rounded-full transition-colors cursor-pointer"
               title="Gemini Live • Inspekcja Wideo na żywo"
             >
-              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-6 h-6">
+              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.8} stroke="currentColor" className="w-5 h-5">
                 <path strokeLinecap="round" strokeLinejoin="round" d="m15.75 10.5 4.72-4.72a.75.75 0 0 1 1.28.53v11.38a.75.75 0 0 1-1.28.53l-4.72-4.72M4.5 18.75h9a2.25 2.25 0 0 0 2.25-2.25v-9a2.25 2.25 0 0 0-2.25-2.25h-9A2.25 2.25 0 0 0 2.25 7.5v9a2.25 2.25 0 0 0 2.25 2.25Z" />
               </svg>
             </button>
@@ -1117,14 +1119,14 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
                 <>
                   <button
                     onClick={resetAll}
-                    className="px-4 py-1.5 text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 text-xs font-bold transition-colors"
+                    className="px-4 py-1.5 rounded-full text-ws-on-surface-variant hover:bg-ws-surface-container dark:text-slate-400 dark:hover:bg-neutral-800 text-xs font-medium transition-colors cursor-pointer"
                   >
                     Zamknij
                   </button>
                   <button
                     onClick={handleSave}
                     disabled={loading}
-                    className="px-4 py-1.5 bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-slate-200 rounded-xl text-xs font-bold transition-colors shadow-sm"
+                    className="px-4 py-1.5 bg-ws-primary hover:bg-[#004A9F] text-white rounded-full text-xs font-medium transition-colors cursor-pointer disabled:opacity-60"
                   >
                     {loading ? "Zapisywanie..." : "Zapisz"}
                   </button>

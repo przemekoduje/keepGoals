@@ -1,6 +1,6 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useOutletContext } from "react-router-dom";
-import { ArrowUpDown, Building2, Video, Mic, Image as ImageIcon, LayoutGrid } from "lucide-react";
+import { ArrowUpDown, Building2, Video, Mic, Image as ImageIcon, LayoutGrid, RefreshCw, Sparkles, X, Archive, ClipboardCheck, KeyRound } from "lucide-react";
 import { fetchNotes, fetchProjects, updateNote, deleteNote, reorderNotes, reanalyzeNote } from "../services/api";
 import type { Note, Project } from "../services/api";
 import { DndContext, closestCenter, PointerSensor, KeyboardSensor, useSensor, useSensors, DragOverlay } from "@dnd-kit/core";
@@ -11,9 +11,46 @@ import { NoteCard, NoteCardSkeleton } from "../components/NoteCard";
 import { NoteModal } from "../components/NoteModal";
 import type { MainLayoutContextType } from "../layouts/MainLayout";
 import { useUserProfiles } from "../contexts/UserProfilesContext";
+import { buildNotesFingerprint, useAutoSync } from "../hooks/useAutoSync";
 
 type SortOption = "newest" | "oldest" | "updated" | "title_asc" | "title_desc" | "custom";
-type FilterOption = "all" | "real_estate" | "video" | "audio" | "photos";
+type FilterOption = "all" | "inspections" | "handovers" | "real_estate" | "video" | "audio" | "photos" | "archived";
+
+function isHandoverNote(n: Note): boolean {
+  const insp = (n.inspection_type || "").toLowerCase();
+  const title = (n.title || "").toLowerCase();
+  return (
+    insp.includes("apartment_handover") ||
+    title.includes("odbiór mieszkania") ||
+    title.includes("odbior mieszkania") ||
+    title.includes("przegląd techniczny mieszkania") ||
+    title.includes("przeglad techniczny mieszkania") ||
+    title.includes("odbiór lokalu") ||
+    title.includes("odbior lokalu")
+  );
+}
+
+function isInspectionNote(n: Note): boolean {
+  if (isHandoverNote(n)) return false;
+  const insp = (n.inspection_type || "").toLowerCase();
+  const title = (n.title || "").toLowerCase();
+  const typeLower = (n.note_type || "").toLowerCase();
+  const head = (n.content || "").slice(0, 260).toLowerCase();
+  return (
+    Boolean(insp) ||
+    title.includes("przegląd") ||
+    title.includes("przeglad") ||
+    title.includes("protokół") ||
+    title.includes("protokol") ||
+    typeLower.includes("przegląd") ||
+    typeLower.includes("przeglad") ||
+    typeLower.includes("protokół") ||
+    typeLower.includes("protokol") ||
+    head.includes("protokół przeglądu") ||
+    head.includes("roczny przegląd budowlany") ||
+    head.includes("5-letni przegląd budowlany")
+  );
+}
 
 const SORT_STORAGE_KEY = "keepgoals_notes_sort";
 
@@ -56,6 +93,34 @@ export const Dashboard: React.FC = () => {
     return "newest";
   });
   const [filterBy, setFilterBy] = useState<FilterOption>("all");
+  const [syncNotice, setSyncNotice] = useState<{
+    message: string;
+    noteId?: string;
+  } | null>(null);
+  const notesRef = useRef<Note[]>([]);
+  const syncToastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    notesRef.current = notes;
+  }, [notes]);
+
+  const showSyncToast = useCallback((message: string, noteId?: string) => {
+    setSyncNotice({ message, noteId });
+    if (syncToastTimerRef.current) {
+      window.clearTimeout(syncToastTimerRef.current);
+    }
+    syncToastTimerRef.current = window.setTimeout(() => {
+      setSyncNotice(null);
+    }, 6000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (syncToastTimerRef.current) {
+        window.clearTimeout(syncToastTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleSortChange = (nextSort: SortOption) => {
     setSortBy(nextSort);
@@ -84,6 +149,45 @@ export const Dashboard: React.FC = () => {
   useEffect(() => {
     loadNotes();
   }, [refreshTrigger]);
+
+  // Automatyczne sprawdzanie nowych danych z chmury (np. wideo wgrane z telefonu / zakończona transkrypcja AI)
+  const hasPendingProcessing = useMemo(
+    () => notes.some((n) => n.processing_status === "pending"),
+    [notes]
+  );
+
+  const checkForNewData = useCallback(async () => {
+    const latestNotes = await fetchNotes();
+    const prevNotes = notesRef.current;
+    const prevFp = buildNotesFingerprint(prevNotes);
+    const nextFp = buildNotesFingerprint(latestNotes);
+    if (prevFp === nextFp) {
+      return false;
+    }
+
+    const prevIds = new Set(prevNotes.map((n) => n.id));
+    const addedNotes = latestNotes.filter((n) => !prevIds.has(n.id));
+
+    setNotes(latestNotes);
+    fetchProjects().then(setProjects).catch(() => {});
+
+    if (addedNotes.length === 1) {
+      const newest = addedNotes[0];
+      const label = newest.title?.trim() || (newest.media_type?.startsWith("video") ? "Nowe wideo" : "Nowa notatka");
+      showSyncToast(`Nowy materiał z chmury: „${label}”`, newest.id);
+    } else if (addedNotes.length > 1) {
+      showSyncToast(`Zsynchronizowano ${addedNotes.length} nowe materiały z chmury`, addedNotes[0].id);
+    } else {
+      showSyncToast("Zaktualizowano notatki z chmury");
+    }
+    return true;
+  }, [showSyncToast]);
+
+  const { isSyncing, checkNow } = useAutoSync({
+    enabled: !loading && !activeId,
+    intervalMs: hasPendingProcessing ? 4000 : 12000,
+    onCheck: checkForNewData,
+  });
 
   useEffect(() => {
     const uids = new Set<string>();
@@ -196,6 +300,12 @@ export const Dashboard: React.FC = () => {
     }
   };
 
+  const handleNoteUpdated = useCallback((updatedNote: Note) => {
+    setNotes((prevNotes) =>
+      prevNotes.map((n) => (n.id === updatedNote.id ? { ...n, ...updatedNote } : n))
+    );
+  }, []);
+
   const formatNoteDate = (dateStr: string): string => {
     try {
       const date = new Date(dateStr);
@@ -221,26 +331,44 @@ export const Dashboard: React.FC = () => {
   }, [notes]);
 
   const filterCounts = useMemo(() => {
+    let activeAll = 0;
+    let inspections = 0;
+    let handovers = 0;
     let realEstate = 0;
     let video = 0;
     let audio = 0;
     let photos = 0;
+    let archived = 0;
     quickNotes.forEach((n) => {
+      if (n.is_archived) {
+        archived += 1;
+        return;
+      }
+      activeAll += 1;
+      if (isInspectionNote(n)) inspections += 1;
+      if (isHandoverNote(n)) handovers += 1;
       if (n.is_real_estate || n.agentos_property_url) realEstate += 1;
       if (n.media_type?.startsWith("video")) video += 1;
       if (n.media_type?.startsWith("audio")) audio += 1;
       if (/!\[[^\]]*\]\([^)]+\)/.test(n.content || "")) photos += 1;
     });
-    return { all: quickNotes.length, real_estate: realEstate, video, audio, photos };
+    return { all: activeAll, inspections, handovers, real_estate: realEstate, video, audio, photos, archived };
   }, [quickNotes]);
 
   // Apply search query, category filter, and selected sort order
   const filteredNotes = useMemo(() => {
     const matched = quickNotes.filter((n) => {
-      if (filterBy === "real_estate" && !(n.is_real_estate || n.agentos_property_url)) return false;
-      if (filterBy === "video" && !n.media_type?.startsWith("video")) return false;
-      if (filterBy === "audio" && !n.media_type?.startsWith("audio")) return false;
-      if (filterBy === "photos" && !/!\[[^\]]*\]\([^)]+\)/.test(n.content || "")) return false;
+      if (filterBy === "archived") {
+        if (!n.is_archived) return false;
+      } else {
+        if (n.is_archived) return false;
+        if (filterBy === "inspections" && !isInspectionNote(n)) return false;
+        if (filterBy === "handovers" && !isHandoverNote(n)) return false;
+        if (filterBy === "real_estate" && !(n.is_real_estate || n.agentos_property_url)) return false;
+        if (filterBy === "video" && !n.media_type?.startsWith("video")) return false;
+        if (filterBy === "audio" && !n.media_type?.startsWith("audio")) return false;
+        if (filterBy === "photos" && !/!\[[^\]]*\]\([^)]+\)/.test(n.content || "")) return false;
+      }
 
       if (!searchQuery.trim()) return true;
       const q = searchQuery.toLowerCase();
@@ -327,91 +455,138 @@ export const Dashboard: React.FC = () => {
   };
 
   return (
-    <main className="w-full max-w-[1800px] mx-auto p-4 sm:p-6 md:p-8">
+    <main className="w-full max-w-[1400px] mx-auto p-4 sm:p-6 lg:p-8 font-body">
       {/* Keep input bar mounted at the top center */}
       <KeepInputBar onSuccess={loadNotes} />
 
       {/* Pasek filtrowania i sortowania nad notatkami */}
       {!loading && !error && quickNotes.length > 0 && (
-        <div className="mt-5 mb-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 bg-[#EFEFEF]/80 dark:bg-[#202124]/80 border border-[#AAAE7F]/35 rounded-2xl px-3.5 py-2.5">
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
           {/* Szybkie filtry typu notatek */}
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:pb-0">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => setFilterBy("all")}
-              className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+              className={`shrink-0 inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-medium transition-colors cursor-pointer ${
                 filterBy === "all"
-                  ? "bg-[#143109] text-white shadow-sm"
-                  : "bg-white/80 dark:bg-slate-800 text-[#143109]/80 dark:text-slate-300 hover:bg-[#D0D6B3]/50"
+                  ? "bg-ws-primary text-white"
+                  : "bg-ws-surface-lowest dark:bg-[#1B1D22] border border-ws-outline-variant dark:border-neutral-700 text-ws-on-surface dark:text-slate-200 hover:bg-ws-surface-low dark:hover:bg-neutral-800"
               }`}
             >
-              <LayoutGrid className="w-3.5 h-3.5" />
-              <span>Wszystkie</span>
-              <span className="opacity-70">({filterCounts.all})</span>
+              <LayoutGrid className="w-4 h-4" />
+              <span>Wszystkie ({filterCounts.all})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setFilterBy("inspections")}
+              className={`shrink-0 inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-medium transition-colors cursor-pointer ${
+                filterBy === "inspections"
+                  ? "bg-ws-primary text-white"
+                  : "bg-ws-surface-lowest dark:bg-[#1B1D22] border border-ws-outline-variant dark:border-neutral-700 text-ws-on-surface dark:text-slate-200 hover:bg-ws-surface-low dark:hover:bg-neutral-800"
+              }`}
+            >
+              <ClipboardCheck className={`w-4 h-4 ${filterBy === "inspections" ? "text-white" : "text-ws-primary"}`} />
+              <span>Przeglądy ({filterCounts.inspections})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setFilterBy("handovers")}
+              className={`shrink-0 inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-medium transition-colors cursor-pointer ${
+                filterBy === "handovers"
+                  ? "bg-ws-primary text-white"
+                  : "bg-ws-surface-lowest dark:bg-[#1B1D22] border border-ws-outline-variant dark:border-neutral-700 text-ws-on-surface dark:text-slate-200 hover:bg-ws-surface-low dark:hover:bg-neutral-800"
+              }`}
+            >
+              <KeyRound className={`w-4 h-4 ${filterBy === "handovers" ? "text-white" : "text-ws-primary"}`} />
+              <span>Odbiory ({filterCounts.handovers})</span>
             </button>
 
             <button
               type="button"
               onClick={() => setFilterBy("real_estate")}
-              className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+              className={`shrink-0 inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-medium transition-colors cursor-pointer ${
                 filterBy === "real_estate"
-                  ? "bg-blue-600 text-white shadow-sm"
-                  : "bg-white/80 dark:bg-slate-800 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-slate-700"
+                  ? "bg-ws-primary text-white"
+                  : "bg-ws-surface-lowest dark:bg-[#1B1D22] border border-ws-outline-variant dark:border-neutral-700 text-ws-on-surface dark:text-slate-200 hover:bg-ws-surface-low dark:hover:bg-neutral-800"
               }`}
             >
-              <Building2 className="w-3.5 h-3.5" />
-              <span>Nieruchomości</span>
-              <span className="opacity-75">({filterCounts.real_estate})</span>
+              <Building2 className={`w-4 h-4 ${filterBy === "real_estate" ? "text-white" : "text-ws-primary"}`} />
+              <span>Nieruchomości ({filterCounts.real_estate})</span>
             </button>
 
             <button
               type="button"
               onClick={() => setFilterBy("video")}
-              className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+              className={`shrink-0 inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-medium transition-colors cursor-pointer ${
                 filterBy === "video"
-                  ? "bg-[#143109] text-white shadow-sm"
-                  : "bg-white/80 dark:bg-slate-800 text-[#143109]/80 dark:text-slate-300 hover:bg-[#D0D6B3]/50"
+                  ? "bg-ws-primary text-white"
+                  : "bg-ws-surface-lowest dark:bg-[#1B1D22] border border-ws-outline-variant dark:border-neutral-700 text-ws-on-surface dark:text-slate-200 hover:bg-ws-surface-low dark:hover:bg-neutral-800"
               }`}
             >
-              <Video className="w-3.5 h-3.5" />
-              <span>Wideo</span>
-              <span className="opacity-70">({filterCounts.video})</span>
+              <Video className={`w-4 h-4 ${filterBy === "video" ? "text-white" : "text-ws-on-surface-variant"}`} />
+              <span>Wideo ({filterCounts.video})</span>
             </button>
 
             <button
               type="button"
               onClick={() => setFilterBy("audio")}
-              className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+              className={`shrink-0 inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-medium transition-colors cursor-pointer ${
                 filterBy === "audio"
-                  ? "bg-[#143109] text-white shadow-sm"
-                  : "bg-white/80 dark:bg-slate-800 text-[#143109]/80 dark:text-slate-300 hover:bg-[#D0D6B3]/50"
+                  ? "bg-ws-primary text-white"
+                  : "bg-ws-surface-lowest dark:bg-[#1B1D22] border border-ws-outline-variant dark:border-neutral-700 text-ws-on-surface dark:text-slate-200 hover:bg-ws-surface-low dark:hover:bg-neutral-800"
               }`}
             >
-              <Mic className="w-3.5 h-3.5" />
-              <span>Audio</span>
-              <span className="opacity-70">({filterCounts.audio})</span>
+              <Mic className={`w-4 h-4 ${filterBy === "audio" ? "text-white" : "text-ws-on-surface-variant"}`} />
+              <span>Audio ({filterCounts.audio})</span>
             </button>
 
             <button
               type="button"
               onClick={() => setFilterBy("photos")}
-              className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+              className={`shrink-0 inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-medium transition-colors cursor-pointer ${
                 filterBy === "photos"
-                  ? "bg-[#143109] text-white shadow-sm"
-                  : "bg-white/80 dark:bg-slate-800 text-[#143109]/80 dark:text-slate-300 hover:bg-[#D0D6B3]/50"
+                  ? "bg-ws-primary text-white"
+                  : "bg-ws-surface-lowest dark:bg-[#1B1D22] border border-ws-outline-variant dark:border-neutral-700 text-ws-on-surface dark:text-slate-200 hover:bg-ws-surface-low dark:hover:bg-neutral-800"
               }`}
             >
-              <ImageIcon className="w-3.5 h-3.5" />
-              <span>Ze zdjęciami</span>
-              <span className="opacity-70">({filterCounts.photos})</span>
+              <ImageIcon className={`w-4 h-4 ${filterBy === "photos" ? "text-white" : "text-ws-on-surface-variant"}`} />
+              <span>Ze zdjęciami ({filterCounts.photos})</span>
             </button>
+
+            {(filterCounts.archived > 0 || filterBy === "archived") && (
+              <button
+                type="button"
+                onClick={() => setFilterBy("archived")}
+                className={`shrink-0 inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-medium transition-colors cursor-pointer ${
+                  filterBy === "archived"
+                    ? "bg-ws-primary text-white"
+                    : "bg-ws-surface-lowest dark:bg-[#1B1D22] border border-ws-outline-variant dark:border-neutral-700 text-ws-on-surface dark:text-slate-200 hover:bg-ws-surface-low dark:hover:bg-neutral-800"
+                }`}
+              >
+                <Archive className={`w-4 h-4 ${filterBy === "archived" ? "text-white" : "text-ws-on-surface-variant"}`} />
+                <span>Archiwum ({filterCounts.archived})</span>
+              </button>
+            )}
           </div>
 
-          {/* Sortowanie wyświetlania */}
+          {/* Sortowanie wyświetlania + status auto-synchronizacji */}
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void checkNow()}
+              disabled={isSyncing}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-ws-surface-lowest dark:bg-[#1B1D22] border border-ws-outline-variant dark:border-neutral-700 text-ws-on-surface-variant dark:text-slate-300 hover:bg-ws-surface-low hover:border-ws-primary/50 text-xs font-medium transition-colors cursor-pointer disabled:opacity-60"
+              title="Automatyczna synchronizacja aktywna (co 12 s oraz po powrocie do karty). Kliknij, aby sprawdzić teraz."
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? "animate-spin text-ws-primary" : ""}`} />
+              <span className="hidden sm:inline">{isSyncing ? "Sprawdzam..." : "Odśwież"}</span>
+            </button>
+
             <label
               htmlFor="notes-sort-select"
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#143109]/70 dark:text-slate-400"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-ws-on-surface-variant dark:text-slate-400"
             >
               <ArrowUpDown className="w-3.5 h-3.5" />
               <span>Sortuj:</span>
@@ -420,7 +595,7 @@ export const Dashboard: React.FC = () => {
               id="notes-sort-select"
               value={sortBy}
               onChange={(e) => handleSortChange(e.target.value as SortOption)}
-              className="bg-white dark:bg-slate-800 border border-[#AAAE7F]/50 dark:border-slate-700 text-[#143109] dark:text-slate-100 text-xs font-bold rounded-xl px-3 py-1.5 outline-none focus:ring-2 focus:ring-[#143109]/25 cursor-pointer"
+              className="bg-ws-surface-lowest dark:bg-[#1B1D22] border border-ws-outline-variant dark:border-neutral-700 text-ws-on-surface dark:text-slate-100 text-xs font-medium rounded-full px-3.5 py-2 outline-none focus:border-ws-primary focus:ring-1 focus:ring-ws-primary cursor-pointer"
             >
               {SORT_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
@@ -434,29 +609,29 @@ export const Dashboard: React.FC = () => {
 
       {loading ? (
         isGridView ? (
-          <div className="columns-1 sm:columns-2 md:columns-3 lg:columns-4 xl:columns-5 2xl:columns-6 gap-4 space-y-4 mt-8">
-            {[...Array(6)].map((_, i) => (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 mt-6">
+            {[...Array(8)].map((_, i) => (
               <NoteCardSkeleton key={i} />
             ))}
           </div>
         ) : (
-          <div className={listClass + " mt-8"}>
+          <div className={listClass + " mt-6"}>
             {[...Array(6)].map((_, i) => (
               <NoteCardSkeleton key={i} />
             ))}
           </div>
         )
       ) : error ? (
-        <div className="bg-rose-50 dark:bg-rose-950/30 border border-rose-100 dark:border-rose-900/50 rounded-2xl p-6 text-center max-w-lg mx-auto mt-8">
-          <p className="text-rose-700 dark:text-rose-300 font-semibold mb-2">Błąd pobierania danych</p>
-          <p className="text-sm text-rose-500 dark:text-rose-400">{error}</p>
+        <div className="bg-ws-error-container dark:bg-rose-950/30 border border-ws-error/25 dark:border-rose-900/50 rounded-[24px] p-6 text-center max-w-lg mx-auto mt-8">
+          <p className="text-ws-on-error-container dark:text-rose-300 font-semibold mb-2">Błąd pobierania danych</p>
+          <p className="text-sm text-ws-on-error-container/80 dark:text-rose-400">{error}</p>
         </div>
       ) : filteredNotes.length === 0 ? (
-        <div className="bg-[#EFEFEF] dark:bg-slate-800 rounded-[24px] p-12 border border-[#AAAE7F]/30 text-center text-[#143109]/70 shadow-sm mt-8">
+        <div className="bg-ws-surface-lowest dark:bg-[#1B1D22] rounded-[24px] p-12 border border-ws-outline-variant/70 dark:border-neutral-800 text-center text-ws-on-surface-variant mt-8">
           <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1} stroke="currentColor" className="w-12 h-12 mx-auto mb-4 opacity-50">
             <path strokeLinecap="round" strokeLinejoin="round" d="M12 6.042A8.967 8.967 0 0 0 6 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 0 1 6 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 0 1 6-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0 0 18 18a8.967 8.967 0 0 0-6 2.292m0-14.25v14.25" />
           </svg>
-          <p className="text-lg font-semibold text-[#143109]">
+          <p className="font-headline text-lg font-semibold text-ws-on-surface dark:text-slate-100">
             {searchQuery || filterBy !== "all"
               ? "Brak notatek pasujących do wybranego filtra."
               : "Brak notatek. Wpisz coś powyżej, aby utworzyć szybką notatkę."}
@@ -465,14 +640,14 @@ export const Dashboard: React.FC = () => {
             <button
               type="button"
               onClick={() => setFilterBy("all")}
-              className="mt-4 px-4 py-2 rounded-xl bg-[#143109] text-white text-xs font-bold hover:opacity-90 cursor-pointer"
+              className="mt-4 px-5 py-2 rounded-full bg-ws-primary hover:bg-[#004A9F] text-white text-xs font-medium cursor-pointer transition-colors"
             >
               Pokaż wszystkie notatki
             </button>
           )}
         </div>
       ) : (
-        <section className="space-y-6 mt-8">
+        <section className="space-y-8 mt-4">
           <DndContext
             sensors={sensors}
             collisionDetection={closestCenter}
@@ -482,13 +657,23 @@ export const Dashboard: React.FC = () => {
           >
             {/* Pinned Section */}
             {pinnedNotes.length > 0 && (
-              <div className="space-y-3">
-                <h3 className="text-[11px] font-extrabold uppercase tracking-wider text-[#143109]/70 dark:text-slate-400 px-1">
-                  PRZYPIĘTE
-                </h3>
+              <div className="space-y-3.5">
+                <div className="flex items-center justify-between gap-4 px-0.5">
+                  <h2 className="text-xs font-medium uppercase tracking-wider text-ws-on-surface-variant dark:text-slate-400">
+                    Przypięte
+                  </h2>
+                  <span className="text-xs text-ws-on-surface-variant dark:text-slate-400 tabular-nums">
+                    {pinnedNotes.length}{" "}
+                    {pinnedNotes.length === 1
+                      ? "dokument"
+                      : pinnedNotes.length < 5
+                        ? "dokumenty"
+                        : "dokumentów"}
+                  </span>
+                </div>
                 <SortableContext items={pinnedNotes.map((n) => n.id)} strategy={rectSortingStrategy}>
                   {isGridView ? (
-                    <div className="columns-1 sm:columns-2 md:columns-3 lg:columns-4 xl:columns-5 2xl:columns-6 gap-4 w-full space-y-4">
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 items-stretch w-full">
                       {pinnedNotes.map((note) => (
                         <NoteCard
                           key={note.id}
@@ -503,6 +688,8 @@ export const Dashboard: React.FC = () => {
                           onUpdateProject={handleUpdateProject}
                           onUpdateProjects={handleUpdateProjects}
                           onReanalyze={handleReanalyzeNote}
+                          onHandoffSuccess={loadNotes}
+                          onNoteUpdated={handleNoteUpdated}
                           onClick={(id) => setSelectedNoteId(id)}
                         />
                       ))}
@@ -523,6 +710,8 @@ export const Dashboard: React.FC = () => {
                           onUpdateProject={handleUpdateProject}
                           onUpdateProjects={handleUpdateProjects}
                           onReanalyze={handleReanalyzeNote}
+                          onHandoffSuccess={loadNotes}
+                          onNoteUpdated={handleNoteUpdated}
                           onClick={(id) => setSelectedNoteId(id)}
                         />
                       ))}
@@ -534,15 +723,25 @@ export const Dashboard: React.FC = () => {
 
             {/* Unpinned / Other Notes Section */}
             {otherNotes.length > 0 && (
-              <div className="space-y-3">
+              <div className="space-y-3.5">
                 {pinnedNotes.length > 0 && (
-                  <h3 className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400 dark:text-slate-500 px-1 pt-2">
-                    INNE
-                  </h3>
+                  <div className="flex items-center justify-between gap-4 px-0.5 pt-1">
+                    <h2 className="text-xs font-medium uppercase tracking-wider text-ws-on-surface-variant dark:text-slate-400">
+                      Inne
+                    </h2>
+                    <span className="text-xs text-ws-on-surface-variant dark:text-slate-400 tabular-nums">
+                      {otherNotes.length}{" "}
+                      {otherNotes.length === 1
+                        ? "notatka"
+                        : otherNotes.length < 5
+                          ? "notatki"
+                          : "notatek"}
+                    </span>
+                  </div>
                 )}
                 <SortableContext items={otherNotes.map((n) => n.id)} strategy={rectSortingStrategy}>
                   {isGridView ? (
-                    <div className="columns-1 sm:columns-2 md:columns-3 lg:columns-4 xl:columns-5 2xl:columns-6 gap-4 w-full space-y-4">
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 items-stretch w-full">
                       {otherNotes.map((note) => (
                         <NoteCard
                           key={note.id}
@@ -557,6 +756,8 @@ export const Dashboard: React.FC = () => {
                           onUpdateProject={handleUpdateProject}
                           onUpdateProjects={handleUpdateProjects}
                           onReanalyze={handleReanalyzeNote}
+                          onHandoffSuccess={loadNotes}
+                          onNoteUpdated={handleNoteUpdated}
                           onClick={(id) => setSelectedNoteId(id)}
                         />
                       ))}
@@ -577,6 +778,8 @@ export const Dashboard: React.FC = () => {
                           onUpdateProject={handleUpdateProject}
                           onUpdateProjects={handleUpdateProjects}
                           onReanalyze={handleReanalyzeNote}
+                          onHandoffSuccess={loadNotes}
+                          onNoteUpdated={handleNoteUpdated}
                           onClick={(id) => setSelectedNoteId(id)}
                         />
                       ))}
@@ -606,6 +809,36 @@ export const Dashboard: React.FC = () => {
             </DragOverlay>
           </DndContext>
         </section>
+      )}
+
+      {/* Subtelne powiadomienie o nowych danych z chmury */}
+      {syncNotice && (
+        <div className="fixed bottom-5 right-5 z-[65] max-w-sm rounded-2xl bg-[#191C23] text-white shadow-2xl border border-white/10 px-4 py-3 flex items-center gap-3 animate-in fade-in slide-in-from-bottom-2 duration-200">
+          <Sparkles className="w-4 h-4 text-[#8AB4F8] shrink-0" />
+          <span className="text-xs font-medium leading-snug flex-1">
+            {syncNotice.message}
+          </span>
+          {syncNotice.noteId && !selectedNote && (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedNoteId(syncNotice.noteId!);
+                setSyncNotice(null);
+              }}
+              className="px-2.5 py-1 rounded-full bg-ws-primary hover:bg-[#004A9F] text-white text-xs font-semibold shrink-0 cursor-pointer transition-colors"
+            >
+              Otwórz
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setSyncNotice(null)}
+            className="p-1 rounded-full text-neutral-400 hover:text-white cursor-pointer shrink-0"
+            aria-label="Zamknij powiadomienie"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
       )}
 
       {/* Note Modal */}

@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef, useMemo } from "react";
+import React, { useEffect, useState, useRef, useMemo, useCallback } from "react";
 import {
   ArrowLeft,
   Share2,
@@ -43,8 +43,17 @@ import {
   ArrowUpRight,
   FileCheck2,
   FolderOpen,
+  Maximize2,
+  Minimize2,
+  Play,
+  GripHorizontal,
+  Image as ImageIcon,
 } from "lucide-react";
-import { MarkdownRenderer, extractDocumentHeadings } from "./MarkdownRenderer";
+import {
+  MarkdownRenderer,
+  extractDocumentHeadings,
+  type MarkdownMediaLinkPayload,
+} from "./MarkdownRenderer";
 import { NoteAIChatModal } from "./NoteAIChatModal";
 import { HandoffModal } from "./HandoffModal";
 import { AgentOSExportModal } from "./AgentOSExportModal";
@@ -58,6 +67,7 @@ import {
 } from "./VideoFramePickerPanel";
 import { getProtocolMeta } from "../services/inspectionTemplate";
 import { useAuth } from "../context/AuthContext";
+import { useAutoSync } from "../hooks/useAutoSync";
 import {
   resolveAgentOSPropertyUrl,
   sendNoteEmail,
@@ -69,7 +79,11 @@ import {
   fetchGeneratedDocuments,
   generateFinalDocument,
   updateGeneratedDocument,
+  uploadProtocolCoverPhoto,
   uploadProtocolAttachment,
+  generateProtocolFloorPlan,
+  renderProtocolFloorPlanVisual,
+  saveProtocolFloorPlanPng,
   deleteGeneratedDocument,
 } from "../services/api";
 import type {
@@ -78,6 +92,7 @@ import type {
   NoteSourceFile,
   SourceCategory,
   SourceScope,
+  FloorPlanData,
   GeneratedDocument,
   ProtocolPhotoAttachment,
   InspectionProtocolType,
@@ -219,29 +234,105 @@ export const NoteModal: React.FC<NoteModalProps> = ({
   const noteVideos = useMemo<NoteVideoSource[]>(() => {
     const list: NoteVideoSource[] = [];
     const seen = new Set<string>();
-    if (isVideo && resolvedMediaUrl) {
-      list.push({ url: resolvedMediaUrl, name: "Główne nagranie wideo" });
-      seen.add(resolvedMediaUrl);
-    }
-    const regex = /\[([^\]]+)\]\((https?:\/\/[^)\s]+\.(?:mp4|mov|webm|m4v)(?:\?[^)\s]*)?)\)/gi;
+    const regex = /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/gi;
     let match: RegExpExecArray | null;
     const text = note.content || "";
     while ((match = regex.exec(text)) !== null) {
-      const label = (match[1] || "").trim() || `Wideo ${list.length + 1}`;
+      const label = (match[1] || "").trim();
       const url = (match[2] || "").trim();
-      if (url && !seen.has(url)) {
-        list.push({ url, name: label });
+      const rawPath = url.split("#")[0].split("?")[0];
+      let decodedPath = rawPath;
+      try {
+        decodedPath = decodeURIComponent(rawPath);
+      } catch {
+        // ignore decode error
+      }
+      const isVidLink = /\.(mp4|mov|webm|m4v|avi|mkv)(\b|$)/i.test(
+        `${decodedPath} ${label}`
+      );
+      if (isVidLink && url && !seen.has(url)) {
+        list.push({ url, name: label || `Wideo ${list.length + 1}` });
         seen.add(url);
+      }
+    }
+    if (isVideo && resolvedMediaUrl) {
+      const existingIdx = list.findIndex((v) => v.url === resolvedMediaUrl);
+      if (existingIdx > 0) {
+        const [primary] = list.splice(existingIdx, 1);
+        list.unshift(primary);
+      } else if (existingIdx === -1) {
+        list.unshift({ url: resolvedMediaUrl, name: "Główne nagranie wideo" });
       }
     }
     return list;
   }, [isVideo, resolvedMediaUrl, note.content]);
+
+  const allViewerMedia = useMemo<MarkdownMediaLinkPayload[]>(() => {
+    const items: MarkdownMediaLinkPayload[] = [];
+    const seen = new Set<string>();
+    for (const v of noteVideos) {
+      if (v.url && !seen.has(v.url)) {
+        items.push({ type: "video", url: v.url, title: v.name });
+        seen.add(v.url);
+      }
+    }
+    if (!isVideo && isAudio && resolvedMediaUrl && !seen.has(resolvedMediaUrl)) {
+      items.push({ type: "audio", url: resolvedMediaUrl, title: "Główne nagranie audio" });
+      seen.add(resolvedMediaUrl);
+    }
+    for (const img of extractedImages) {
+      if (img.src && !seen.has(img.src)) {
+        items.push({ type: "image", url: img.src, title: img.alt || "Zdjęcie z przeglądu" });
+        seen.add(img.src);
+      }
+    }
+    return items;
+  }, [noteVideos, isVideo, isAudio, resolvedMediaUrl, extractedImages]);
+
+  const defaultViewerMedia = useMemo<MarkdownMediaLinkPayload | null>(() => {
+    if (noteVideos.length > 0) {
+      return { type: "video", url: noteVideos[0].url, title: noteVideos[0].name };
+    }
+    if (isAudio && resolvedMediaUrl) {
+      return { type: "audio", url: resolvedMediaUrl, title: "Główne nagranie audio" };
+    }
+    if (extractedImages.length > 0) {
+      return {
+        type: "image",
+        url: extractedImages[0].src,
+        title: extractedImages[0].alt || "Zdjęcie z przeglądu",
+      };
+    }
+    return null;
+  }, [noteVideos, isAudio, resolvedMediaUrl, extractedImages]);
+
+  const [selectedViewerMedia, setSelectedViewerMedia] =
+    useState<MarkdownMediaLinkPayload | null>(null);
+  const [isFloatingMediaOpen, setIsFloatingMediaOpen] = useState(false);
+  const [floatingSize, setFloatingSize] = useState<"md" | "lg">("md");
+  const [floatingPos, setFloatingPos] = useState<{ x: number; y: number } | null>(null);
+
+  const rightRailRef = useRef<HTMLElement>(null);
+  const panelVideoRef = useRef<HTMLVideoElement>(null);
+  const floatingVideoRef = useRef<HTMLVideoElement>(null);
+  const savedVideoTimeRef = useRef<number>(0);
+  const resumeAutoPlayRef = useRef<boolean>(false);
+  const floatingWindowRef = useRef<HTMLDivElement>(null);
+  const dragOffsetRef = useRef<{ dx: number; dy: number } | null>(null);
+
+  useEffect(() => {
+    setSelectedViewerMedia(null);
+    setIsFloatingMediaOpen(false);
+    setFloatingPos(null);
+    savedVideoTimeRef.current = 0;
+    resumeAutoPlayRef.current = false;
+  }, [note.id]);
+
+  const activeViewerMedia = selectedViewerMedia || defaultViewerMedia;
+
   const documentHeadings = useMemo(() => extractDocumentHeadings(note.content), [note.content]);
   const checklistStats = useMemo(() => getChecklistStats(note.content), [note.content]);
   const hasTranscript = Boolean(isAudio || isVideo || note.raw_transcript);
-
-  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
-  const [customLightboxImage, setCustomLightboxImage] = useState<ExtractedImage | null>(null);
 
   // Left panel sources & AI-generated final documents
   const [selectedProtocolType, setSelectedProtocolType] = useState<InspectionProtocolType>(
@@ -563,12 +654,60 @@ export const NoteModal: React.FC<NoteModalProps> = ({
     updates: {
       title?: string;
       content?: string;
+      cover_photo_url?: string | null;
       attachments?: ProtocolPhotoAttachment[];
       google_doc_id?: string | null;
       google_doc_url?: string | null;
+      floor_plan?: FloorPlanData | null;
     }
   ) => {
     const updated = await updateGeneratedDocument(note.id, docId, updates);
+    setGeneratedDocs((prev) => prev.map((d) => (d.id === docId ? updated : d)));
+  };
+
+  const handleUploadProtocolCoverPhoto = async (docId: string, file: File) => {
+    const updated = await uploadProtocolCoverPhoto(note.id, docId, file);
+    setGeneratedDocs((prev) => prev.map((d) => (d.id === docId ? updated : d)));
+  };
+
+  const handleGenerateFloorPlan = async (
+    docId: string,
+    refinementInstruction?: string,
+    currentPlan?: FloorPlanData | null
+  ) => {
+    const updated = await generateProtocolFloorPlan(note.id, docId, {
+      refinement_instruction: refinementInstruction || "",
+      current_floor_plan: currentPlan || null,
+    });
+    setGeneratedDocs((prev) => prev.map((d) => (d.id === docId ? updated : d)));
+  };
+
+  const handleRenderVisualFloorPlan = async (
+    docId: string,
+    options: {
+      floorPlan: FloorPlanData;
+      sketchDataUrl: string;
+      style: "2d_furnished" | "3d_isometric";
+      extraNotes?: string;
+      addToGallery: boolean;
+    }
+  ) => {
+    const updated = await renderProtocolFloorPlanVisual(note.id, docId, {
+      floor_plan: options.floorPlan,
+      sketch_data_url: options.sketchDataUrl,
+      style: options.style,
+      extra_notes: options.extraNotes,
+      add_to_gallery: options.addToGallery,
+    });
+    setGeneratedDocs((prev) => prev.map((d) => (d.id === docId ? updated : d)));
+  };
+
+  const handleSaveFloorPlanPng = async (
+    docId: string,
+    pngDataUrl: string,
+    caption?: string
+  ) => {
+    const updated = await saveProtocolFloorPlanPng(note.id, docId, pngDataUrl, caption);
     setGeneratedDocs((prev) => prev.map((d) => (d.id === docId ? updated : d)));
   };
 
@@ -600,12 +739,80 @@ export const NoteModal: React.FC<NoteModalProps> = ({
   const centerScrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    setEditContent(note.content);
-  }, [note.content]);
+    if (!isEditing) {
+      setEditContent(note.content);
+    }
+  }, [note.content, isEditing]);
 
   useEffect(() => {
-    setTitleDraft(note.title || "");
-  }, [note.title]);
+    if (!isEditingTitle) {
+      setTitleDraft(note.title || "");
+    }
+  }, [note.title, isEditingTitle]);
+
+  const noteSourcesRef = useRef<NoteSourceFile[]>([]);
+  const globalTemplatesRef = useRef<NoteSourceFile[]>([]);
+  const generatedDocsRef = useRef<GeneratedDocument[]>([]);
+
+  useEffect(() => {
+    noteSourcesRef.current = noteSources;
+  }, [noteSources]);
+
+  useEffect(() => {
+    globalTemplatesRef.current = globalTemplates;
+  }, [globalTemplates]);
+
+  useEffect(() => {
+    generatedDocsRef.current = generatedDocs;
+  }, [generatedDocs]);
+
+  const checkNoteDetailsSync = useCallback(async () => {
+    if (isUploadingSource || isGeneratingDoc) return false;
+    const [sourcesRes, docsRes] = await Promise.all([
+      fetchNoteSources(note.id).catch(() => null),
+      fetchGeneratedDocuments(note.id).catch(() => null),
+    ]);
+
+    let changed = false;
+    if (sourcesRes) {
+      const nextNoteSrc = sourcesRes.note_sources || [];
+      const nextGlobal = sourcesRes.global_templates || [];
+      const srcSig = (arr: NoteSourceFile[]) =>
+        arr.map((s) => `${s.id}|${s.url}|${s.include_in_ai}|${s.category}|${s.has_blueprint}`).join("\n");
+      if (srcSig(nextNoteSrc) !== srcSig(noteSourcesRef.current)) {
+        setNoteSources(nextNoteSrc);
+        changed = true;
+      }
+      if (srcSig(nextGlobal) !== srcSig(globalTemplatesRef.current)) {
+        setGlobalTemplates(nextGlobal);
+        changed = true;
+      }
+    }
+
+    if (docsRes) {
+      const docSig = (arr: GeneratedDocument[]) =>
+        arr
+          .map(
+            (d) =>
+              `${d.id}|${d.updated_at || ""}|${d.title}|${d.cover_photo_url || ""}|${(d.attachments || []).length}|${d.content?.length || 0}`
+          )
+          .join("\n");
+      if (docSig(docsRes) !== docSig(generatedDocsRef.current)) {
+        setGeneratedDocs(docsRes);
+        if (!selectedDocId && docsRes[0]?.id) {
+          setSelectedDocId(docsRes[0].id);
+        }
+        changed = true;
+      }
+    }
+    return changed;
+  }, [note.id, isUploadingSource, isGeneratingDoc, selectedDocId]);
+
+  useAutoSync({
+    enabled: !isLoadingSources && !isUploadingSource && !isGeneratingDoc,
+    intervalMs: 20000,
+    onCheck: checkNoteDetailsSync,
+  });
 
   // Lock background page scroll while open
   useEffect(() => {
@@ -651,22 +858,23 @@ export const NoteModal: React.FC<NoteModalProps> = ({
   // Keyboard shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (lightboxIndex !== null || customLightboxImage) {
+      if (isFloatingMediaOpen) {
         if (e.key === "Escape") {
-          setLightboxIndex(null);
-          setCustomLightboxImage(null);
+          handleCloseFloatingMedia();
         } else if (
           e.key === "ArrowRight" &&
-          lightboxIndex !== null &&
-          extractedImages.length > 1
+          allViewerMedia.length > 1 &&
+          !(e.target instanceof HTMLInputElement) &&
+          !(e.target instanceof HTMLTextAreaElement)
         ) {
-          setLightboxIndex((lightboxIndex + 1) % extractedImages.length);
+          stepViewerMedia(1);
         } else if (
           e.key === "ArrowLeft" &&
-          lightboxIndex !== null &&
-          extractedImages.length > 1
+          allViewerMedia.length > 1 &&
+          !(e.target instanceof HTMLInputElement) &&
+          !(e.target instanceof HTMLTextAreaElement)
         ) {
-          setLightboxIndex((lightboxIndex - 1 + extractedImages.length) % extractedImages.length);
+          stepViewerMedia(-1);
         }
         return;
       }
@@ -696,9 +904,9 @@ export const NoteModal: React.FC<NoteModalProps> = ({
     note.content,
     note.id,
     note.title,
-    lightboxIndex,
-    customLightboxImage,
-    extractedImages.length,
+    isFloatingMediaOpen,
+    allViewerMedia.length,
+    activeViewerMedia?.url,
     showEmailModal,
     showAiChat,
     isHandoffOpen,
@@ -873,221 +1081,306 @@ export const NoteModal: React.FC<NoteModalProps> = ({
     }, 0);
   };
 
-  const openLightboxBySrc = (src: string, alt?: string) => {
-    const idx = extractedImages.findIndex((img) => img.src === src);
-    if (idx >= 0) {
-      setCustomLightboxImage(null);
-      setLightboxIndex(idx);
-    } else {
-      setLightboxIndex(null);
-      setCustomLightboxImage({ src, alt: alt || "Zdjęcie z notatki" });
+  const openMediaInViewer = (media: MarkdownMediaLinkPayload) => {
+    const isSameUrl = activeViewerMedia?.url === media.url;
+    if (!isSameUrl) {
+      savedVideoTimeRef.current = 0;
+      resumeAutoPlayRef.current = media.type === "video";
+    }
+    setSelectedViewerMedia(media);
+    // Przewiń prawy panel na górę, aby od razu pokazać wybrany materiał
+    if (rightRailRef.current) {
+      rightRailRef.current.scrollTo({ top: 0, behavior: "smooth" });
+    }
+    // Na mniejszych ekranach (< lg), gdzie prawy panel jest ukryty, otwórz pływające okno podglądu
+    if (typeof window !== "undefined" && window.innerWidth < 1024) {
+      setIsFloatingMediaOpen(true);
     }
   };
 
-  const activeLightboxImage =
-    lightboxIndex !== null ? extractedImages[lightboxIndex] : customLightboxImage;
+  const openLightboxBySrc = (src: string, alt?: string) => {
+    openMediaInViewer({
+      type: "image",
+      url: src,
+      title: alt || "Zdjęcie z przeglądu",
+    });
+  };
+
+  const handleOpenFloatingMedia = () => {
+    if (!activeViewerMedia) return;
+    if (activeViewerMedia.type === "video" && panelVideoRef.current) {
+      savedVideoTimeRef.current = panelVideoRef.current.currentTime || 0;
+      resumeAutoPlayRef.current = !panelVideoRef.current.paused;
+      panelVideoRef.current.pause();
+    }
+    setIsFloatingMediaOpen(true);
+  };
+
+  const handleCloseFloatingMedia = () => {
+    if (activeViewerMedia?.type === "video" && floatingVideoRef.current) {
+      savedVideoTimeRef.current = floatingVideoRef.current.currentTime || 0;
+      resumeAutoPlayRef.current = !floatingVideoRef.current.paused;
+      floatingVideoRef.current.pause();
+    }
+    setIsFloatingMediaOpen(false);
+    setTimeout(() => {
+      if (panelVideoRef.current && savedVideoTimeRef.current > 0) {
+        try {
+          panelVideoRef.current.currentTime = savedVideoTimeRef.current;
+          if (resumeAutoPlayRef.current) {
+            panelVideoRef.current.play().catch(() => {});
+          }
+        } catch {
+          // ignore seek error before metadata
+        }
+      }
+    }, 60);
+  };
+
+  const activeViewerIndex = activeViewerMedia
+    ? allViewerMedia.findIndex((m) => m.url === activeViewerMedia.url)
+    : -1;
+
+  const stepViewerMedia = (delta: -1 | 1) => {
+    if (allViewerMedia.length <= 1) return;
+    const baseIdx = activeViewerIndex >= 0 ? activeViewerIndex : 0;
+    const nextIdx = (baseIdx + delta + allViewerMedia.length) % allViewerMedia.length;
+    const nextItem = allViewerMedia[nextIdx];
+    savedVideoTimeRef.current = 0;
+    resumeAutoPlayRef.current = nextItem.type === "video";
+    setSelectedViewerMedia(nextItem);
+  };
+
+  const handleStartFloatingDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest("button, a")) return;
+    const el = floatingWindowRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    dragOffsetRef.current = {
+      dx: e.clientX - rect.left,
+      dy: e.clientY - rect.top,
+    };
+    const handleMove = (moveEvent: PointerEvent) => {
+      if (!dragOffsetRef.current || !floatingWindowRef.current) return;
+      const winRect = floatingWindowRef.current.getBoundingClientRect();
+      const maxX = Math.max(8, window.innerWidth - winRect.width - 8);
+      const maxY = Math.max(8, window.innerHeight - winRect.height - 8);
+      const nextX = Math.min(Math.max(8, moveEvent.clientX - dragOffsetRef.current.dx), maxX);
+      const nextY = Math.min(Math.max(8, moveEvent.clientY - dragOffsetRef.current.dy), maxY);
+      setFloatingPos({ x: nextX, y: nextY });
+    };
+    const handleUp = () => {
+      dragOffsetRef.current = null;
+      window.removeEventListener("pointermove", handleMove);
+      window.removeEventListener("pointerup", handleUp);
+    };
+    window.addEventListener("pointermove", handleMove);
+    window.addEventListener("pointerup", handleUp);
+  };
 
   const totalSourcesCount = noteSources.length + globalTemplates.length;
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-white dark:bg-[#191A1A] text-neutral-900 dark:text-neutral-100 overflow-hidden animate-in fade-in duration-150">
-      {/* Minimal Perplexity-Style Top Bar */}
-      <header className="shrink-0 h-13 px-3 sm:px-5 border-b border-neutral-200/80 dark:border-neutral-800 bg-white/95 dark:bg-[#191A1A]/95 backdrop-blur-sm flex items-center justify-between gap-3 z-30">
-        {/* Left: Back + inline meta */}
-        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-          <button
-            type="button"
-            onClick={handleCloseView}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-sm font-medium text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0"
-            title="Wróć (Esc)"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            <span>Wróć</span>
-          </button>
-
-          <span className="hidden sm:inline text-neutral-300 dark:text-neutral-700">/</span>
-
-          <span className="hidden sm:inline text-xs font-medium text-neutral-500 dark:text-neutral-400 truncate max-w-[260px] md:max-w-[420px]">
-            {note.title || formatNoteTypeLabel(note.note_type)}
-          </span>
-        </div>
-
-        {/* Right: Minimalist action strip */}
-        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-          {isEditing ? (
-            <>
-              <button
-                type="button"
-                onClick={cancelEdits}
-                disabled={isSaving}
-                className="px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
-              >
-                Anuluj
-              </button>
-              <button
-                type="button"
-                onClick={saveEdits}
-                disabled={isSaving}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#20808D] hover:bg-[#1a6b76] text-white text-xs sm:text-sm font-medium transition-colors cursor-pointer disabled:opacity-60"
-              >
-                {isSaving ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Check className="w-3.5 h-3.5" />
-                )}
-                <span>Zapisz</span>
-              </button>
-            </>
-          ) : (
+    <div className="fixed inset-0 z-50 flex flex-col bg-ws-surface dark:bg-[#13151A] text-ws-on-surface dark:text-neutral-100 font-body antialiased overflow-hidden animate-in fade-in duration-150">
+      {/* Sticky Hairline-Ruled Google Workspace Top Bar */}
+      <header className="shrink-0 px-4 sm:px-6 py-2.5 border-b border-ws-outline-variant/70 dark:border-neutral-800 bg-ws-surface-lowest dark:bg-[#1B1D22] z-30">
+        <div className="max-w-[1600px] mx-auto w-full flex items-center justify-between gap-3">
+          {/* Left: Back pill + inline breadcrumb */}
+          <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
-              onClick={() => {
-                setActiveTab("document");
-                setIsEditing(true);
-              }}
-              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
-              title="Edytuj treść"
+              onClick={handleCloseView}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-ws-surface-low dark:bg-neutral-800 text-sm font-medium text-ws-on-surface dark:text-neutral-100 hover:bg-ws-surface-container dark:hover:bg-neutral-700 transition-colors cursor-pointer shrink-0"
+              title="Wróć (Esc)"
             >
-              <Pencil className="w-3.5 h-3.5" />
-              <span>Edytuj</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setShowAiChat(true)}
-            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 hover:border-[#20808D]/60 bg-white dark:bg-neutral-900 text-neutral-800 dark:text-neutral-100 text-xs sm:text-sm font-medium transition-colors cursor-pointer"
-            title="Zapytaj AI o tę notatkę"
-          >
-            <Sparkles className="w-3.5 h-3.5 text-[#20808D]" />
-            <span className="hidden sm:inline">Zapytaj AI</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onTogglePin?.(note.id, !!note.is_pinned)}
-            className={`p-2 rounded-lg transition-colors cursor-pointer ${
-              note.is_pinned
-                ? "text-[#20808D] bg-[#20808D]/10"
-                : "text-neutral-500 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800"
-            }`}
-            title={note.is_pinned ? "Odpnij" : "Przypnij"}
-          >
-            <Pin className={`w-4 h-4 ${note.is_pinned ? "fill-current" : ""}`} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setIsHandoffOpen(true)}
-            className="p-2 rounded-lg text-neutral-500 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
-            title="Przekaż (Handoff)"
-          >
-            <Share2 className="w-4 h-4" />
-          </button>
-
-          {/* Overflow menu */}
-          <div className="relative" ref={menuRef}>
-            <button
-              type="button"
-              onClick={() => setIsMenuOpen(!isMenuOpen)}
-              className="p-2 rounded-lg text-neutral-500 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
-              title="Więcej"
-            >
-              <MoreVertical className="w-4 h-4" />
+              <ArrowLeft className="w-4 h-4" />
+              <span>Wróć</span>
             </button>
 
-            {isMenuOpen && (
-              <div className="absolute right-0 top-full mt-1.5 w-52 bg-white dark:bg-[#222424] rounded-xl shadow-lg border border-neutral-200 dark:border-neutral-700 overflow-hidden z-40 py-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsMenuOpen(false);
-                    setTitleDraft(note.title || "");
-                    setIsEditingTitle(true);
-                  }}
-                  className="w-full text-left px-3.5 py-2 text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center gap-2.5 transition-colors cursor-pointer"
-                >
-                  <Type className="w-4 h-4 text-neutral-400" />
-                  <span>Zmień tytuł</span>
-                </button>
+            <span className="hidden sm:inline text-ws-outline-variant dark:text-neutral-700 shrink-0">/</span>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsMenuOpen(false);
-                    const currentLabel = formatNoteTypeLabel(note.note_type);
-                    const newLabel = window.prompt("Podaj nową etykietę:", currentLabel);
-                    if (newLabel !== null && newLabel.trim() !== "") {
-                      onUpdateLabel?.(note.id, newLabel.trim());
-                    }
-                  }}
-                  className="w-full text-left px-3.5 py-2 text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center gap-2.5 transition-colors cursor-pointer"
-                >
-                  <Tag className="w-4 h-4 text-neutral-400" />
-                  <span>Zmień etykietę</span>
-                </button>
+            <span className="hidden sm:inline text-[15px] font-semibold text-ws-on-surface dark:text-neutral-100 truncate max-w-[260px] md:max-w-[460px]">
+              {note.title || formatNoteTypeLabel(note.note_type)}
+            </span>
+          </div>
 
+          {/* Right: Pill actions & circular icon buttons */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {isEditing ? (
+              <>
                 <button
                   type="button"
-                  onClick={() => {
-                    setIsMenuOpen(false);
-                    navigator.clipboard.writeText(
-                      `${note.title ? `# ${note.title}\n\n` : ""}${note.content}`
-                    );
-                    setCopiedNote(true);
-                    setTimeout(() => setCopiedNote(false), 2000);
-                  }}
-                  className="w-full text-left px-3.5 py-2 text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center gap-2.5 transition-colors cursor-pointer"
+                  onClick={cancelEdits}
+                  disabled={isSaving}
+                  className="px-4 py-2 rounded-full text-xs sm:text-sm font-medium text-ws-on-surface-variant dark:text-neutral-300 hover:bg-ws-surface-container dark:hover:bg-neutral-800 transition-colors cursor-pointer"
                 >
-                  {copiedNote ? (
-                    <Check className="w-4 h-4 text-[#20808D]" />
+                  Anuluj
+                </button>
+                <button
+                  type="button"
+                  onClick={saveEdits}
+                  disabled={isSaving}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-ws-primary hover:bg-[#004A9F] text-white text-xs sm:text-sm font-medium transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {isSaving ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   ) : (
-                    <Copy className="w-4 h-4 text-neutral-400" />
+                    <Check className="w-3.5 h-3.5" />
                   )}
-                  <span>{copiedNote ? "Skopiowano!" : "Kopiuj Markdown"}</span>
+                  <span>Zapisz</span>
                 </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab("document");
+                  setIsEditing(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-2 rounded-full bg-ws-surface-lowest dark:bg-neutral-900 border border-ws-outline-variant dark:border-neutral-700 text-xs sm:text-sm font-medium text-ws-on-surface dark:text-neutral-100 hover:bg-ws-surface-low dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+                title="Edytuj treść"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                <span>Edytuj</span>
+              </button>
+            )}
 
-                {onReanalyze && (
+            <button
+              type="button"
+              onClick={() => setShowAiChat(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 sm:px-5 py-2 rounded-full bg-ws-primary-container dark:bg-[#005BBF]/25 hover:bg-ws-surface-high dark:hover:bg-[#005BBF]/35 text-ws-on-primary-container dark:text-blue-200 text-xs sm:text-sm font-medium transition-colors cursor-pointer"
+              title="Zapytaj AI o tę notatkę"
+            >
+              <Sparkles className="w-4 h-4" />
+              <span className="hidden sm:inline">Zapytaj AI</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onTogglePin?.(note.id, !!note.is_pinned)}
+              className={`w-9 h-9 inline-flex items-center justify-center rounded-full transition-colors cursor-pointer ${
+                note.is_pinned
+                  ? "text-ws-primary bg-ws-primary-container dark:bg-[#005BBF]/25 dark:text-blue-300"
+                  : "text-ws-on-surface-variant dark:text-neutral-400 hover:text-ws-on-surface dark:hover:text-white hover:bg-ws-surface-container dark:hover:bg-neutral-800"
+              }`}
+              title={note.is_pinned ? "Odpnij" : "Przypnij"}
+            >
+              <Pin className={`w-4 h-4 ${note.is_pinned ? "fill-current" : ""}`} />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsHandoffOpen(true)}
+              className="w-9 h-9 inline-flex items-center justify-center rounded-full text-ws-on-surface-variant dark:text-neutral-400 hover:text-ws-on-surface dark:hover:text-white hover:bg-ws-surface-container dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+              title="Przekaż (Handoff)"
+            >
+              <Share2 className="w-4 h-4" />
+            </button>
+
+            {/* Overflow menu */}
+            <div className="relative" ref={menuRef}>
+              <button
+                type="button"
+                onClick={() => setIsMenuOpen(!isMenuOpen)}
+                className="w-9 h-9 inline-flex items-center justify-center rounded-full text-ws-on-surface-variant dark:text-neutral-400 hover:text-ws-on-surface dark:hover:text-white hover:bg-ws-surface-container dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+                title="Więcej"
+              >
+                <MoreVertical className="w-4 h-4" />
+              </button>
+
+              {isMenuOpen && (
+                <div className="absolute right-0 top-full mt-2 w-56 bg-ws-surface-lowest dark:bg-[#22252C] rounded-2xl shadow-lg border border-ws-outline-variant dark:border-neutral-700 overflow-hidden z-40 py-1.5">
                   <button
                     type="button"
                     onClick={() => {
                       setIsMenuOpen(false);
-                      onReanalyze(note.id);
+                      setTitleDraft(note.title || "");
+                      setIsEditingTitle(true);
                     }}
-                    className="w-full text-left px-3.5 py-2 text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center gap-2.5 transition-colors cursor-pointer"
+                    className="w-full text-left px-4 py-2 text-sm text-ws-on-surface dark:text-neutral-200 hover:bg-ws-surface-low dark:hover:bg-neutral-800 flex items-center gap-2.5 transition-colors cursor-pointer"
                   >
-                    <RotateCw className="w-4 h-4 text-neutral-400" />
-                    <span>Ponów analizę AI</span>
+                    <Type className="w-4 h-4 text-ws-on-surface-variant" />
+                    <span>Zmień tytuł</span>
                   </button>
-                )}
 
-                <div className="my-1 border-t border-neutral-100 dark:border-neutral-800" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsMenuOpen(false);
+                      const currentLabel = formatNoteTypeLabel(note.note_type);
+                      const newLabel = window.prompt("Podaj nową etykietę:", currentLabel);
+                      if (newLabel !== null && newLabel.trim() !== "") {
+                        onUpdateLabel?.(note.id, newLabel.trim());
+                      }
+                    }}
+                    className="w-full text-left px-4 py-2 text-sm text-ws-on-surface dark:text-neutral-200 hover:bg-ws-surface-low dark:hover:bg-neutral-800 flex items-center gap-2.5 transition-colors cursor-pointer"
+                  >
+                    <Tag className="w-4 h-4 text-ws-on-surface-variant" />
+                    <span>Zmień etykietę</span>
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsMenuOpen(false);
-                    if (isEditing && editContent !== note.content) {
-                      handleNoteContentChange(note.id, editContent);
-                    }
-                    onClose();
-                    onDelete?.(note.id);
-                  }}
-                  className="w-full text-left px-3.5 py-2 text-sm text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center gap-2.5 transition-colors cursor-pointer"
-                >
-                  <Trash2 className="w-4 h-4" />
-                  <span>Usuń notatkę</span>
-                </button>
-              </div>
-            )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsMenuOpen(false);
+                      navigator.clipboard.writeText(
+                        `${note.title ? `# ${note.title}\n\n` : ""}${note.content}`
+                      );
+                      setCopiedNote(true);
+                      setTimeout(() => setCopiedNote(false), 2000);
+                    }}
+                    className="w-full text-left px-4 py-2 text-sm text-ws-on-surface dark:text-neutral-200 hover:bg-ws-surface-low dark:hover:bg-neutral-800 flex items-center gap-2.5 transition-colors cursor-pointer"
+                  >
+                    {copiedNote ? (
+                      <Check className="w-4 h-4 text-ws-primary" />
+                    ) : (
+                      <Copy className="w-4 h-4 text-ws-on-surface-variant" />
+                    )}
+                    <span>{copiedNote ? "Skopiowano!" : "Kopiuj Markdown"}</span>
+                  </button>
+
+                  {onReanalyze && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsMenuOpen(false);
+                        onReanalyze(note.id);
+                      }}
+                      className="w-full text-left px-4 py-2 text-sm text-ws-on-surface dark:text-neutral-200 hover:bg-ws-surface-low dark:hover:bg-neutral-800 flex items-center gap-2.5 transition-colors cursor-pointer"
+                    >
+                      <RotateCw className="w-4 h-4 text-ws-on-surface-variant" />
+                      <span>Ponów analizę AI</span>
+                    </button>
+                  )}
+
+                  <div className="my-1 border-t border-ws-outline-variant/60 dark:border-neutral-800" />
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsMenuOpen(false);
+                      if (isEditing && editContent !== note.content) {
+                        handleNoteContentChange(note.id, editContent);
+                      }
+                      onClose();
+                      onDelete?.(note.id);
+                    }}
+                    className="w-full text-left px-4 py-2 text-sm text-ws-error dark:text-rose-400 hover:bg-ws-error-container/60 dark:hover:bg-rose-950/30 flex items-center gap-2.5 transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    <span>Usuń notatkę</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </header>
 
-      {/* Full-Width 3-Zone Perplexity Workspace */}
-      <div className="flex-1 flex min-h-0 overflow-hidden w-full">
-        {/* LEFT RAIL: Sources for AI + Final Document Generator + Collapsible TOC */}
-        <aside className="hidden lg:flex flex-col w-[275px] xl:w-[300px] shrink-0 border-r border-neutral-200/80 dark:border-neutral-800 bg-[#FAFAFA] dark:bg-[#141515] overflow-hidden">
+      {/* Airy 3-Pane Google Workspace Layout */}
+      <div className="flex-1 flex min-h-0 overflow-hidden w-full max-w-[1600px] mx-auto p-2.5 sm:p-4 lg:p-6 gap-4 lg:gap-6">
+        {/* LEFT PANE: Źródła dla AI + Dane protokołu */}
+        <aside className="hidden lg:flex flex-col w-[300px] xl:w-[310px] shrink-0 rounded-[24px] border border-ws-outline-variant/65 dark:border-neutral-800 bg-ws-surface-lowest dark:bg-[#1B1D22] overflow-hidden">
           <NoteSourcesPanel
             noteSources={noteSources}
             globalTemplates={globalTemplates}
@@ -1117,25 +1410,25 @@ export const NoteModal: React.FC<NoteModalProps> = ({
           />
         </aside>
 
-        {/* CENTER WORKSPACE: Full-Width Clean Editorial Canvas */}
+        {/* CENTER PANE: Modular White Reading & Editing Sheet */}
         <main
           ref={centerScrollRef}
-          className="flex-1 min-w-0 overflow-y-auto overscroll-contain bg-white dark:bg-[#191A1A]"
+          className="flex-1 min-w-0 overflow-y-auto overscroll-contain rounded-[24px] border border-ws-outline-variant/65 dark:border-neutral-800 bg-ws-surface-lowest dark:bg-[#1B1D22]"
         >
-          <div className="w-full px-5 sm:px-8 lg:px-12 py-6 sm:py-8 pb-24">
+          <div className="w-full max-w-4xl mx-auto px-5 sm:px-8 lg:px-10 py-6 sm:py-8 pb-24">
             {/* Processing / Error Notices */}
             {note.processing_status === "pending" && (
-              <div className="mb-5 px-4 py-3 rounded-xl bg-[#20808D]/8 border border-[#20808D]/25 flex items-center gap-2.5 text-sm text-[#155a63] dark:text-[#7ad6e3]">
-                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+              <div className="mb-5 px-4 py-3 rounded-2xl bg-ws-primary-container/70 dark:bg-[#005BBF]/15 border border-ws-primary/20 flex items-center gap-2.5 text-sm text-ws-on-primary-container dark:text-blue-200">
+                <Loader2 className="w-4 h-4 animate-spin shrink-0 text-ws-primary" />
                 <span>Transkrypcja i synteza AI są w trakcie przetwarzania w tle...</span>
               </div>
             )}
 
             {(note.processing_status === "error_transcription" ||
               note.processing_status === "error_ai") && (
-              <div className="mb-5 px-4 py-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 flex flex-wrap items-center justify-between gap-3 text-sm text-amber-900 dark:text-amber-200">
+              <div className="mb-5 px-4 py-3 rounded-2xl bg-ws-warning-container dark:bg-amber-950/30 border border-ws-warning/25 dark:border-amber-800/60 flex flex-wrap items-center justify-between gap-3 text-sm text-ws-on-warning-container dark:text-amber-200">
                 <div className="flex items-center gap-2">
-                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                  <AlertCircle className="w-4 h-4 text-ws-warning shrink-0" />
                   <span>
                     Wystąpił błąd podczas analizy AI. Oryginalny materiał jest bezpieczny.
                   </span>
@@ -1144,7 +1437,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                   <button
                     type="button"
                     onClick={() => onReanalyze(note.id)}
-                    className="inline-flex items-center gap-1.5 text-xs font-medium bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 px-3 py-1.5 rounded-lg hover:opacity-90 transition-opacity cursor-pointer"
+                    className="inline-flex items-center gap-1.5 text-xs font-medium bg-ws-on-surface dark:bg-white text-white dark:text-neutral-900 px-3.5 py-1.5 rounded-full hover:opacity-90 transition-opacity cursor-pointer"
                   >
                     <RotateCw className="w-3.5 h-3.5" />
                     <span>Ponów analizę AI</span>
@@ -1153,8 +1446,8 @@ export const NoteModal: React.FC<NoteModalProps> = ({
               </div>
             )}
 
-            {/* Subtle Inline Metadata Line */}
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-neutral-500 dark:text-neutral-400 mb-2.5">
+            {/* Document Metadata & Pills */}
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2 text-xs text-ws-on-surface-variant dark:text-neutral-400 mb-3">
               <button
                 type="button"
                 onClick={() => {
@@ -1164,40 +1457,39 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                     onUpdateLabel?.(note.id, newLabel.trim());
                   }
                 }}
-                className="font-medium text-[#20808D] dark:text-[#2AB3C6] hover:underline cursor-pointer"
+                className="inline-flex items-center px-3 py-1 rounded-full bg-ws-primary-container dark:bg-[#005BBF]/25 text-ws-on-primary-container dark:text-blue-200 font-medium hover:opacity-90 transition-opacity cursor-pointer"
                 title="Kliknij, aby zmienić etykietę"
               >
                 {formatNoteTypeLabel(note.note_type)}
               </button>
 
-              <span>·</span>
-              <span>{formatNoteDate(note.created_at)}</span>
+              <span className="tabular-nums">{formatNoteDate(note.created_at)}</span>
 
               {note.content.length > 400 && (
                 <>
-                  <span>·</span>
-                  <span>~{readingTimeMin} min czytania</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="tabular-nums">~{readingTimeMin} min czytania</span>
                 </>
               )}
 
               {checklistStats.total > 0 && (
                 <>
-                  <span>·</span>
-                  <span className="font-medium text-neutral-700 dark:text-neutral-300">
+                  <span aria-hidden="true">·</span>
+                  <span className="font-medium text-ws-on-surface dark:text-neutral-200 tabular-nums">
                     Zadania {checklistStats.done}/{checklistStats.total}
                   </span>
                 </>
               )}
 
-              {/* Inline Project Selector */}
+              {/* Inline Project Selector Pill */}
               {projects.length > 0 && (
                 <div className="relative inline-block" ref={projectMenuRef}>
                   <button
                     type="button"
                     onClick={() => setIsProjectDropdownOpen(!isProjectDropdownOpen)}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-neutral-200 dark:border-neutral-700 hover:border-neutral-300 dark:hover:border-neutral-600 text-neutral-600 dark:text-neutral-300 transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-ws-surface-low dark:bg-neutral-800 border border-ws-outline-variant dark:border-neutral-700 hover:bg-ws-surface-container dark:hover:bg-neutral-700 text-ws-on-surface dark:text-neutral-200 font-medium transition-colors cursor-pointer"
                   >
-                    <FolderKanban className="w-3 h-3" />
+                    <FolderKanban className="w-3.5 h-3.5 text-ws-on-surface-variant" />
                     <span>
                       {assignedProjects.length === 0
                         ? "Projekt"
@@ -1205,11 +1497,11 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                           ? assignedProjects[0].name
                           : `${assignedProjects.length} projekty`}
                     </span>
-                    <ChevronDown className="w-3 h-3 opacity-60" />
+                    <ChevronDown className="w-3.5 h-3.5 opacity-60" />
                   </button>
 
                   {isProjectDropdownOpen && (
-                    <div className="absolute left-0 mt-1.5 w-56 bg-white dark:bg-[#222424] rounded-xl shadow-lg border border-neutral-200 dark:border-neutral-700 p-1.5 z-30 space-y-0.5">
+                    <div className="absolute left-0 mt-1.5 w-56 bg-ws-surface-lowest dark:bg-[#22252C] rounded-2xl shadow-lg border border-ws-outline-variant dark:border-neutral-700 p-1.5 z-30 space-y-0.5">
                       <button
                         type="button"
                         onClick={() => {
@@ -1217,15 +1509,15 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                           onUpdateProject?.(note.id, null);
                           setIsProjectDropdownOpen(false);
                         }}
-                        className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between transition-colors cursor-pointer ${
+                        className={`w-full text-left px-3 py-1.5 rounded-xl text-xs flex items-center justify-between transition-colors cursor-pointer ${
                           currentProjectIds.length === 0
-                            ? "bg-neutral-100 dark:bg-neutral-800 font-semibold text-neutral-900 dark:text-white"
-                            : "hover:bg-neutral-50 dark:hover:bg-neutral-800/60 text-neutral-600 dark:text-neutral-400"
+                            ? "bg-ws-surface-container dark:bg-neutral-800 font-semibold text-ws-on-surface dark:text-white"
+                            : "hover:bg-ws-surface-low dark:hover:bg-neutral-800/60 text-ws-on-surface-variant dark:text-neutral-400"
                         }`}
                       >
                         <span>Brak projektów</span>
                         {currentProjectIds.length === 0 && (
-                          <Check className="w-3.5 h-3.5 text-[#20808D]" />
+                          <Check className="w-3.5 h-3.5 text-ws-primary" />
                         )}
                       </button>
 
@@ -1248,16 +1540,16 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                                 );
                               }
                             }}
-                            className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between transition-colors cursor-pointer ${
+                            className={`w-full text-left px-3 py-1.5 rounded-xl text-xs flex items-center justify-between transition-colors cursor-pointer ${
                               isSelected
-                                ? "bg-[#20808D]/10 text-[#20808D] dark:text-[#2AB3C6] font-semibold"
-                                : "hover:bg-neutral-50 dark:hover:bg-neutral-800/60 text-neutral-700 dark:text-neutral-300"
+                                ? "bg-ws-primary-container dark:bg-[#005BBF]/25 text-ws-on-primary-container dark:text-blue-200 font-semibold"
+                                : "hover:bg-ws-surface-low dark:hover:bg-neutral-800/60 text-ws-on-surface dark:text-neutral-300"
                             }`}
                           >
                             <div className="flex items-center gap-2 truncate">
                               <span
                                 className="w-2 h-2 rounded-full shrink-0"
-                                style={{ backgroundColor: p.color || "#20808D" }}
+                                style={{ backgroundColor: p.color || "#005BBF" }}
                               />
                               <span className="truncate">{p.name}</span>
                             </div>
@@ -1287,12 +1579,12 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                   }}
                   autoFocus
                   placeholder="Wpisz tytuł notatki..."
-                  className="flex-1 text-2xl sm:text-[30px] font-semibold text-neutral-900 dark:text-neutral-50 bg-neutral-50 dark:bg-neutral-900 border border-[#20808D] rounded-xl px-3 py-1.5 focus:outline-none"
+                  className="flex-1 font-headline text-2xl sm:text-[28px] font-semibold text-ws-on-surface dark:text-neutral-50 bg-ws-surface-low dark:bg-neutral-900 border border-ws-primary rounded-2xl px-3.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-ws-primary/20"
                 />
                 <button
                   type="button"
                   onClick={commitTitleEdit}
-                  className="p-2 rounded-lg bg-[#20808D] text-white hover:bg-[#1a6b76] cursor-pointer"
+                  className="p-2.5 rounded-full bg-ws-primary text-white hover:bg-[#004A9F] cursor-pointer"
                   title="Zapisz tytuł"
                 >
                   <Check className="w-4 h-4" />
@@ -1303,7 +1595,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                     setTitleDraft(note.title || "");
                     setIsEditingTitle(false);
                   }}
-                  className="p-2 rounded-lg bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 cursor-pointer"
+                  className="p-2.5 rounded-full bg-ws-surface-container dark:bg-neutral-800 text-ws-on-surface-variant dark:text-neutral-300 cursor-pointer"
                   title="Anuluj"
                 >
                   <X className="w-4 h-4" />
@@ -1318,7 +1610,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                       setIsEditingTitle(true);
                     }
                   }}
-                  className={`text-2xl sm:text-[30px] font-semibold tracking-tight text-neutral-900 dark:text-neutral-50 leading-snug ${
+                  className={`font-headline text-2xl sm:text-[28px] sm:leading-[36px] font-semibold tracking-[-0.25px] text-ws-on-surface dark:text-neutral-50 text-balance ${
                     onUpdateTitle ? "cursor-text" : ""
                   }`}
                 >
@@ -1331,7 +1623,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                       setTitleDraft(note.title || "");
                       setIsEditingTitle(true);
                     }}
-                    className="mt-1.5 p-1.5 rounded-lg text-neutral-400 opacity-0 group-hover/title:opacity-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 hover:text-neutral-700 dark:hover:text-neutral-200 transition-all cursor-pointer shrink-0"
+                    className="mt-1 p-1.5 rounded-full text-ws-outline opacity-0 group-hover/title:opacity-100 hover:bg-ws-surface-container dark:hover:bg-neutral-800 hover:text-ws-on-surface dark:hover:text-neutral-200 transition-all cursor-pointer shrink-0"
                     title="Edytuj tytuł"
                   >
                     <Pencil className="w-3.5 h-3.5" />
@@ -1340,158 +1632,181 @@ export const NoteModal: React.FC<NoteModalProps> = ({
               </div>
             )}
 
-            {/* Perplexity-Style Underline Tab Bar */}
-            <div className="mt-5 mb-6 border-b border-neutral-200/80 dark:border-neutral-800 flex items-center gap-6 overflow-x-auto no-scrollbar">
-              <button
-                type="button"
-                onClick={() => setActiveTab("document")}
-                className={`inline-flex items-center gap-2 pb-2.5 text-sm font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
-                  activeTab === "document"
-                    ? "border-[#20808D] text-neutral-900 dark:text-white"
-                    : "border-transparent text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200"
-                }`}
-              >
-                <FileText className="w-4 h-4" />
-                <span>Notatka</span>
-              </button>
+            {/* Segmented Pill Tab Bar (Google Workspace Style) */}
+            <div className="mt-5 mb-7">
+              <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-full bg-ws-surface-low dark:bg-neutral-900 border border-ws-outline-variant/70 dark:border-neutral-800 max-w-full">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("document")}
+                  className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                    activeTab === "document"
+                      ? "bg-ws-primary-container dark:bg-[#005BBF]/30 text-ws-on-primary-container dark:text-blue-200"
+                      : "text-ws-on-surface-variant dark:text-neutral-400 hover:bg-ws-surface-container dark:hover:bg-neutral-800"
+                  }`}
+                >
+                  <FileText className="w-4 h-4" />
+                  <span>Notatka</span>
+                </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setIsEditing(false);
-                  setActiveTab("generated");
-                }}
-                className={`inline-flex items-center gap-2 pb-2.5 text-sm font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
-                  activeTab === "generated"
-                    ? "border-[#20808D] text-neutral-900 dark:text-white"
-                    : "border-transparent text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200"
-                }`}
-              >
-                {isGeneratingDoc ? (
-                  <Loader2 className="w-4 h-4 animate-spin text-[#20808D]" />
-                ) : (
-                  <FileCheck2 className="w-4 h-4" />
-                )}
-                <span>Dokumenty AI</span>
-                {generatedDocs.length > 0 && (
-                  <span className="text-xs px-1.5 py-0.5 rounded-full bg-[#20808D]/12 text-[#20808D] dark:text-[#2AB3C6] font-semibold">
-                    {generatedDocs.length}
-                  </span>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setIsEditing(false);
-                  setActiveTab("sources");
-                }}
-                className={`lg:hidden inline-flex items-center gap-2 pb-2.5 text-sm font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
-                  activeTab === "sources"
-                    ? "border-[#20808D] text-neutral-900 dark:text-white"
-                    : "border-transparent text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200"
-                }`}
-              >
-                <FolderOpen className="w-4 h-4" />
-                <span>Źródła</span>
-                {totalSourcesCount > 0 && (
-                  <span className="text-xs px-1.5 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300">
-                    {totalSourcesCount}
-                  </span>
-                )}
-              </button>
-
-              {hasTranscript && (
                 <button
                   type="button"
                   onClick={() => {
                     setIsEditing(false);
-                    setActiveTab("transcript");
+                    setActiveTab("generated");
                   }}
-                  className={`inline-flex items-center gap-2 pb-2.5 text-sm font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
-                    activeTab === "transcript"
-                      ? "border-[#20808D] text-neutral-900 dark:text-white"
-                      : "border-transparent text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200"
+                  className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                    activeTab === "generated"
+                      ? "bg-ws-primary-container dark:bg-[#005BBF]/30 text-ws-on-primary-container dark:text-blue-200"
+                      : "text-ws-on-surface-variant dark:text-neutral-400 hover:bg-ws-surface-container dark:hover:bg-neutral-800"
                   }`}
                 >
-                  <AlignLeft className="w-4 h-4" />
-                  <span>Transkrypcja</span>
+                  {isGeneratingDoc ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-ws-primary" />
+                  ) : (
+                    <FileCheck2 className="w-4 h-4" />
+                  )}
+                  <span>Dokumenty AI</span>
+                  {generatedDocs.length > 0 && (
+                    <span className="text-xs px-2 py-0.5 rounded-full bg-ws-surface-lowest/90 dark:bg-neutral-800 text-ws-primary dark:text-blue-300 font-semibold tabular-nums">
+                      {generatedDocs.length}
+                    </span>
+                  )}
                 </button>
-              )}
 
-              {extractedImages.length > 0 && (
                 <button
                   type="button"
                   onClick={() => {
                     setIsEditing(false);
-                    setActiveTab("photos");
+                    setActiveTab("sources");
                   }}
-                  className={`inline-flex items-center gap-2 pb-2.5 text-sm font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
-                    activeTab === "photos"
-                      ? "border-[#20808D] text-neutral-900 dark:text-white"
-                      : "border-transparent text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200"
+                  className={`lg:hidden inline-flex items-center gap-2 px-4 py-2 rounded-full text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                    activeTab === "sources"
+                      ? "bg-ws-primary-container dark:bg-[#005BBF]/30 text-ws-on-primary-container dark:text-blue-200"
+                      : "text-ws-on-surface-variant dark:text-neutral-400 hover:bg-ws-surface-container dark:hover:bg-neutral-800"
                   }`}
                 >
-                  <Images className="w-4 h-4" />
-                  <span>Zdjęcia</span>
-                  <span className="text-xs px-1.5 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300">
-                    {extractedImages.length}
-                  </span>
+                  <FolderOpen className="w-4 h-4" />
+                  <span>Źródła</span>
+                  {totalSourcesCount > 0 && (
+                    <span className="text-xs px-2 py-0.5 rounded-full bg-ws-surface-container dark:bg-neutral-800 text-ws-on-surface-variant dark:text-neutral-300 tabular-nums">
+                      {totalSourcesCount}
+                    </span>
+                  )}
                 </button>
-              )}
 
-              {activeEvents.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsEditing(false);
-                    setActiveTab("events");
-                  }}
-                  className={`inline-flex items-center gap-2 pb-2.5 text-sm font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
-                    activeTab === "events"
-                      ? "border-[#20808D] text-neutral-900 dark:text-white"
-                      : "border-transparent text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200"
-                  }`}
-                >
-                  <CalendarDays className="w-4 h-4" />
-                  <span>Wydarzenia</span>
-                  <span className="text-xs px-1.5 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300">
-                    {activeEvents.length}
-                  </span>
-                </button>
-              )}
+                {hasTranscript && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsEditing(false);
+                      setActiveTab("transcript");
+                    }}
+                    className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                      activeTab === "transcript"
+                        ? "bg-ws-primary-container dark:bg-[#005BBF]/30 text-ws-on-primary-container dark:text-blue-200"
+                        : "text-ws-on-surface-variant dark:text-neutral-400 hover:bg-ws-surface-container dark:hover:bg-neutral-800"
+                    }`}
+                  >
+                    <AlignLeft className="w-4 h-4" />
+                    <span>Transkrypcja</span>
+                  </button>
+                )}
+
+                {extractedImages.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsEditing(false);
+                      setActiveTab("photos");
+                    }}
+                    className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                      activeTab === "photos"
+                        ? "bg-ws-primary-container dark:bg-[#005BBF]/30 text-ws-on-primary-container dark:text-blue-200"
+                        : "text-ws-on-surface-variant dark:text-neutral-400 hover:bg-ws-surface-container dark:hover:bg-neutral-800"
+                    }`}
+                  >
+                    <Images className="w-4 h-4" />
+                    <span>Zdjęcia</span>
+                    <span className="text-xs px-2 py-0.5 rounded-full bg-ws-surface-container dark:bg-neutral-800 text-ws-on-surface-variant dark:text-neutral-300 tabular-nums">
+                      {extractedImages.length}
+                    </span>
+                  </button>
+                )}
+
+                {activeEvents.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsEditing(false);
+                      setActiveTab("events");
+                    }}
+                    className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                      activeTab === "events"
+                        ? "bg-ws-primary-container dark:bg-[#005BBF]/30 text-ws-on-primary-container dark:text-blue-200"
+                        : "text-ws-on-surface-variant dark:text-neutral-400 hover:bg-ws-surface-container dark:hover:bg-neutral-800"
+                    }`}
+                  >
+                    <CalendarDays className="w-4 h-4" />
+                    <span>Wydarzenia</span>
+                    <span className="text-xs px-2 py-0.5 rounded-full bg-ws-surface-container dark:bg-neutral-800 text-ws-on-surface-variant dark:text-neutral-300 tabular-nums">
+                      {activeEvents.length}
+                    </span>
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Mobile/Tablet Only Compact Media & AgentOS Strip (since right rail is hidden < lg) */}
             {activeTab === "document" && (
               <div className="lg:hidden space-y-4 mb-6">
-                {resolvedMediaUrl && (
-                  <div className="rounded-xl overflow-hidden border border-neutral-200 dark:border-neutral-800 bg-neutral-950">
-                    {isVideo ? (
+                {activeViewerMedia && (
+                  <div className="rounded-2xl overflow-hidden border border-ws-outline-variant/80 dark:border-neutral-800 bg-ws-surface-low dark:bg-neutral-900">
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-ws-outline-variant/60 dark:border-neutral-800">
+                      <span className="font-wsmono text-xs text-ws-on-surface dark:text-neutral-200 truncate">
+                        {activeViewerMedia.title}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleOpenFloatingMedia}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-ws-primary-container text-ws-on-primary-container text-xs font-medium cursor-pointer shrink-0"
+                      >
+                        <Maximize2 className="w-3 h-3" />
+                        <span>Powiększ</span>
+                      </button>
+                    </div>
+                    {activeViewerMedia.type === "video" ? (
                       <video
+                        key={activeViewerMedia.url}
                         controls
                         playsInline
                         preload="metadata"
                         className="w-full max-h-[42vh] object-contain bg-black"
-                        src={resolvedMediaUrl}
+                        src={activeViewerMedia.url}
+                      />
+                    ) : activeViewerMedia.type === "image" ? (
+                      <img
+                        src={activeViewerMedia.url}
+                        alt={activeViewerMedia.title}
+                        onClick={handleOpenFloatingMedia}
+                        className="w-full max-h-[42vh] object-contain bg-ws-on-surface cursor-zoom-in"
                       />
                     ) : (
-                      <div className="p-3 bg-neutral-50 dark:bg-neutral-900">
+                      <div className="p-3 bg-ws-surface-low dark:bg-neutral-900">
                         <audio
                           controls
                           preload="metadata"
                           className="w-full outline-none"
-                          src={resolvedMediaUrl}
+                          src={activeViewerMedia.url}
                         />
                       </div>
                     )}
                   </div>
                 )}
 
-                <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border border-neutral-200/80 dark:border-neutral-800 bg-neutral-50/70 dark:bg-neutral-900/50">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 rounded-2xl border border-ws-outline-variant/70 dark:border-neutral-800 bg-ws-surface-low dark:bg-neutral-900/50">
                   <div className="flex items-center gap-2 min-w-0">
-                    <Building2 className="w-4 h-4 text-[#20808D] shrink-0" />
-                    <span className="text-xs font-medium text-neutral-700 dark:text-neutral-200 truncate">
+                    <Building2 className="w-4 h-4 text-ws-primary shrink-0" />
+                    <span className="text-xs font-medium text-ws-on-surface dark:text-neutral-200 truncate">
                       {isSyncedToAgentOS
                         ? "Przeniesiono do AgentOS"
                         : isRealEstate
@@ -1507,7 +1822,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                       )}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-xs font-semibold text-[#20808D] hover:underline"
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-ws-primary hover:underline"
                     >
                       <span>Otwórz w AgentOS</span>
                       <ArrowUpRight className="w-3.5 h-3.5" />
@@ -1516,7 +1831,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setIsAgentOSModalOpen(true)}
-                      className="text-xs font-semibold text-[#20808D] hover:underline cursor-pointer"
+                      className="text-xs font-semibold text-ws-primary hover:underline cursor-pointer"
                     >
                       {isRealEstate ? "Zatwierdź i wyślij →" : "Wyślij do AgentOS →"}
                     </button>
@@ -1671,7 +1986,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                         }
                       }}
                       autoFocus
-                      className="w-full min-h-[460px] bg-neutral-50/60 dark:bg-neutral-900/50 border border-neutral-200 dark:border-neutral-800 rounded-xl p-4 sm:p-5 text-neutral-800 dark:text-neutral-200 font-sans text-[15px] leading-[1.72] outline-none focus:border-[#20808D] resize-none"
+                      className="w-full min-h-[460px] bg-ws-surface-low dark:bg-neutral-900/50 border border-ws-outline-variant dark:border-neutral-800 rounded-2xl p-4 sm:p-5 text-ws-on-surface dark:text-neutral-200 font-body text-[15px] leading-[1.72] outline-none focus:bg-ws-surface-lowest focus:border-ws-primary focus:ring-1 focus:ring-ws-primary resize-none"
                       placeholder="Wpisz treść notatki (Markdown)..."
                     />
                   </div>
@@ -1681,12 +1996,14 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                     content={note.content}
                     onChange={(newContent) => handleNoteContentChange(note.id, newContent)}
                     onImageClick={openLightboxBySrc}
+                    onMediaLinkClick={openMediaInViewer}
+                    activeMediaUrl={activeViewerMedia?.url || null}
                   />
                 ) : (
                   <button
                     type="button"
                     onClick={() => setIsEditing(true)}
-                    className="w-full py-16 text-center rounded-xl border border-dashed border-neutral-200 dark:border-neutral-800 text-sm text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-300 hover:border-[#20808D]/50 transition-colors cursor-pointer"
+                    className="w-full py-16 text-center rounded-2xl border border-dashed border-ws-outline-variant dark:border-neutral-800 bg-ws-surface-low/60 dark:bg-neutral-900/30 text-sm text-ws-on-surface-variant hover:text-ws-on-surface dark:hover:text-neutral-300 hover:border-ws-primary/50 transition-colors cursor-pointer"
                   >
                     Notatka jest pusta — kliknij, aby zacząć pisać...
                   </button>
@@ -1696,10 +2013,10 @@ export const NoteModal: React.FC<NoteModalProps> = ({
 
             {/* TAB 2: FULL-WIDTH TRANSCRIPT VIEW */}
             {activeTab === "transcript" && hasTranscript && (
-              <div className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-neutral-100 dark:border-neutral-800">
-                  <div className="text-sm text-neutral-500 dark:text-neutral-400">
-                    Pełny zapis tekstowy ({isAudio ? "Audio" : isVideo ? "Wideo" : "Nagranie"})
+              <div className="rounded-2xl bg-ws-surface-low dark:bg-neutral-900/50 p-5 sm:p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-ws-outline-variant/60 dark:border-neutral-800">
+                  <div className="font-headline text-lg font-semibold text-ws-on-surface dark:text-neutral-100">
+                    Pełna transkrypcja ({isAudio ? "Audio" : isVideo ? "Wideo" : "Nagranie"})
                   </div>
                   <div className="flex items-center gap-2">
                     <button
@@ -1710,10 +2027,10 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                         setCopiedTranscript(true);
                         setTimeout(() => setCopiedTranscript(false), 2000);
                       }}
-                      className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200 transition-colors cursor-pointer"
+                      className="inline-flex items-center gap-1.5 text-xs font-medium px-3.5 py-1.5 rounded-full bg-ws-surface-lowest dark:bg-neutral-800 border border-ws-outline-variant dark:border-neutral-700 hover:bg-ws-surface-container dark:hover:bg-neutral-700 text-ws-on-surface dark:text-neutral-200 transition-colors cursor-pointer"
                     >
                       {copiedTranscript ? (
-                        <Check className="w-3.5 h-3.5 text-[#20808D]" />
+                        <Check className="w-3.5 h-3.5 text-ws-primary" />
                       ) : (
                         <Copy className="w-3.5 h-3.5" />
                       )}
@@ -1726,7 +2043,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                         if (!recipientEmail && user?.email) setRecipientEmail(user.email);
                         setShowEmailModal(true);
                       }}
-                      className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg bg-[#20808D] hover:bg-[#1a6b76] text-white transition-colors cursor-pointer"
+                      className="inline-flex items-center gap-1.5 text-xs font-medium px-3.5 py-1.5 rounded-full bg-ws-primary hover:bg-[#004A9F] text-white transition-colors cursor-pointer"
                     >
                       <Mail className="w-3.5 h-3.5" />
                       <span>Wyślij e-mail</span>
@@ -1734,7 +2051,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                   </div>
                 </div>
 
-                <div className="text-[15px] leading-[1.8] text-neutral-700 dark:text-neutral-300 whitespace-pre-wrap font-sans">
+                <div className="text-[14.5px] leading-[1.8] text-ws-on-surface dark:text-neutral-300 whitespace-pre-wrap font-body max-w-prose">
                   {note.raw_transcript || note.content}
                 </div>
               </div>
@@ -1743,15 +2060,16 @@ export const NoteModal: React.FC<NoteModalProps> = ({
             {/* TAB 3: FULL-WIDTH PHOTO GALLERY GRID */}
             {activeTab === "photos" && extractedImages.length > 0 && (
               <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3.5">
-                {extractedImages.map((img, idx) => (
+                {extractedImages.map((img) => (
                   <button
                     key={img.src}
                     type="button"
-                    onClick={() => {
-                      setCustomLightboxImage(null);
-                      setLightboxIndex(idx);
-                    }}
-                    className="group relative aspect-[4/3] rounded-xl overflow-hidden border border-neutral-200/80 dark:border-neutral-800 bg-neutral-100 dark:bg-neutral-900 cursor-zoom-in text-left"
+                    onClick={() => openLightboxBySrc(img.src, img.alt)}
+                    className={`group relative aspect-[4/3] rounded-2xl overflow-hidden border-2 bg-ws-surface-low dark:bg-neutral-900 cursor-pointer text-left transition-all ${
+                      activeViewerMedia?.url === img.src
+                        ? "border-ws-primary ring-2 ring-ws-primary/25"
+                        : "border-ws-outline-variant/80 dark:border-neutral-800 hover:border-ws-primary/60"
+                    }`}
                   >
                     <img
                       src={img.src}
@@ -1777,7 +2095,12 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                 onSelectDoc={setSelectedDocId}
                 onUpdateDocument={handleUpdateGeneratedDoc}
                 onDeleteDocument={handleDeleteGeneratedDoc}
+                onUploadCoverPhoto={handleUploadProtocolCoverPhoto}
+                onGenerateFloorPlan={handleGenerateFloorPlan}
+                onRenderVisualFloorPlan={handleRenderVisualFloorPlan}
+                onSaveFloorPlanPng={handleSaveFloorPlanPng}
                 onUploadPhotoAttachment={handleUploadProtocolPhoto}
+                notePhotos={extractedImages}
                 sourcePhotos={noteSources.filter(
                   (s) =>
                     s.category === "photo" ||
@@ -1786,7 +2109,19 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                 )}
                 onImportSourcePhotos={handleMoveSourcePhotosToProtocol}
                 onImageClick={openLightboxBySrc}
+                onMediaLinkClick={openMediaInViewer}
+                activeMediaUrl={activeViewerMedia?.url || null}
                 isGenerating={isGeneratingDoc}
+                isSyncedToAgentOS={isSyncedToAgentOS}
+                agentOSPropertyUrl={
+                  isSyncedToAgentOS
+                    ? resolveAgentOSPropertyUrl(
+                        note.agentos_property_id,
+                        note.agentos_property_url
+                      )
+                    : null
+                }
+                onConvertToSalesOffer={() => setIsAgentOSModalOpen(true)}
               />
             )}
 
@@ -1893,64 +2228,230 @@ export const NoteModal: React.FC<NoteModalProps> = ({
           </div>
         </main>
 
-        {/* RIGHT RAIL: Perplexity-Style Visual Media & Context Panel (Desktop lg+) */}
-        <aside className="hidden lg:flex flex-col w-[340px] xl:w-[390px] shrink-0 border-l border-neutral-200/80 dark:border-neutral-800 bg-[#FAFAFA] dark:bg-[#141515] overflow-y-auto p-5 space-y-5">
-          {/* 1. Video / Audio Player (Side-by-side with document!) */}
-          {resolvedMediaUrl && (
-            <section className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-500 dark:text-neutral-400 uppercase tracking-wider">
-                  {isVideo ? <Video className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
-                  <span>{isVideo ? "Nagranie wideo" : "Nagranie audio"}</span>
+        {/* RIGHT PANE: Nagranie wideo / Przeglądarka mediów & Załączniki zdjęciowe AI (Desktop lg+) */}
+        <aside
+          ref={rightRailRef}
+          className="hidden lg:flex flex-col w-[340px] xl:w-[360px] shrink-0 rounded-[24px] border border-ws-outline-variant/65 dark:border-neutral-800 bg-ws-surface-lowest dark:bg-[#1B1D22] overflow-y-auto p-5 lg:p-6 space-y-5"
+        >
+          {/* 1. Unified Media Viewer (główne nagranie + wszystkie filmy i zdjęcia z przeglądu) */}
+          {activeViewerMedia && (
+            <section className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-2 font-headline text-base font-semibold text-ws-on-surface dark:text-neutral-100 min-w-0">
+                  {activeViewerMedia.type === "video" ? (
+                    <Video className="w-4 h-4 text-ws-primary shrink-0" />
+                  ) : activeViewerMedia.type === "image" ? (
+                    <ImageIcon className="w-4 h-4 text-ws-primary shrink-0" />
+                  ) : (
+                    <Mic className="w-4 h-4 text-ws-primary shrink-0" />
+                  )}
+                  <span className="truncate">
+                    {activeViewerMedia.type === "video"
+                      ? "Nagranie wideo"
+                      : activeViewerMedia.type === "image"
+                        ? "Podgląd zdjęcia"
+                        : "Nagranie audio"}
+                  </span>
                 </span>
-                <a
-                  href={resolvedMediaUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-xs text-neutral-400 hover:text-[#20808D] transition-colors"
-                  title="Otwórz oryginał w nowej karcie"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Plik</span>
-                </a>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={
+                      isFloatingMediaOpen ? handleCloseFloatingMedia : handleOpenFloatingMedia
+                    }
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer ${
+                      isFloatingMediaOpen
+                        ? "bg-ws-primary text-white hover:bg-[#004A9F]"
+                        : "bg-ws-primary-container dark:bg-[#005BBF]/25 text-ws-on-primary-container dark:text-blue-200 hover:bg-ws-surface-high"
+                    }`}
+                    title={
+                      isFloatingMediaOpen
+                        ? "Wróć z powiększonego okna do prawego panelu"
+                        : "Powiększ w pływającym oknie (tekst protokołu pozostaje widoczny)"
+                    }
+                  >
+                    {isFloatingMediaOpen ? (
+                      <Minimize2 className="w-3.5 h-3.5" />
+                    ) : (
+                      <Maximize2 className="w-3.5 h-3.5" />
+                    )}
+                    <span>{isFloatingMediaOpen ? "Dokuj" : "Powiększ"}</span>
+                  </button>
+
+                  <a
+                    href={activeViewerMedia.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-ws-surface-low dark:bg-neutral-800 border border-ws-outline-variant dark:border-neutral-700 text-xs font-medium text-ws-on-surface-variant dark:text-neutral-300 hover:bg-ws-surface-container dark:hover:bg-neutral-700 transition-colors"
+                    title="Pobierz lub otwórz oryginalny plik"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Plik</span>
+                  </a>
+                </div>
               </div>
 
-              {isVideo ? (
-                <div className="rounded-xl overflow-hidden bg-black border border-neutral-200 dark:border-neutral-800">
+              {/* Nazwa aktualnie otwartego materiału */}
+              <div className="flex items-center justify-between gap-2 text-xs text-ws-on-surface-variant dark:text-neutral-400">
+                <span className="font-wsmono truncate" title={activeViewerMedia.title}>
+                  {activeViewerMedia.title}
+                </span>
+                {allViewerMedia.length > 1 && (
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => stepViewerMedia(-1)}
+                      className="p-1 rounded-full hover:bg-ws-surface-container dark:hover:bg-neutral-800 text-ws-on-surface-variant cursor-pointer"
+                      title="Poprzedni materiał"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => stepViewerMedia(1)}
+                      className="p-1 rounded-full hover:bg-ws-surface-container dark:hover:bg-neutral-800 text-ws-on-surface-variant cursor-pointer"
+                      title="Następny materiał"
+                    >
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Ekran odtwarzacza / podglądu */}
+              {isFloatingMediaOpen ? (
+                <div className="rounded-2xl border border-dashed border-ws-primary/40 bg-ws-primary-container/35 dark:bg-[#005BBF]/15 p-4 text-center space-y-2">
+                  <p className="text-xs text-ws-on-primary-container dark:text-blue-200 font-medium">
+                    Materiał otwarty w powiększonym oknie obok protokołu
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleCloseFloatingMedia}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-ws-surface-lowest dark:bg-neutral-900 border border-ws-outline-variant dark:border-neutral-700 text-xs font-medium text-ws-on-surface dark:text-neutral-200 hover:border-ws-primary cursor-pointer"
+                  >
+                    <Minimize2 className="w-3.5 h-3.5" />
+                    <span>Wróć do prawego panelu</span>
+                  </button>
+                </div>
+              ) : activeViewerMedia.type === "video" ? (
+                <div className="rounded-2xl overflow-hidden bg-ws-on-surface border border-ws-outline-variant/40 dark:border-neutral-800">
                   <video
+                    ref={panelVideoRef}
+                    key={activeViewerMedia.url}
                     controls
                     playsInline
                     preload="metadata"
+                    onLoadedMetadata={(e) => {
+                      const v = e.currentTarget;
+                      if (savedVideoTimeRef.current > 0) {
+                        try {
+                          v.currentTime = savedVideoTimeRef.current;
+                        } catch {
+                          // ignore
+                        }
+                      }
+                      if (resumeAutoPlayRef.current) {
+                        resumeAutoPlayRef.current = false;
+                        v.play().catch(() => {});
+                      }
+                    }}
                     className="w-full max-h-[260px] object-contain bg-black"
-                    src={resolvedMediaUrl}
+                    src={activeViewerMedia.url}
                   />
                 </div>
+              ) : activeViewerMedia.type === "image" ? (
+                <div className="group relative rounded-2xl overflow-hidden bg-ws-surface-low dark:bg-neutral-950 border border-ws-outline-variant/70 dark:border-neutral-800">
+                  <img
+                    src={activeViewerMedia.url}
+                    alt={activeViewerMedia.title}
+                    onClick={handleOpenFloatingMedia}
+                    className="w-full max-h-[260px] object-contain bg-ws-on-surface/5 dark:bg-black cursor-zoom-in"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleOpenFloatingMedia}
+                    className="absolute bottom-2 right-2 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-ws-on-surface/80 hover:bg-ws-primary text-white text-[11px] font-medium transition-colors cursor-pointer"
+                  >
+                    <Maximize2 className="w-3 h-3" />
+                    <span>Powiększ</span>
+                  </button>
+                </div>
               ) : (
-                <div className="rounded-xl p-3 bg-white dark:bg-[#1D1E1E] border border-neutral-200/80 dark:border-neutral-800">
+                <div className="rounded-2xl p-3 bg-ws-surface-low dark:bg-neutral-900 border border-ws-outline-variant/70 dark:border-neutral-800">
                   <audio
                     controls
                     preload="metadata"
                     className="w-full outline-none"
-                    src={resolvedMediaUrl}
+                    src={activeViewerMedia.url}
                   />
+                </div>
+              )}
+
+              {/* Szybki przełącznik nagrań wideo (oraz powrót do nagrania po obejrzeniu zdjęcia) */}
+              {(noteVideos.length > 1 ||
+                (activeViewerMedia.type === "image" &&
+                  (noteVideos.length > 0 || (isAudio && resolvedMediaUrl)))) && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  {noteVideos.map((vid) => {
+                    const isActive = activeViewerMedia.url === vid.url;
+                    return (
+                      <button
+                        key={vid.url}
+                        type="button"
+                        onClick={() =>
+                          openMediaInViewer({
+                            type: "video",
+                            url: vid.url,
+                            title: vid.name,
+                          })
+                        }
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-wsmono transition-colors cursor-pointer max-w-full ${
+                          isActive
+                            ? "bg-ws-primary-container dark:bg-[#005BBF]/30 text-ws-on-primary-container dark:text-blue-200 font-semibold ring-1 ring-ws-primary/30"
+                            : "bg-ws-surface-low dark:bg-neutral-800 text-ws-on-surface-variant dark:text-neutral-300 border border-ws-outline-variant/70 dark:border-neutral-700 hover:bg-ws-surface-container"
+                        }`}
+                        title={`Odtwórz ${vid.name} w tym panelu`}
+                      >
+                        <Play className="w-3 h-3 fill-current shrink-0" />
+                        <span className="truncate max-w-[140px]">{vid.name}</span>
+                      </button>
+                    );
+                  })}
+                  {!isVideo && isAudio && resolvedMediaUrl && activeViewerMedia.url !== resolvedMediaUrl && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openMediaInViewer({
+                          type: "audio",
+                          url: resolvedMediaUrl,
+                          title: "Główne nagranie audio",
+                        })
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium bg-ws-surface-low dark:bg-neutral-800 text-ws-on-surface-variant border border-ws-outline-variant/70 hover:bg-ws-surface-container cursor-pointer"
+                    >
+                      <Mic className="w-3 h-3" />
+                      <span>Wróć do audio</span>
+                    </button>
+                  )}
                 </div>
               )}
             </section>
           )}
 
-          {/* 2. Perplexity-Style Photo Grid Preview */}
+          {/* 2. Photo Grid Preview */}
           {extractedImages.length > 0 && (
-            <section className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-500 dark:text-neutral-400 uppercase tracking-wider">
-                  <Images className="w-3.5 h-3.5" />
+            <section className="space-y-2.5 pt-1 border-t border-ws-outline-variant/50 dark:border-neutral-800">
+              <div className="flex items-center justify-between pt-3">
+                <span className="inline-flex items-center gap-2 font-headline text-sm font-semibold text-ws-on-surface dark:text-neutral-100">
+                  <Images className="w-4 h-4 text-ws-primary" />
                   <span>Zdjęcia ({extractedImages.length})</span>
                 </span>
                 {extractedImages.length > 4 && (
                   <button
                     type="button"
                     onClick={() => setActiveTab("photos")}
-                    className="text-xs font-medium text-[#20808D] hover:underline cursor-pointer"
+                    className="text-xs font-medium text-ws-primary hover:underline cursor-pointer"
                   >
                     Zobacz wszystkie
                   </button>
@@ -1960,6 +2461,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
               <div className="grid grid-cols-2 gap-2">
                 {extractedImages.slice(0, 4).map((img, idx) => {
                   const isLastWithMore = idx === 3 && extractedImages.length > 4;
+                  const isSelectedImg = activeViewerMedia?.url === img.src;
                   return (
                     <button
                       key={img.src}
@@ -1968,11 +2470,14 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                         if (isLastWithMore) {
                           setActiveTab("photos");
                         } else {
-                          setCustomLightboxImage(null);
-                          setLightboxIndex(idx);
+                          openLightboxBySrc(img.src, img.alt);
                         }
                       }}
-                      className="group relative aspect-[4/3] rounded-xl overflow-hidden border border-neutral-200/80 dark:border-neutral-800 bg-neutral-100 dark:bg-neutral-900 cursor-pointer"
+                      className={`group relative aspect-[4/3] rounded-2xl overflow-hidden border-2 bg-ws-surface-low dark:bg-neutral-900 cursor-pointer transition-all ${
+                        isSelectedImg
+                          ? "border-ws-primary ring-2 ring-ws-primary/25"
+                          : "border-ws-outline-variant/70 dark:border-neutral-800 hover:border-ws-primary/60"
+                      }`}
                     >
                       <img
                         src={img.src}
@@ -1994,45 +2499,47 @@ export const NoteModal: React.FC<NoteModalProps> = ({
 
           {/* 2b. Video Frame Picker Tool (Propozycje tematów z protokołu -> klatki ze wszystkich mediów -> przesuwanie + zatwierdzenie) */}
           {(noteVideos.length > 0 || extractedImages.length > 0) && (
-            <VideoFramePickerPanel
-              noteId={note.id}
-              protocolContent={activeGeneratedDoc?.content || ""}
-              protocolType={selectedProtocolType}
-              hasActiveProtocol={Boolean(activeGeneratedDoc)}
-              existingAttachments={activeGeneratedDoc?.attachments || []}
-              videos={noteVideos}
-              existingPhotos={extractedImages.map((img) => ({
-                url: img.src,
-                label: img.alt,
-              }))}
-              onApproveFrame={handleApproveVideoFrame}
-              onPreviewImage={openLightboxBySrc}
-            />
+            <div className="pt-3 border-t border-ws-outline-variant/50 dark:border-neutral-800">
+              <VideoFramePickerPanel
+                noteId={note.id}
+                protocolContent={activeGeneratedDoc?.content || ""}
+                protocolType={selectedProtocolType}
+                hasActiveProtocol={Boolean(activeGeneratedDoc)}
+                existingAttachments={activeGeneratedDoc?.attachments || []}
+                videos={noteVideos}
+                existingPhotos={extractedImages.map((img) => ({
+                  url: img.src,
+                  label: img.alt,
+                }))}
+                onApproveFrame={handleApproveVideoFrame}
+                onPreviewImage={openLightboxBySrc}
+              />
+            </div>
           )}
 
-          {/* 3. Ask AI Trigger Card (Perplexity Follow-up Style) */}
+          {/* 3. Ask AI Trigger Card */}
           <button
             type="button"
             onClick={() => setShowAiChat(true)}
-            className="w-full text-left p-3.5 rounded-xl bg-white dark:bg-[#1D1E1E] border border-neutral-200/90 dark:border-neutral-800 hover:border-[#20808D]/60 transition-colors cursor-pointer group"
+            className="w-full text-left p-4 rounded-2xl bg-ws-surface-low dark:bg-neutral-900/60 border border-ws-outline-variant/70 dark:border-neutral-800 hover:border-ws-primary/50 hover:bg-ws-primary-container/30 transition-colors cursor-pointer group"
           >
             <div className="flex items-center justify-between mb-1">
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#20808D] dark:text-[#2AB3C6]">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-ws-primary dark:text-blue-300">
                 <Sparkles className="w-3.5 h-3.5" />
                 <span>Asystent AI</span>
               </span>
-              <ArrowUpRight className="w-3.5 h-3.5 text-neutral-400 group-hover:text-[#20808D] transition-colors" />
+              <ArrowUpRight className="w-3.5 h-3.5 text-ws-outline group-hover:text-ws-primary transition-colors" />
             </div>
-            <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+            <p className="text-xs text-ws-on-surface-variant dark:text-neutral-400 leading-relaxed">
               Zadaj pytanie o treść tej notatki, poproś o podsumowanie lub wyciągnięcie wniosków...
             </p>
           </button>
 
           {/* 4. AgentOS Real Estate Integration Card */}
-          <section className="p-3.5 rounded-xl bg-white dark:bg-[#1D1E1E] border border-neutral-200/90 dark:border-neutral-800 space-y-2.5">
+          <section className="p-4 rounded-2xl bg-ws-surface-low dark:bg-neutral-900/60 border border-ws-outline-variant/70 dark:border-neutral-800 space-y-2.5">
             <div className="flex items-center gap-2">
-              <Building2 className="w-4 h-4 text-[#20808D] shrink-0" />
-              <span className="text-xs font-semibold text-neutral-800 dark:text-neutral-100">
+              <Building2 className="w-4 h-4 text-ws-primary shrink-0" />
+              <span className="text-xs font-semibold text-ws-on-surface dark:text-neutral-100">
                 {isSyncedToAgentOS
                   ? "Połączono z AgentOS"
                   : isRealEstate
@@ -2040,7 +2547,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                     : "Pośrednictwo Nieruchomości"}
               </span>
             </div>
-            <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+            <p className="text-xs text-ws-on-surface-variant dark:text-neutral-400 leading-relaxed">
               {isSyncedToAgentOS
                 ? "Transkrypcja, wideo i zdjęcia znajdują się już w kartotece AgentOS."
                 : "Wyślij całą notatkę wraz z mediami jako nową nieruchomość w AgentOS."}
@@ -2053,7 +2560,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                 )}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[#20808D] hover:bg-[#1a6b76] text-white text-xs font-medium transition-colors"
+                className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full bg-ws-primary hover:bg-[#004A9F] text-white text-xs font-medium transition-colors"
               >
                 <span>Kontynuuj w AgentOS</span>
                 <ExternalLink className="w-3.5 h-3.5" />
@@ -2062,7 +2569,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
               <button
                 type="button"
                 onClick={() => setIsAgentOSModalOpen(true)}
-                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-neutral-200 dark:border-neutral-700 hover:border-[#20808D] hover:text-[#20808D] text-neutral-800 dark:text-neutral-200 text-xs font-medium transition-colors cursor-pointer"
+                className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full bg-ws-surface-lowest dark:bg-neutral-900 border border-ws-outline-variant dark:border-neutral-700 hover:border-ws-primary hover:text-ws-primary text-ws-on-surface dark:text-neutral-200 text-xs font-medium transition-colors cursor-pointer"
               >
                 <Building2 className="w-3.5 h-3.5" />
                 <span>{isRealEstate ? "Zatwierdź i wyślij" : "Wyślij do AgentOS"}</span>
@@ -2074,13 +2581,13 @@ export const NoteModal: React.FC<NoteModalProps> = ({
           {activeEvents.length > 0 && (
             <section className="space-y-2">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-neutral-500 dark:text-neutral-400 uppercase tracking-wider">
+                <span className="text-xs font-semibold text-ws-on-surface-variant dark:text-neutral-400 uppercase tracking-wider">
                   Wydarzenia ({activeEvents.length})
                 </span>
                 <button
                   type="button"
                   onClick={() => setActiveTab("events")}
-                  className="text-xs font-medium text-[#20808D] hover:underline cursor-pointer"
+                  className="text-xs font-medium text-ws-primary hover:underline cursor-pointer"
                 >
                   Szczegóły
                 </button>
@@ -2089,13 +2596,15 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                 {activeEvents.slice(0, 3).map((ev, i) => (
                   <div
                     key={i}
-                    className="p-2.5 rounded-lg bg-white dark:bg-[#1D1E1E] border border-neutral-200/80 dark:border-neutral-800 text-xs"
+                    className="p-3 rounded-2xl bg-ws-surface-low dark:bg-neutral-900/60 border border-ws-outline-variant/70 dark:border-neutral-800 text-xs"
                   >
-                    <div className="font-medium text-neutral-800 dark:text-neutral-100 truncate">
+                    <div className="font-medium text-ws-on-surface dark:text-neutral-100 truncate">
                       {ev.title}
                     </div>
                     {ev.date_start && (
-                      <div className="text-[11px] text-neutral-400 mt-0.5">{ev.date_start}</div>
+                      <div className="text-[11px] font-wsmono text-ws-on-surface-variant mt-0.5 tabular-nums">
+                        {ev.date_start}
+                      </div>
                     )}
                   </div>
                 ))}
@@ -2224,87 +2733,177 @@ export const NoteModal: React.FC<NoteModalProps> = ({
         </aside>
       </div>
 
-      {/* Full-Screen Photo Lightbox */}
-      {activeLightboxImage && (
+      {/* Non-Blocking Floating Enlarged Media Viewer (tekst protokołu w tle pozostaje widoczny i edytowalny!) */}
+      {isFloatingMediaOpen && activeViewerMedia && (
         <div
-          onClick={() => {
-            setLightboxIndex(null);
-            setCustomLightboxImage(null);
-          }}
-          className="fixed inset-0 z-[80] bg-black/95 backdrop-blur-sm flex flex-col items-center justify-center p-4 animate-in fade-in duration-150"
+          ref={floatingWindowRef}
+          style={
+            floatingPos
+              ? { left: `${floatingPos.x}px`, top: `${floatingPos.y}px` }
+              : { right: "24px", bottom: "24px" }
+          }
+          className={`fixed z-[75] flex flex-col rounded-[22px] border border-ws-outline-variant/90 dark:border-neutral-700 bg-ws-surface-lowest dark:bg-[#1B1D22] shadow-[0_24px_64px_rgba(15,23,42,0.32)] overflow-hidden transition-[width] duration-200 ${
+            floatingSize === "lg"
+              ? "w-[min(94vw,860px)]"
+              : "w-[min(94vw,580px)]"
+          }`}
         >
+          {/* Przeciągalny pasek tytułowy okna */}
           <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-6xl flex items-center justify-between text-white mb-3 px-2"
+            onPointerDown={handleStartFloatingDrag}
+            className="flex items-center justify-between gap-2 px-4 py-2.5 bg-ws-surface-low dark:bg-[#22252C] border-b border-ws-outline-variant/70 dark:border-neutral-800 cursor-grab active:cursor-grabbing select-none"
+            title="Chwyć i przeciągnij okno w dowolne miejsce ekranu"
           >
-            <div className="min-w-0">
-              <p className="text-sm font-medium truncate">{activeLightboxImage.alt}</p>
-              {lightboxIndex !== null && extractedImages.length > 1 && (
-                <p className="text-xs text-neutral-400">
-                  {lightboxIndex + 1} / {extractedImages.length}
-                </p>
+            <div className="flex items-center gap-2 min-w-0">
+              <GripHorizontal className="w-4 h-4 text-ws-outline shrink-0" />
+              {activeViewerMedia.type === "video" ? (
+                <Video className="w-4 h-4 text-ws-primary shrink-0" />
+              ) : activeViewerMedia.type === "image" ? (
+                <ImageIcon className="w-4 h-4 text-ws-primary shrink-0" />
+              ) : (
+                <Mic className="w-4 h-4 text-ws-primary shrink-0" />
+              )}
+              <span className="font-wsmono text-xs font-medium text-ws-on-surface dark:text-neutral-100 truncate">
+                {activeViewerMedia.title}
+              </span>
+              {activeViewerIndex >= 0 && allViewerMedia.length > 1 && (
+                <span className="text-[11px] font-wsmono text-ws-on-surface-variant dark:text-neutral-400 tabular-nums shrink-0">
+                  {activeViewerIndex + 1}/{allViewerMedia.length}
+                </span>
               )}
             </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <a
-                href={activeLightboxImage.src}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="p-2 rounded-lg bg-white/10 hover:bg-white/20 text-white transition-colors"
-                title="Otwórz oryginał"
-              >
-                <ExternalLink className="w-4 h-4" />
-              </a>
+
+            <div className="flex items-center gap-1 shrink-0">
+              {allViewerMedia.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => stepViewerMedia(-1)}
+                    className="p-1.5 rounded-full text-ws-on-surface-variant hover:bg-ws-surface-container dark:hover:bg-neutral-800 cursor-pointer"
+                    title="Poprzedni materiał (←)"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => stepViewerMedia(1)}
+                    className="p-1.5 rounded-full text-ws-on-surface-variant hover:bg-ws-surface-container dark:hover:bg-neutral-800 cursor-pointer"
+                    title="Następny materiał (→)"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </>
+              )}
+
               <button
                 type="button"
-                onClick={() => {
-                  setLightboxIndex(null);
-                  setCustomLightboxImage(null);
-                }}
-                className="p-2 rounded-lg bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
-                title="Zamknij (Esc)"
+                onClick={() => setFloatingSize((s) => (s === "md" ? "lg" : "md"))}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-ws-surface-lowest dark:bg-neutral-900 border border-ws-outline-variant dark:border-neutral-700 hover:border-ws-primary text-[11px] font-medium text-ws-on-surface dark:text-neutral-200 cursor-pointer"
+                title={floatingSize === "lg" ? "Zmniejsz okno (Średni)" : "Powiększ okno (Duży)"}
               >
-                <X className="w-5 h-5" />
+                {floatingSize === "lg" ? (
+                  <Minimize2 className="w-3 h-3" />
+                ) : (
+                  <Maximize2 className="w-3 h-3" />
+                )}
+                <span>{floatingSize === "lg" ? "Średni" : "Duży"}</span>
+              </button>
+
+              <a
+                href={activeViewerMedia.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="p-1.5 rounded-full text-ws-on-surface-variant hover:bg-ws-surface-container dark:hover:bg-neutral-800"
+                title="Otwórz oryginał w nowej karcie"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+
+              <button
+                type="button"
+                onClick={handleCloseFloatingMedia}
+                className="p-1.5 rounded-full text-ws-on-surface-variant hover:text-ws-error hover:bg-ws-error-container/60 dark:hover:bg-rose-950/30 cursor-pointer"
+                title="Dokuj z powrotem w prawym panelu (Esc)"
+              >
+                <X className="w-4 h-4" />
               </button>
             </div>
           </div>
 
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="relative flex-1 w-full max-w-6xl flex items-center justify-center min-h-0"
-          >
-            {lightboxIndex !== null && extractedImages.length > 1 && (
-              <button
-                type="button"
-                onClick={() =>
-                  setLightboxIndex(
-                    (lightboxIndex - 1 + extractedImages.length) % extractedImages.length
-                  )
-                }
-                className="absolute left-2 sm:left-4 z-10 p-2.5 rounded-full bg-black/60 hover:bg-black/80 text-white border border-white/15 transition-colors cursor-pointer"
-                title="Poprzednie"
-              >
-                <ChevronLeft className="w-6 h-6" />
-              </button>
-            )}
-
-            <img
-              src={activeLightboxImage.src}
-              alt={activeLightboxImage.alt}
-              className="max-w-full max-h-[82vh] object-contain rounded-xl shadow-2xl"
-            />
-
-            {lightboxIndex !== null && extractedImages.length > 1 && (
-              <button
-                type="button"
-                onClick={() => setLightboxIndex((lightboxIndex + 1) % extractedImages.length)}
-                className="absolute right-2 sm:right-4 z-10 p-2.5 rounded-full bg-black/60 hover:bg-black/80 text-white border border-white/15 transition-colors cursor-pointer"
-                title="Następne"
-              >
-                <ChevronRight className="w-6 h-6" />
-              </button>
+          {/* Powiększony odtwarzacz wideo / podgląd zdjęcia */}
+          <div className="bg-black flex items-center justify-center relative">
+            {activeViewerMedia.type === "video" ? (
+              <video
+                ref={floatingVideoRef}
+                key={activeViewerMedia.url}
+                controls
+                playsInline
+                preload="auto"
+                onLoadedMetadata={(e) => {
+                  const v = e.currentTarget;
+                  if (savedVideoTimeRef.current > 0) {
+                    try {
+                      v.currentTime = savedVideoTimeRef.current;
+                    } catch {
+                      // ignore
+                    }
+                  }
+                  if (resumeAutoPlayRef.current) {
+                    resumeAutoPlayRef.current = false;
+                    v.play().catch(() => {});
+                  }
+                }}
+                className="w-full max-h-[68vh] object-contain bg-black"
+                src={activeViewerMedia.url}
+              />
+            ) : activeViewerMedia.type === "image" ? (
+              <img
+                src={activeViewerMedia.url}
+                alt={activeViewerMedia.title}
+                className="w-full max-h-[68vh] object-contain bg-[#111318]"
+              />
+            ) : (
+              <div className="w-full p-5 bg-ws-surface-low dark:bg-neutral-900">
+                <audio
+                  controls
+                  autoPlay={resumeAutoPlayRef.current}
+                  preload="metadata"
+                  className="w-full outline-none"
+                  src={activeViewerMedia.url}
+                />
+              </div>
             )}
           </div>
+
+          {/* Pasek szybkiego przełączania filmów w powiększonym oknie */}
+          {noteVideos.length > 1 && (
+            <div className="flex flex-wrap items-center gap-1.5 px-4 py-2.5 bg-ws-surface-low dark:bg-[#22252C] border-t border-ws-outline-variant/60 dark:border-neutral-800">
+              {noteVideos.map((vid) => {
+                const isActive = activeViewerMedia.url === vid.url;
+                return (
+                  <button
+                    key={vid.url}
+                    type="button"
+                    onClick={() =>
+                      openMediaInViewer({
+                        type: "video",
+                        url: vid.url,
+                        title: vid.name,
+                      })
+                    }
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-wsmono transition-colors cursor-pointer ${
+                      isActive
+                        ? "bg-ws-primary text-white font-medium"
+                        : "bg-ws-surface-lowest dark:bg-neutral-800 text-ws-on-surface-variant dark:text-neutral-300 border border-ws-outline-variant/70 dark:border-neutral-700 hover:border-ws-primary"
+                    }`}
+                  >
+                    <Play className="w-3 h-3 fill-current shrink-0" />
+                    <span className="truncate max-w-[180px]">{vid.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 

@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { useNavigate, Navigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
+import { KeepGoalsLogo } from "../components/KeepGoalsLogo";
 import { isDemoMode } from "../config/firebase";
 
 export const Login: React.FC = () => {
@@ -96,15 +97,9 @@ export const Login: React.FC = () => {
     <div className="min-h-screen bg-pastel-bg-light dark:bg-slate-900 text-slate-800 dark:text-slate-100 flex items-center justify-center p-4 sm:p-6 font-sans">
       <div className="max-w-md w-full bg-white dark:bg-slate-800 rounded-[24px] shadow-sm p-6 sm:p-8 border border-slate-100 dark:border-slate-700 flex flex-col items-center text-center">
         
-        <div className="h-14 w-14 bg-[#143109]/10 text-[#143109] rounded-2xl flex items-center justify-center mb-4">
-          <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.8} stroke="currentColor" className="w-7 h-7">
-            <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 1 0-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 0 0 2.25-2.25v-6.75a2.25 2.25 0 0 0-2.25-2.25H6.75a2.25 2.25 0 0 0-2.25 2.25v6.75a2.25 2.25 0 0 0 2.25 2.25Z" />
-          </svg>
+        <div className="mb-3 flex items-center justify-center">
+          <KeepGoalsLogo size="lg" />
         </div>
-        
-        <h1 className="text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight mb-1">
-          keepGoals
-        </h1>
         
         <p className="text-slate-500 dark:text-slate-400 mb-6 font-medium text-sm">
           Aplikacja do zarządzania celami i notatkami z AI

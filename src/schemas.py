@@ -98,6 +98,9 @@ class NoteBase(BaseModel):
     agentos_property_url: Optional[str] = Field(default=None, description="Bezpośredni link do kartoteki w AgentOS")
     agentos_synced_at: Optional[str] = Field(default=None, description="Data przekazania notatki do AgentOS")
     inspection_type: Optional[str] = Field(default=None, description="Typ przeglądu budowlanego (art. 62 PB)")
+    color: Optional[str] = Field(default=None, description="Opcjonalny klucz koloru tła kafelki notatki")
+    is_archived: bool = Field(default=False, description="Czy notatka jest zarchiwizowana")
+    reminder_at: Optional[str] = Field(default=None, description="Opcjonalna data i godzina przypomnienia (ISO)")
 
 class NoteCreate(NoteBase):
     pass
@@ -125,6 +128,9 @@ class NoteUpdate(BaseModel):
     agentos_property_url: Optional[str] = Field(default=None, description="Link do nieruchomości w AgentOS")
     agentos_synced_at: Optional[str] = Field(default=None, description="Data przekazania do AgentOS")
     inspection_type: Optional[str] = Field(default=None, description="Opcjonalna zmiana typu przeglądu budowlanego")
+    color: Optional[str] = Field(default=None, description="Opcjonalna zmiana koloru kafelki notatki")
+    is_archived: Optional[bool] = Field(default=None, description="Opcjonalna zmiana stanu archiwizacji notatki")
+    reminder_at: Optional[str] = Field(default=None, description="Opcjonalna zmiana daty przypomnienia (ISO lub pusty string aby usunąć)")
 
 class NoteOrderUpdate(BaseModel):
     id: str

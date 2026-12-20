@@ -316,7 +316,7 @@ export const ManualInspectionModal: React.FC<ManualInspectionModalProps> = ({
           {/* 1. Typ przeglądu */}
           <div>
             <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-2">
-              1. Rodzaj przeglądu (art. 62 Prawa budowlanego)
+              1. Rodzaj przeglądu / odbioru
             </label>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
               {INSPECTION_PROTOCOL_LIST.map((proto) => {
@@ -325,7 +325,12 @@ export const ManualInspectionModal: React.FC<ManualInspectionModalProps> = ({
                   <button
                     key={proto.id}
                     type="button"
-                    onClick={() => setInspectionType(proto.id)}
+                    onClick={() => {
+                      setInspectionType(proto.id);
+                      if (proto.id === "apartment_handover_inspection") {
+                        setIsRealEstate(true);
+                      }
+                    }}
                     className={`text-left p-2.5 rounded-xl border transition-all cursor-pointer ${
                       selected
                         ? "border-amber-500 bg-amber-50/90 dark:bg-amber-950/30 ring-2 ring-amber-500/20"

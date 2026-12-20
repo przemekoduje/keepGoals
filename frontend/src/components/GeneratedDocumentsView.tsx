@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useMemo } from "react";
 import {
   FileCheck2,
   Printer,
@@ -21,8 +21,14 @@ import {
   RefreshCw,
   CloudDownload,
   AlertCircle,
+  Image as ImageIcon,
+  Upload,
+  X,
+  Star,
+  Building2,
 } from "lucide-react";
-import { MarkdownRenderer } from "./MarkdownRenderer";
+import { MarkdownRenderer, type MarkdownMediaLinkPayload } from "./MarkdownRenderer";
+import { FloorPlanEditor, buildStandaloneFloorPlanSvg } from "./FloorPlanEditor";
 import { getProtocolMeta } from "../services/inspectionTemplate";
 import {
   exportProtocolToGoogleDocs,
@@ -30,6 +36,7 @@ import {
   hasCachedDriveToken,
 } from "../services/googleDocsExport";
 import type {
+  FloorPlanData,
   GeneratedDocument,
   NoteSourceFile,
   ProtocolPhotoAttachment,
@@ -46,18 +53,38 @@ interface GeneratedDocumentsViewProps {
     updates: {
       title?: string;
       content?: string;
+      cover_photo_url?: string | null;
       attachments?: ProtocolPhotoAttachment[];
       google_doc_id?: string | null;
       google_doc_url?: string | null;
+      floor_plan?: FloorPlanData | null;
     }
   ) => Promise<void>;
   onDeleteDocument: (docId: string) => Promise<void>;
+  onUploadCoverPhoto?: (docId: string, file: File) => Promise<void>;
+  onGenerateFloorPlan?: (
+    docId: string,
+    refinementInstruction?: string,
+    currentPlan?: FloorPlanData | null
+  ) => Promise<void>;
+  onRenderVisualFloorPlan?: (
+    docId: string,
+    options: {
+      floorPlan: FloorPlanData;
+      sketchDataUrl: string;
+      style: "2d_furnished" | "3d_isometric";
+      extraNotes?: string;
+      addToGallery: boolean;
+    }
+  ) => Promise<void>;
+  onSaveFloorPlanPng?: (docId: string, pngDataUrl: string, caption?: string) => Promise<void>;
   onUploadPhotoAttachment?: (
     docId: string,
     file: File,
     caption?: string,
     section?: string
   ) => Promise<void>;
+  notePhotos?: { src: string; alt: string }[];
   sourcePhotos?: NoteSourceFile[];
   onImportSourcePhotos?: (
     docId: string,
@@ -65,7 +92,24 @@ interface GeneratedDocumentsViewProps {
     removeFromSources: boolean
   ) => Promise<void>;
   onImageClick?: (src: string, alt?: string) => void;
+  onMediaLinkClick?: (media: MarkdownMediaLinkPayload) => void;
+  activeMediaUrl?: string | null;
   isGenerating?: boolean;
+  isSyncedToAgentOS?: boolean;
+  agentOSPropertyUrl?: string | null;
+  onConvertToSalesOffer?: () => void;
+}
+
+function extractSalesOfferDraft(markdown: string): string {
+  if (!markdown) return "";
+  const match = markdown.match(
+    /##\s+[^\n]*(?:SZKIC OFERTY SPRZEDAŻY|OFERTY SPRZEDAŻY)[^\n]*\n([\s\S]*?)(?=\n##\s+\d+\.|\n##\s+PODSUMOWANIE|$)/i
+  );
+  if (!match || !match[1]) return "";
+  return match[1]
+    .replace(/^###\s+/gm, "")
+    .replace(/\*\*/g, "")
+    .trim();
 }
 
 function escapeHtml(text: string): string {
@@ -133,12 +177,30 @@ function buildPrintableGalleryHtml(
   </section>`;
 }
 
+function buildPrintableFloorPlanHtml(floorPlan?: FloorPlanData | null): string {
+  if (!floorPlan || !floorPlan.rooms || floorPlan.rooms.length === 0) return "";
+  const svgStr = buildStandaloneFloorPlanSvg(floorPlan);
+  return `
+  <section class="floor-plan-print-section" style="page-break-before: always; break-before: page; margin-top: 12px;">
+    <div class="gallery-header">
+      <div class="gallery-kicker">Załącznik graficzny do protokołu</div>
+      <h2 class="gallery-title">Rzut poglądowy mieszkania (2D)</h2>
+      <div class="gallery-subtitle">${escapeHtml(floorPlan.scale_note || "Wymiary orientacyjne w metrach")}</div>
+    </div>
+    <div style="border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px; background: #ffffff; text-align: center;">
+      ${svgStr}
+    </div>
+  </section>`;
+}
+
 function buildPrintableHtml(
   title: string,
   bodyInnerHtml: string,
   attachments: ProtocolPhotoAttachment[],
-  layout: GalleryPrintLayout
+  layout: GalleryPrintLayout,
+  floorPlan?: FloorPlanData | null
 ): string {
+  const floorPlanHtml = buildPrintableFloorPlanHtml(floorPlan);
   const galleryHtml = buildPrintableGalleryHtml(attachments, layout, title);
 
   return `<!DOCTYPE html>
@@ -280,6 +342,7 @@ function buildPrintableHtml(
 </head>
 <body>
 ${bodyInnerHtml}
+${floorPlanHtml}
 ${galleryHtml}
 </body>
 </html>`;
@@ -291,11 +354,21 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
   onSelectDoc,
   onUpdateDocument,
   onDeleteDocument,
+  onUploadCoverPhoto,
+  onGenerateFloorPlan,
+  onRenderVisualFloorPlan,
+  onSaveFloorPlanPng,
   onUploadPhotoAttachment,
+  notePhotos = [],
   sourcePhotos = [],
   onImportSourcePhotos,
   onImageClick,
+  onMediaLinkClick,
+  activeMediaUrl,
   isGenerating = false,
+  isSyncedToAgentOS = false,
+  agentOSPropertyUrl = null,
+  onConvertToSalesOffer,
 }) => {
   const activeDoc =
     documents.find((d) => d.id === selectedDocId) || documents[0] || null;
@@ -305,6 +378,7 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
   const [draftTitle, setDraftTitle] = useState(activeDoc?.title || "");
   const [isSaving, setIsSaving] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [copiedOffer, setCopiedOffer] = useState(false);
 
   // Galeria A4
   const [printLayout, setPrintLayout] = useState<GalleryPrintLayout>("grid4");
@@ -320,8 +394,14 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
   const [gdocError, setGdocError] = useState<string | null>(null);
   const [gdocNotice, setGdocNotice] = useState<string | null>(null);
 
+  // Zdjęcie na stronę tytułową
+  const [isCoverPickerOpen, setIsCoverPickerOpen] = useState(false);
+  const [isUpdatingCover, setIsUpdatingCover] = useState(false);
+  const [coverError, setCoverError] = useState<string | null>(null);
+
   const renderedDocRef = useRef<HTMLDivElement>(null);
   const addPhotoInputRef = useRef<HTMLInputElement>(null);
+  const coverPhotoInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setIsEditing(false);
@@ -331,6 +411,8 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
     setGalleryError(null);
     setGdocError(null);
     setGdocNotice(null);
+    setCoverError(null);
+    setIsCoverPickerOpen(false);
   }, [activeDoc?.id, activeDoc?.content, activeDoc?.title]);
 
   const attachments = activeDoc?.attachments || [];
@@ -338,6 +420,83 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
   const importableSourcePhotos = sourcePhotos.filter(
     (s) => s.url && !existingAttachmentUrls.has(s.url)
   );
+
+  // Wykryj bieżące zdjęcie tytułowe (z pola cover_photo_url lub z części tytułowej Markdown)
+  const effectiveCoverPhotoUrl = useMemo(() => {
+    if (activeDoc?.cover_photo_url && activeDoc.cover_photo_url.trim()) {
+      return activeDoc.cover_photo_url.trim();
+    }
+    if (!activeDoc?.content) return "";
+    const firstSecIdx = activeDoc.content.search(/\n##\s+/);
+    const titleHead =
+      firstSecIdx > 0 ? activeDoc.content.slice(0, firstSecIdx) : activeDoc.content.slice(0, 1800);
+    const m = /!\[[^\]]*\]\((https?:\/\/[^)\s]+)\)/.exec(titleHead);
+    return m ? m[1] : "";
+  }, [activeDoc?.cover_photo_url, activeDoc?.content]);
+
+  // Wszystkie zdjęcia dostępne do wyboru na stronę tytułową (Galeria A4 + Notatka + Źródła)
+  const coverPhotoCandidates = useMemo(() => {
+    const list: { url: string; label: string; origin: string }[] = [];
+    const seen = new Set<string>();
+    const addCandidate = (url: string | undefined, label: string, origin: string) => {
+      const clean = (url || "").trim();
+      if (!clean || seen.has(clean)) return;
+      seen.add(clean);
+      list.push({ url: clean, label: label || "Zdjęcie", origin });
+    };
+    for (const att of attachments) {
+      addCandidate(att.url, att.caption || "Zdjęcie z galerii A4", "Galeria A4");
+    }
+    for (const p of notePhotos) {
+      addCandidate(p.src, p.alt || "Zdjęcie z notatki", "Notatka");
+    }
+    for (const s of sourcePhotos) {
+      addCandidate(s.url, s.name || "Zdjęcie źródłowe", "Źródła");
+    }
+    return list;
+  }, [attachments, notePhotos, sourcePhotos]);
+
+  const handleSelectCoverPhoto = async (newUrl: string) => {
+    if (!activeDoc) return;
+    setIsUpdatingCover(true);
+    setCoverError(null);
+    try {
+      await onUpdateDocument(activeDoc.id, { cover_photo_url: newUrl });
+      setIsCoverPickerOpen(false);
+      if (activeDoc.google_doc_url) {
+        setGdocNotice(
+          newUrl
+            ? "Zmieniono zdjęcie na stronie tytułowej. Kliknij „Wyślij aktualizację do Docs”, aby odświeżyć plik w Dokumentach Google."
+            : "Usunięto zdjęcie ze strony tytułowej. Kliknij „Wyślij aktualizację do Docs”, aby odświeżyć plik w Dokumentach Google."
+        );
+      }
+    } catch (err: any) {
+      setCoverError(err?.message || "Nie udało się zmienić zdjęcia na stronie tytułowej.");
+    } finally {
+      setIsUpdatingCover(false);
+    }
+  };
+
+  const handleCoverPhotoFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !activeDoc || !onUploadCoverPhoto) return;
+    setIsUpdatingCover(true);
+    setCoverError(null);
+    try {
+      await onUploadCoverPhoto(activeDoc.id, file);
+      setIsCoverPickerOpen(false);
+      if (activeDoc.google_doc_url) {
+        setGdocNotice(
+          "Wgrano nowe zdjęcie na stronę tytułową. Kliknij „Wyślij aktualizację do Docs”, aby odświeżyć plik w Dokumentach Google."
+        );
+      }
+    } catch (err: any) {
+      setCoverError(err?.message || "Nie udało się wgrać nowego zdjęcia na stronę tytułową.");
+    } finally {
+      setIsUpdatingCover(false);
+    }
+  };
 
   const handleSave = async () => {
     if (!activeDoc) return;
@@ -359,7 +518,8 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
       activeDoc.title,
       renderedDocRef.current.innerHTML,
       attachments,
-      printLayout
+      printLayout,
+      activeDoc.floor_plan
     );
     const win = window.open("", "_blank");
     if (!win) {
@@ -406,7 +566,8 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
       activeDoc.title,
       renderedDocRef.current.innerHTML,
       attachments,
-      printLayout
+      printLayout,
+      activeDoc.floor_plan
     );
     const blob = new Blob(["\ufeff", html], {
       type: "application/msword;charset=utf-8",
@@ -565,12 +726,12 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
 
   if (isGenerating && documents.length === 0) {
     return (
-      <div className="py-16 flex flex-col items-center justify-center text-center space-y-3">
-        <Loader2 className="w-7 h-7 text-[#20808D] animate-spin" />
-        <div className="text-sm font-semibold text-neutral-800 dark:text-neutral-100">
+      <div className="py-16 flex flex-col items-center justify-center text-center space-y-3 rounded-2xl bg-ws-surface-low dark:bg-neutral-900/40 px-6">
+        <Loader2 className="w-7 h-7 text-ws-primary animate-spin" />
+        <div className="font-headline text-base font-semibold text-ws-on-surface dark:text-neutral-100">
           AI analizuje notatkę i załączone źródła...
         </div>
-        <p className="text-xs text-neutral-500 max-w-md">
+        <p className="text-xs text-ws-on-surface-variant max-w-md">
           Tworzenie kompletnego protokołu przeglądu budowlanego (może potrwać 15–40 s przy
           dużych plikach PDF i zdjęciach).
         </p>
@@ -580,27 +741,27 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
 
   if (!activeDoc) {
     return (
-      <div className="py-16 flex flex-col items-center justify-center text-center space-y-3 border border-dashed border-neutral-200 dark:border-neutral-800 rounded-2xl px-6">
-        <div className="w-11 h-11 rounded-xl bg-[#20808D]/10 text-[#20808D] flex items-center justify-center">
+      <div className="py-16 flex flex-col items-center justify-center text-center space-y-3 bg-ws-surface-low dark:bg-neutral-900/40 border border-dashed border-ws-outline-variant dark:border-neutral-800 rounded-2xl px-6">
+        <div className="w-12 h-12 rounded-full bg-ws-primary-container dark:bg-[#005BBF]/25 text-ws-primary flex items-center justify-center">
           <FileCheck2 className="w-5 h-5" />
         </div>
-        <div className="text-sm font-semibold text-neutral-800 dark:text-neutral-100">
+        <div className="font-headline text-base font-semibold text-ws-on-surface dark:text-neutral-100">
           Brak wygenerowanych dokumentów końcowych
         </div>
-        <p className="text-xs text-neutral-500 dark:text-neutral-400 max-w-md leading-relaxed">
-          Wybierz typ protokołu w lewym panelu (roczny, 5-letni, gazowy, kominiarski lub
-          elektryczny), opcjonalnie dodaj pliki źródłowe i kliknij{" "}
-          <strong className="text-neutral-700 dark:text-neutral-200">Generuj</strong>.
+        <p className="text-xs text-ws-on-surface-variant dark:text-neutral-400 max-w-md leading-relaxed">
+          Wybierz typ protokołu w lewym panelu (roczny, 5-letni, gazowy, kominiarski,
+          elektryczny lub <strong>odbiór mieszkania</strong>), opcjonalnie dodaj pliki źródłowe i kliknij{" "}
+          <strong className="text-ws-on-surface dark:text-neutral-200">Generuj</strong>.
         </p>
       </div>
     );
   }
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 font-body">
       {/* Document switcher when multiple documents exist */}
       {documents.length > 1 && (
-        <div className="flex flex-wrap items-center gap-2 pb-3 border-b border-neutral-200/70 dark:border-neutral-800">
+        <div className="flex flex-wrap items-center gap-2 pb-3 border-b border-ws-outline-variant/60 dark:border-neutral-800">
           {documents.map((doc) => {
             const isActive = doc.id === activeDoc.id;
             const meta = getProtocolMeta(doc.document_type);
@@ -609,14 +770,14 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
                 key={doc.id}
                 type="button"
                 onClick={() => onSelectDoc(doc.id)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer max-w-[320px] ${
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium border transition-colors cursor-pointer max-w-[320px] ${
                   isActive
-                    ? "bg-[#20808D]/10 border-[#20808D] text-[#20808D] dark:text-[#2AB3C6]"
-                    : "bg-white dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:border-neutral-300"
+                    ? "bg-ws-primary-container border-ws-primary/40 text-ws-on-primary-container dark:bg-[#005BBF]/25 dark:text-blue-200"
+                    : "bg-ws-surface-low dark:bg-neutral-900 border-ws-outline-variant dark:border-neutral-800 text-ws-on-surface-variant dark:text-neutral-300 hover:bg-ws-surface-container"
                 }`}
               >
                 <FileText className="w-3.5 h-3.5 shrink-0" />
-                <span className="text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 shrink-0">
+                <span className="text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded-full bg-ws-surface-lowest/90 dark:bg-neutral-800 text-ws-on-surface-variant dark:text-neutral-300 shrink-0">
                   {meta.shortLabel}
                 </span>
                 <span className="truncate">{doc.title}</span>
@@ -627,20 +788,20 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
       )}
 
       {/* Header & Export Toolbar */}
-      <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-neutral-200/80 dark:border-neutral-800">
-        <div className="min-w-0 space-y-1">
+      <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-ws-outline-variant/70 dark:border-neutral-800">
+        <div className="min-w-0 space-y-1.5">
           <div className="flex items-center gap-2 flex-wrap">
-            <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-[#20808D] dark:text-[#2AB3C6]">
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-ws-primary-container dark:bg-[#005BBF]/25 text-ws-on-primary-container dark:text-blue-200 text-xs font-medium">
               <Sparkles className="w-3 h-3" />
               <span>{activeDoc.document_type_label}</span>
             </span>
             {activeDoc.used_template_name && (
-              <span className="text-[11px] px-2 py-0.5 rounded-md bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300">
+              <span className="text-xs px-2.5 py-0.5 rounded-full bg-ws-surface-container dark:bg-neutral-800 text-ws-on-surface-variant dark:text-neutral-300">
                 Wzór: {activeDoc.used_template_name}
               </span>
             )}
             {attachments.length > 0 && (
-              <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-medium">
+              <span className="inline-flex items-center gap-1 text-xs px-2.5 py-0.5 rounded-full bg-ws-success-container dark:bg-emerald-950/40 text-ws-on-success-container dark:text-emerald-300 font-medium tabular-nums">
                 <Camera className="w-3 h-3" />
                 <span>Galeria A4: {attachments.length} zdj.</span>
               </span>
@@ -652,16 +813,16 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
               type="text"
               value={draftTitle}
               onChange={(e) => setDraftTitle(e.target.value)}
-              className="w-full text-lg font-semibold bg-neutral-50 dark:bg-neutral-900 border border-[#20808D] rounded-lg px-2.5 py-1 outline-none"
+              className="w-full font-headline text-lg font-semibold bg-ws-surface-low dark:bg-neutral-900 border border-ws-primary rounded-xl px-3 py-1.5 outline-none"
             />
           ) : (
-            <h2 className="text-lg sm:text-xl font-semibold text-neutral-900 dark:text-neutral-50">
+            <h2 className="font-headline text-lg sm:text-xl font-semibold text-ws-on-surface dark:text-neutral-50">
               {activeDoc.title}
             </h2>
           )}
 
-          <div className="text-xs text-neutral-500 dark:text-neutral-400 flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span>
+          <div className="text-xs text-ws-on-surface-variant dark:text-neutral-400 flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="tabular-nums">
               Wygenerowano:{" "}
               {new Date(activeDoc.created_at).toLocaleString("pl-PL", {
                 dateStyle: "medium",
@@ -691,7 +852,7 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
                   setDraftTitle(activeDoc.title);
                   setIsEditing(false);
                 }}
-                className="px-3 py-1.5 rounded-lg text-xs font-medium text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
+                className="px-3.5 py-1.5 rounded-full text-xs font-medium text-ws-on-surface-variant dark:text-neutral-300 hover:bg-ws-surface-container dark:hover:bg-neutral-800 cursor-pointer"
               >
                 Anuluj
               </button>
@@ -699,7 +860,7 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
                 type="button"
                 onClick={handleSave}
                 disabled={isSaving}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#20808D] hover:bg-[#1a6b76] text-white text-xs font-medium cursor-pointer disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-ws-primary hover:bg-[#004A9F] text-white text-xs font-medium cursor-pointer disabled:opacity-60"
               >
                 {isSaving ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -714,7 +875,7 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setIsEditing(true)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800 text-xs font-medium text-neutral-700 dark:text-neutral-200 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-ws-surface-lowest dark:bg-neutral-900 border border-ws-outline-variant dark:border-neutral-700 hover:bg-ws-surface-low dark:hover:bg-neutral-800 text-xs font-medium text-ws-on-surface dark:text-neutral-200 cursor-pointer"
               >
                 <Pencil className="w-3.5 h-3.5" />
                 <span>Edytuj</span>
@@ -727,10 +888,10 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
                   setCopied(true);
                   setTimeout(() => setCopied(false), 2000);
                 }}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800 text-xs font-medium text-neutral-700 dark:text-neutral-200 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-ws-surface-lowest dark:bg-neutral-900 border border-ws-outline-variant dark:border-neutral-700 hover:bg-ws-surface-low dark:hover:bg-neutral-800 text-xs font-medium text-ws-on-surface dark:text-neutral-200 cursor-pointer"
               >
                 {copied ? (
-                  <Check className="w-3.5 h-3.5 text-[#20808D]" />
+                  <Check className="w-3.5 h-3.5 text-ws-primary" />
                 ) : (
                   <Copy className="w-3.5 h-3.5" />
                 )}
@@ -742,7 +903,7 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
                   href={activeDoc.google_doc_url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1a73e8] hover:bg-[#1557b0] text-white text-xs font-medium transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-ws-primary hover:bg-[#004A9F] text-white text-xs font-medium transition-colors"
                   title="Otwórz ten protokół bezpośrednio w Dokumentach Google"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
@@ -753,7 +914,7 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
                   type="button"
                   onClick={() => handleExportToGoogleDocs(false)}
                   disabled={isExportingGDoc}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1a73e8] hover:bg-[#1557b0] disabled:opacity-60 text-white text-xs font-medium transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-ws-primary hover:bg-[#004A9F] disabled:opacity-60 text-white text-xs font-medium transition-colors cursor-pointer"
                   title="Utwórz natywny dokument z tabelami i galerią A4 na swoim Dysku Google i edytuj go w Google Docs"
                 >
                   {isExportingGDoc ? (
@@ -768,7 +929,7 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
               <button
                 type="button"
                 onClick={handleDownloadWord}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 hover:border-[#20808D] hover:text-[#20808D] text-xs font-medium text-neutral-700 dark:text-neutral-200 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-ws-surface-lowest dark:bg-neutral-900 border border-ws-outline-variant dark:border-neutral-700 hover:border-ws-primary hover:text-ws-primary text-xs font-medium text-ws-on-surface dark:text-neutral-200 cursor-pointer"
                 title="Pobierz dokument wraz z galerią A4 do Word / Google Docs"
               >
                 <Download className="w-3.5 h-3.5" />
@@ -778,7 +939,7 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
               <button
                 type="button"
                 onClick={handlePrintPdf}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#20808D] hover:bg-[#1a6b76] text-white text-xs font-medium cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-ws-primary-container dark:bg-[#005BBF]/25 hover:bg-ws-surface-high text-ws-on-primary-container dark:text-blue-200 text-xs font-medium cursor-pointer transition-colors"
                 title="Drukuj lub zapisz jako oficjalny PDF A4 (z galerią fotograficzną)"
               >
                 <Printer className="w-3.5 h-3.5" />
@@ -792,7 +953,7 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
                     onDeleteDocument(activeDoc.id);
                   }
                 }}
-                className="p-1.5 rounded-lg text-neutral-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
+                className="p-2 rounded-full text-ws-on-surface-variant hover:text-ws-error hover:bg-ws-error-container/60 dark:hover:bg-rose-950/30 cursor-pointer"
                 title="Usuń dokument"
               >
                 <Trash2 className="w-4 h-4" />
@@ -806,9 +967,9 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
       {(activeDoc.google_doc_url || gdocNotice || gdocError) && (
         <div className="space-y-2">
           {activeDoc.google_doc_url && (
-            <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-blue-50/70 dark:bg-blue-950/25 border border-blue-200/80 dark:border-blue-900/60 text-xs">
-              <div className="flex items-center gap-2 text-blue-900 dark:text-blue-200 font-medium">
-                <FileText className="w-4 h-4 text-[#1a73e8] shrink-0" />
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 rounded-2xl bg-ws-primary-container/70 dark:bg-blue-950/25 border border-ws-primary/20 dark:border-blue-900/60 text-xs">
+              <div className="flex items-center gap-2 text-ws-on-primary-container dark:text-blue-200 font-medium">
+                <FileText className="w-4 h-4 text-ws-primary shrink-0" />
                 <span>Protokół połączony z Dokumentami Google</span>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -816,7 +977,7 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
                   type="button"
                   onClick={() => handleExportToGoogleDocs(true)}
                   disabled={isExportingGDoc || isPullingGDoc}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-neutral-900 border border-blue-200 dark:border-blue-800 hover:border-[#1a73e8] text-blue-800 dark:text-blue-200 font-medium transition-colors cursor-pointer disabled:opacity-50"
+                  className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-ws-surface-lowest dark:bg-neutral-900 border border-ws-primary/25 dark:border-blue-800 hover:border-ws-primary text-ws-on-primary-container dark:text-blue-200 font-medium transition-colors cursor-pointer disabled:opacity-50"
                   title="Nadpisz Dokument Google bieżącą treścią i galerią zdjęć z KeepGoals"
                 >
                   {isExportingGDoc ? (
@@ -831,7 +992,7 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
                   type="button"
                   onClick={handlePullFromGoogleDocs}
                   disabled={isPullingGDoc || isExportingGDoc}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-neutral-900 border border-blue-200 dark:border-blue-800 hover:border-[#1a73e8] text-blue-800 dark:text-blue-200 font-medium transition-colors cursor-pointer disabled:opacity-50"
+                  className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-ws-surface-lowest dark:bg-neutral-900 border border-ws-primary/25 dark:border-blue-800 hover:border-ws-primary text-ws-on-primary-container dark:text-blue-200 font-medium transition-colors cursor-pointer disabled:opacity-50"
                   title="Pobierz poprawki wprowadzone w Dokumentach Google z powrotem do KeepGoals"
                 >
                   {isPullingGDoc ? (
@@ -846,7 +1007,7 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
           )}
 
           {gdocNotice && (
-            <div className="px-3.5 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 text-xs text-emerald-800 dark:text-emerald-200 flex items-center justify-between gap-2">
+            <div className="px-4 py-2.5 rounded-2xl bg-ws-success-container dark:bg-emerald-950/30 border border-ws-success/20 dark:border-emerald-800/60 text-xs text-ws-on-success-container dark:text-emerald-200 flex items-center justify-between gap-2">
               <span>{gdocNotice}</span>
               {activeDoc.google_doc_url && (
                 <a
@@ -862,7 +1023,7 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
           )}
 
           {gdocError && (
-            <div className="px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2">
+            <div className="px-4 py-2.5 rounded-2xl bg-ws-error-container dark:bg-rose-950/30 border border-ws-error/25 dark:border-rose-800 text-xs text-ws-on-error-container dark:text-rose-300 flex items-start gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{gdocError}</span>
             </div>
@@ -870,13 +1031,240 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
         </div>
       )}
 
+      {/* Baner 1-klikowej konwersji protokołu odbioru mieszkania w ofertę sprzedaży AgentOS */}
+      {activeDoc.document_type === "apartment_handover_inspection" && (
+        <div className="rounded-2xl border border-ws-primary/25 dark:border-blue-800/60 bg-ws-primary-container/55 dark:bg-[#005BBF]/15 px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0 flex-1">
+            <div className="w-9 h-9 rounded-full bg-ws-primary text-white flex items-center justify-center shrink-0 mt-0.5">
+              <Building2 className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-ws-on-primary-container dark:text-blue-100">
+                {isSyncedToAgentOS
+                  ? "Mieszkanie przeniesione do AgentOS jako oferta nieruchomości"
+                  : "Zamień przegląd mieszkania w ofertę sprzedaży nieruchomości"}
+              </div>
+              <p className="text-[11px] text-ws-on-primary-container/80 dark:text-blue-200/80 leading-relaxed mt-0.5">
+                {isSyncedToAgentOS
+                  ? "Opis lokalu, stan techniczny, walory położenia, zdjęcia i wideo są już w kartotece AgentOS."
+                  : "1 kliknięciem wyślesz do AgentOS komplet materiałów: zdjęcia mieszkania, wideo, ocenę techniczną, walory położenia i gotowy szkic oferty."}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={async () => {
+                const draft =
+                  extractSalesOfferDraft(activeDoc.content || "") || activeDoc.content || "";
+                try {
+                  await navigator.clipboard.writeText(draft);
+                  setCopiedOffer(true);
+                  setTimeout(() => setCopiedOffer(false), 2200);
+                } catch {}
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-ws-surface-lowest dark:bg-neutral-900 border border-ws-primary/25 dark:border-blue-800 hover:border-ws-primary text-ws-on-primary-container dark:text-blue-200 text-xs font-medium transition-colors cursor-pointer"
+              title="Skopiuj gotowy tekst ogłoszenia sprzedaży (sekcja 7) do schowka"
+            >
+              {copiedOffer ? (
+                <Check className="w-3.5 h-3.5 text-ws-success" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              <span>{copiedOffer ? "Skopiowano ofertę" : "Kopiuj opis oferty"}</span>
+            </button>
+
+            {isSyncedToAgentOS && agentOSPropertyUrl ? (
+              <a
+                href={agentOSPropertyUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-ws-primary hover:bg-ws-primary-hover text-white text-xs font-medium transition-colors"
+              >
+                <span>Otwórz ofertę w AgentOS</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            ) : (
+              onConvertToSalesOffer && (
+                <button
+                  type="button"
+                  onClick={onConvertToSalesOffer}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-ws-primary hover:bg-ws-primary-hover text-white text-xs font-medium transition-colors cursor-pointer"
+                >
+                  <Building2 className="w-3.5 h-3.5" />
+                  <span>Zamień w ofertę sprzedaży (AgentOS)</span>
+                </button>
+              )
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Pasek zarządzania zdjęciem na stronie tytułowej (poza wydrukiem) */}
+      <div className="rounded-2xl border border-ws-outline-variant/75 dark:border-neutral-800 bg-ws-surface-low dark:bg-neutral-900/40 px-4 py-3 space-y-2.5">
+        <input
+          ref={coverPhotoInputRef}
+          type="file"
+          accept="image/*,.heic,.heif"
+          onChange={handleCoverPhotoFileUpload}
+          className="hidden"
+        />
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            {effectiveCoverPhotoUrl ? (
+              <button
+                type="button"
+                onClick={() =>
+                  onImageClick?.(
+                    effectiveCoverPhotoUrl,
+                    `Zdjęcie tytułowe — ${activeDoc.title}`
+                  )
+                }
+                className="shrink-0 rounded-xl overflow-hidden border border-ws-outline-variant dark:border-neutral-700 hover:border-ws-primary transition-colors cursor-zoom-in"
+                title="Powiększ zdjęcie tytułowe"
+              >
+                <img
+                  src={effectiveCoverPhotoUrl}
+                  alt="Zdjęcie tytułowe"
+                  className="w-14 h-10 object-cover block"
+                />
+              </button>
+            ) : (
+              <div className="w-14 h-10 rounded-xl border border-dashed border-ws-outline-variant dark:border-neutral-700 bg-ws-surface-lowest dark:bg-neutral-900 flex items-center justify-center shrink-0 text-ws-outline">
+                <ImageIcon className="w-4 h-4" />
+              </div>
+            )}
+
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-ws-on-surface dark:text-neutral-100 flex items-center gap-1.5">
+                <span>Zdjęcie na stronie tytułowej</span>
+                {effectiveCoverPhotoUrl && (
+                  <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-ws-success-container dark:bg-emerald-950/50 text-ws-on-success-container dark:text-emerald-300">
+                    Aktywne
+                  </span>
+                )}
+              </div>
+              <div className="text-[11px] text-ws-on-surface-variant dark:text-neutral-400 truncate">
+                {effectiveCoverPhotoUrl
+                  ? "Zmień w dowolnym momencie — aktualizuje podgląd, PDF, Word i Google Docs"
+                  : "Brak zdjęcia tytułowego — wgraj z dysku lub wybierz z notatki / galerii"}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            {onUploadCoverPhoto && (
+              <button
+                type="button"
+                onClick={() => coverPhotoInputRef.current?.click()}
+                disabled={isUpdatingCover}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-ws-surface-lowest dark:bg-neutral-900 border border-ws-outline-variant dark:border-neutral-700 hover:border-ws-primary hover:text-ws-primary text-xs font-medium text-ws-on-surface dark:text-neutral-200 transition-colors cursor-pointer disabled:opacity-50"
+                title="Wgraj nowe zdjęcie z dysku lub telefonu (JPG, PNG, WebP, HEIC)"
+              >
+                {isUpdatingCover ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-ws-primary" />
+                ) : (
+                  <Upload className="w-3.5 h-3.5 text-ws-primary" />
+                )}
+                <span>{effectiveCoverPhotoUrl ? "Zmień z dysku" : "Wgraj z dysku"}</span>
+              </button>
+            )}
+
+            {coverPhotoCandidates.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setIsCoverPickerOpen((prev) => !prev)}
+                disabled={isUpdatingCover}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                  isCoverPickerOpen
+                    ? "bg-ws-primary-container border-ws-primary/40 text-ws-on-primary-container dark:bg-[#005BBF]/25 dark:text-blue-200"
+                    : "bg-ws-surface-lowest dark:bg-neutral-900 border-ws-outline-variant dark:border-neutral-700 hover:border-ws-primary hover:text-ws-primary text-ws-on-surface dark:text-neutral-200"
+                }`}
+                title="Wybierz zdjęcie tytułowe spośród zdjęć z notatki, źródeł i galerii A4"
+              >
+                <Camera className="w-3.5 h-3.5" />
+                <span>Wybierz ze zdjęć ({coverPhotoCandidates.length})</span>
+              </button>
+            )}
+
+            {effectiveCoverPhotoUrl && (
+              <button
+                type="button"
+                onClick={() => handleSelectCoverPhoto("")}
+                disabled={isUpdatingCover}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-xs font-medium text-ws-on-surface-variant hover:text-ws-error hover:bg-ws-error-container/60 dark:hover:bg-rose-950/30 transition-colors cursor-pointer disabled:opacity-50"
+                title="Usuń zdjęcie ze strony tytułowej"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>Usuń</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {coverError && (
+          <div className="px-3 py-1.5 rounded-xl bg-ws-error-container dark:bg-rose-950/30 border border-ws-error/25 dark:border-rose-800 text-[11px] text-ws-on-error-container dark:text-rose-300">
+            {coverError}
+          </div>
+        )}
+
+        {isCoverPickerOpen && coverPhotoCandidates.length > 0 && (
+          <div className="pt-2.5 border-t border-ws-outline-variant/60 dark:border-neutral-800">
+            <div className="text-[11px] text-ws-on-surface-variant dark:text-neutral-400 mb-2">
+              Kliknij wybrane zdjęcie, aby ustawić je na stronie tytułowej protokołu:
+            </div>
+            <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-6 gap-2 max-h-56 overflow-y-auto pr-0.5">
+              {coverPhotoCandidates.map((cand) => {
+                const isSelected = effectiveCoverPhotoUrl === cand.url;
+                return (
+                  <button
+                    key={cand.url}
+                    type="button"
+                    disabled={isUpdatingCover}
+                    onClick={() => handleSelectCoverPhoto(cand.url)}
+                    title={`${cand.label} (${cand.origin})`}
+                    className={`group relative rounded-xl overflow-hidden border-2 text-left transition-all cursor-pointer bg-ws-surface-lowest dark:bg-neutral-900 ${
+                      isSelected
+                        ? "border-ws-primary ring-2 ring-ws-primary/25"
+                        : "border-ws-outline-variant dark:border-neutral-700 hover:border-ws-primary"
+                    }`}
+                  >
+                    <div className="aspect-[4/3] bg-ws-surface-low dark:bg-neutral-950 overflow-hidden">
+                      <img
+                        src={cand.url}
+                        alt={cand.label}
+                        loading="lazy"
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-150"
+                      />
+                    </div>
+                    <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded-full bg-ws-on-surface/75 text-white text-[9px] font-medium leading-none">
+                      {cand.origin}
+                    </span>
+                    {isSelected && (
+                      <span className="absolute top-1 right-1 w-4 h-4 rounded-full bg-ws-primary text-white flex items-center justify-center">
+                        <Check className="w-2.5 h-2.5" />
+                      </span>
+                    )}
+                    <div className="px-1.5 py-1 text-[10px] text-ws-on-surface-variant dark:text-neutral-300 truncate">
+                      {cand.label}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+
       {/* Document Body */}
       {isEditing ? (
         <textarea
           value={draftContent}
           onChange={(e) => setDraftContent(e.target.value)}
           rows={28}
-          className="w-full bg-neutral-50/70 dark:bg-neutral-900/50 border border-neutral-200 dark:border-neutral-800 rounded-xl p-4 sm:p-5 text-sm leading-7 font-sans text-neutral-800 dark:text-neutral-200 outline-none focus:border-[#20808D]"
+          className="w-full bg-ws-surface-low dark:bg-neutral-900/50 border border-ws-outline-variant dark:border-neutral-800 rounded-2xl p-4 sm:p-5 text-sm leading-7 font-body text-ws-on-surface dark:text-neutral-200 outline-none focus:bg-ws-surface-lowest focus:border-ws-primary focus:ring-1 focus:ring-ws-primary"
         />
       ) : (
         <div ref={renderedDocRef} className="pb-4">
@@ -887,33 +1275,61 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
               await onUpdateDocument(activeDoc.id, { content: updatedMd });
             }}
             onImageClick={onImageClick}
+            onMediaLinkClick={onMediaLinkClick}
+            activeMediaUrl={activeMediaUrl}
           />
         </div>
       )}
 
+      {/* ── EDYTOWALNY RZUT MIESZKANIA (AI 2D + WIZUALIZACJA Z MEBLAMI) ──── */}
+      {(activeDoc.document_type === "apartment_handover_inspection" || activeDoc.floor_plan) &&
+        onGenerateFloorPlan &&
+        onRenderVisualFloorPlan &&
+        onSaveFloorPlanPng && (
+          <div className="mt-6">
+            <FloorPlanEditor
+              floorPlan={activeDoc.floor_plan}
+              protocolTitle={activeDoc.title}
+              onSaveFloorPlan={async (updatedPlan) => {
+                await onUpdateDocument(activeDoc.id, { floor_plan: updatedPlan });
+              }}
+              onGenerateFloorPlan={async (refinementInstruction, currentPlan) => {
+                await onGenerateFloorPlan(activeDoc.id, refinementInstruction, currentPlan);
+              }}
+              onRenderVisualFloorPlan={async (options) => {
+                await onRenderVisualFloorPlan(activeDoc.id, options);
+              }}
+              onSavePngToGallery={async (pngDataUrl, caption) => {
+                await onSaveFloorPlanPng(activeDoc.id, pngDataUrl, caption);
+              }}
+              onImageClick={onImageClick}
+            />
+          </div>
+        )}
+
       {/* ── ZAŁĄCZNIK FOTOGRAFICZNY (GALERIA A4 NA KOŃCU PROTOKOŁU) ──────── */}
-      <section className="mt-8 pt-6 border-t-2 border-neutral-200 dark:border-neutral-800 space-y-4 pb-12">
+      <section className="mt-8 pt-6 border-t border-ws-outline-variant/80 dark:border-neutral-800 space-y-4 pb-12">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <div className="text-[10px] font-bold uppercase tracking-wider text-[#20808D] dark:text-[#2AB3C6]">
-              Załącznik do protokołu • Wydruk A4
+            <div className="text-[11px] font-medium text-ws-primary dark:text-blue-300">
+              Załącznik do protokołu · Wydruk A4
             </div>
-            <h3 className="text-base sm:text-lg font-semibold text-neutral-900 dark:text-neutral-50 flex items-center gap-2">
-              <Camera className="w-4 h-4 text-[#20808D]" />
+            <h3 className="font-headline text-base sm:text-lg font-semibold text-ws-on-surface dark:text-neutral-50 flex items-center gap-2">
+              <Camera className="w-4 h-4 text-ws-primary" />
               <span>Dokumentacja fotograficzna ({attachments.length})</span>
             </h3>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             {/* Wybór układu strony A4 */}
-            <div className="inline-flex items-center rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 p-0.5 text-[11px]">
+            <div className="inline-flex items-center rounded-full border border-ws-outline-variant dark:border-neutral-700 bg-ws-surface-low dark:bg-neutral-900 p-0.5 text-[11px]">
               <button
                 type="button"
                 onClick={() => setPrintLayout("grid4")}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-medium transition-colors cursor-pointer ${
                   printLayout === "grid4"
-                    ? "bg-white dark:bg-neutral-800 text-[#20808D] shadow-xs"
-                    : "text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200"
+                    ? "bg-ws-primary-container dark:bg-[#005BBF]/30 text-ws-on-primary-container dark:text-blue-200"
+                    : "text-ws-on-surface-variant hover:text-ws-on-surface dark:hover:text-neutral-200"
                 }`}
                 title="Układ A4: 2 kolumny, 4 wyraźne zdjęcia na stronę (zalecane)"
               >
@@ -923,10 +1339,10 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setPrintLayout("grid6")}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-medium transition-colors cursor-pointer ${
                   printLayout === "grid6"
-                    ? "bg-white dark:bg-neutral-800 text-[#20808D] shadow-xs"
-                    : "text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200"
+                    ? "bg-ws-primary-container dark:bg-[#005BBF]/30 text-ws-on-primary-container dark:text-blue-200"
+                    : "text-ws-on-surface-variant hover:text-ws-on-surface dark:hover:text-neutral-200"
                 }`}
                 title="Układ A4: 2 kolumny, 6 kompaktowych zdjęć na stronę"
               >
@@ -935,10 +1351,10 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setPrintLayout("large2")}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-medium transition-colors cursor-pointer ${
                   printLayout === "large2"
-                    ? "bg-white dark:bg-neutral-800 text-[#20808D] shadow-xs"
-                    : "text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200"
+                    ? "bg-ws-primary-container dark:bg-[#005BBF]/30 text-ws-on-primary-container dark:text-blue-200"
+                    : "text-ws-on-surface-variant hover:text-ws-on-surface dark:hover:text-neutral-200"
                 }`}
                 title="Układ A4: 1 kolumna, 2 duże zdjęcia na stronę"
               >
@@ -953,7 +1369,7 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
                 type="button"
                 onClick={handleImportFromSources}
                 disabled={isImportingPhotos}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-300/80 dark:border-amber-800 text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-xs font-medium transition-colors cursor-pointer disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-ws-warning-container dark:bg-amber-950/40 border border-ws-warning/25 dark:border-amber-800 text-ws-on-warning-container dark:text-amber-200 hover:opacity-90 text-xs font-medium transition-opacity cursor-pointer disabled:opacity-60"
                 title="Przenieś zdjęcia z lewego panelu plików źródłowych bezpośrednio do galerii protokołu A4"
               >
                 {isImportingPhotos ? (
@@ -982,7 +1398,7 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
                   type="button"
                   onClick={() => addPhotoInputRef.current?.click()}
                   disabled={isUploadingPhoto}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 hover:border-[#20808D] hover:text-[#20808D] text-xs font-medium text-neutral-700 dark:text-neutral-200 transition-colors cursor-pointer disabled:opacity-60"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-ws-surface-lowest dark:bg-neutral-900 border border-ws-outline-variant dark:border-neutral-700 hover:border-ws-primary hover:text-ws-primary text-xs font-medium text-ws-on-surface dark:text-neutral-200 transition-colors cursor-pointer disabled:opacity-60"
                 >
                   {isUploadingPhoto ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -997,16 +1413,16 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
         </div>
 
         {galleryError && (
-          <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300">
+          <div className="p-3 rounded-2xl bg-ws-error-container dark:bg-rose-950/30 border border-ws-error/25 dark:border-rose-800 text-xs text-ws-on-error-container dark:text-rose-300">
             {galleryError}
           </div>
         )}
 
         {attachments.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-900/30 p-6 text-center space-y-2">
-            <p className="text-xs text-neutral-500 dark:text-neutral-400">
+          <div className="rounded-2xl border border-dashed border-ws-outline-variant dark:border-neutral-800 bg-ws-surface-low dark:bg-neutral-900/30 p-6 text-center space-y-2">
+            <p className="text-xs text-ws-on-surface-variant dark:text-neutral-400">
               Brak zdjęć w galerii protokołu. Zatwierdź klatki w prawym panelu{" "}
-              <strong className="text-neutral-700 dark:text-neutral-200">
+              <strong className="text-ws-on-surface dark:text-neutral-200">
                 Załączniki zdjęciowe (AI + klatki)
               </strong>
               , dodaj zdjęcie przyciskiem powyżej lub przenieś zdjęcia z plików źródłowych —
@@ -1026,10 +1442,10 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
               return (
                 <figure
                   key={att.id}
-                  className="group rounded-xl border border-neutral-200/90 dark:border-neutral-800 bg-white dark:bg-[#1D1E1E] overflow-hidden flex flex-col shadow-xs"
+                  className="group rounded-2xl border border-ws-outline-variant/80 dark:border-neutral-800 bg-ws-surface-low dark:bg-[#1D1E1E] overflow-hidden flex flex-col"
                 >
                   {/* Zdjęcie */}
-                  <div className="relative aspect-[4/3] bg-neutral-100/80 dark:bg-neutral-950 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-center overflow-hidden">
+                  <div className="relative aspect-[4/3] bg-ws-surface-container/60 dark:bg-neutral-950 border-b border-ws-outline-variant/60 dark:border-neutral-800 flex items-center justify-center overflow-hidden">
                     <img
                       src={att.url}
                       alt={att.caption}
@@ -1039,17 +1455,46 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
                     />
 
                     {/* Numer zdjęcia */}
-                    <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-neutral-900/80 text-white text-[11px] font-semibold">
-                      Fot. {idx + 1}
-                    </span>
+                    <div className="absolute top-2 left-2 flex items-center gap-1">
+                      <span className="px-2.5 py-0.5 rounded-full bg-ws-on-surface/80 text-white text-[11px] font-wsmono font-medium tabular-nums">
+                        Fot. {idx + 1}
+                      </span>
+                      {effectiveCoverPhotoUrl === att.url && (
+                        <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-ws-primary text-white text-[10px] font-medium">
+                          <Star className="w-2.5 h-2.5 fill-current" />
+                          <span>Tytułowe</span>
+                        </span>
+                      )}
+                    </div>
 
-                    {/* Kontrolki kolejności i usuwania */}
+                    {/* Kontrolki kolejności, strony tytułowej i usuwania */}
                     <div className="absolute top-2 right-2 flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                      <button
+                        type="button"
+                        disabled={isUpdatingCover || effectiveCoverPhotoUrl === att.url}
+                        onClick={() => handleSelectCoverPhoto(att.url)}
+                        className={`p-1.5 rounded-full text-white cursor-pointer disabled:opacity-40 ${
+                          effectiveCoverPhotoUrl === att.url
+                            ? "bg-ws-primary"
+                            : "bg-ws-on-surface/70 hover:bg-ws-primary"
+                        }`}
+                        title={
+                          effectiveCoverPhotoUrl === att.url
+                            ? "To zdjęcie jest ustawione na stronie tytułowej"
+                            : "Ustaw jako zdjęcie na stronie tytułowej"
+                        }
+                      >
+                        <Star
+                          className={`w-3.5 h-3.5 ${
+                            effectiveCoverPhotoUrl === att.url ? "fill-current" : ""
+                          }`}
+                        />
+                      </button>
                       <button
                         type="button"
                         disabled={idx === 0}
                         onClick={() => handleMoveAttachment(idx, -1)}
-                        className="p-1 rounded-md bg-black/65 hover:bg-black/85 text-white disabled:opacity-30 cursor-pointer"
+                        className="p-1.5 rounded-full bg-ws-on-surface/70 hover:bg-ws-on-surface text-white disabled:opacity-30 cursor-pointer"
                         title="Przesuń wcześniej"
                       >
                         <ArrowLeft className="w-3.5 h-3.5" />
@@ -1058,7 +1503,7 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
                         type="button"
                         disabled={idx === attachments.length - 1}
                         onClick={() => handleMoveAttachment(idx, 1)}
-                        className="p-1 rounded-md bg-black/65 hover:bg-black/85 text-white disabled:opacity-30 cursor-pointer"
+                        className="p-1.5 rounded-full bg-ws-on-surface/70 hover:bg-ws-on-surface text-white disabled:opacity-30 cursor-pointer"
                         title="Przesuń później"
                       >
                         <ArrowRight className="w-3.5 h-3.5" />
@@ -1066,7 +1511,7 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
                       <button
                         type="button"
                         onClick={() => handleDeleteAttachment(att.id)}
-                        className="p-1 rounded-md bg-rose-600/85 hover:bg-rose-600 text-white cursor-pointer"
+                        className="p-1.5 rounded-full bg-ws-error/85 hover:bg-ws-error text-white cursor-pointer"
                         title="Usuń z galerii protokołu"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -1075,13 +1520,13 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
                   </div>
 
                   {/* Podpis oficjalny */}
-                  <figcaption className="p-3 space-y-1 flex-1 flex flex-col justify-between">
+                  <figcaption className="p-3.5 space-y-1 flex-1 flex flex-col justify-between bg-ws-surface-lowest dark:bg-[#1D1E1E]">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-semibold text-neutral-900 dark:text-neutral-100">
+                      <span className="text-[11px] font-semibold text-ws-on-surface dark:text-neutral-100">
                         Fot. {idx + 1}.
                         {att.section &&
                           att.section !== "Dokumentacja fotograficzna" && (
-                            <span className="font-normal text-neutral-500 dark:text-neutral-400">
+                            <span className="font-normal text-ws-on-surface-variant dark:text-neutral-400">
                               {" "}
                               · {att.section}
                             </span>
@@ -1094,7 +1539,7 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
                             setEditingCaptionId(att.id);
                             setCaptionDraft(att.caption);
                           }}
-                          className="p-1 rounded text-neutral-400 hover:text-[#20808D] hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
+                          className="p-1 rounded-full text-ws-outline hover:text-ws-primary hover:bg-ws-surface-container dark:hover:bg-neutral-800 cursor-pointer"
                           title="Edytuj podpis zdjęcia"
                         >
                           <Pencil className="w-3 h-3" />
@@ -1116,12 +1561,12 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
                             if (e.key === "Escape") setEditingCaptionId(null);
                           }}
                           autoFocus
-                          className="flex-1 px-2 py-1 text-xs rounded-lg border border-[#20808D] bg-neutral-50 dark:bg-neutral-900 text-neutral-800 dark:text-neutral-100 outline-none resize-none"
+                          className="flex-1 px-2.5 py-1.5 text-xs rounded-xl border border-ws-primary bg-ws-surface-low dark:bg-neutral-900 text-ws-on-surface dark:text-neutral-100 outline-none resize-none"
                         />
                         <button
                           type="button"
                           onClick={() => handleCommitCaption(att.id)}
-                          className="p-1.5 rounded-lg bg-[#20808D] text-white hover:bg-[#1a6b76] cursor-pointer"
+                          className="p-1.5 rounded-full bg-ws-primary text-white hover:bg-[#004A9F] cursor-pointer"
                           title="Zapisz podpis"
                         >
                           <Check className="w-3.5 h-3.5" />
@@ -1133,7 +1578,7 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
                           setEditingCaptionId(att.id);
                           setCaptionDraft(att.caption);
                         }}
-                        className="text-xs text-neutral-600 dark:text-neutral-300 leading-relaxed cursor-text"
+                        className="text-xs text-ws-on-surface-variant dark:text-neutral-300 leading-relaxed cursor-text"
                       >
                         {att.caption}
                       </p>

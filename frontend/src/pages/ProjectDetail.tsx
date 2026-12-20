@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { useParams, useNavigate } from "react-router-dom";
-import { ArrowLeft, FolderKanban, Layers, AlertCircle, CalendarDays } from "lucide-react";
+import { ArrowLeft, FolderKanban, Layers, AlertCircle, CalendarDays, Sparkles, X } from "lucide-react";
 import { fetchProjectDetails, fetchProjects, updateNote, deleteNote, reanalyzeNote } from "../services/api";
 import type { Project, Note } from "../services/api";
 import { KeepInputBar } from "../components/KeepInputBar";
@@ -8,6 +8,7 @@ import { NoteCard } from "../components/NoteCard";
 import { NoteModal } from "../components/NoteModal";
 import { ProjectTimelineDrawer } from "../components/ProjectTimelineDrawer";
 import Masonry from "react-masonry-css";
+import { buildNotesFingerprint, useAutoSync } from "../hooks/useAutoSync";
 
 const breakpointColumnsObj = {
   default: 6,
@@ -31,6 +32,19 @@ export const ProjectDetail: React.FC = () => {
 
   // Selected note for detail modal
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
+  const [syncNotice, setSyncNotice] = useState<{ message: string; noteId?: string } | null>(null);
+  const notesRef = useRef<Note[]>([]);
+  const syncToastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    notesRef.current = notes;
+  }, [notes]);
+
+  useEffect(() => {
+    return () => {
+      if (syncToastTimerRef.current) window.clearTimeout(syncToastTimerRef.current);
+    };
+  }, []);
 
   const loadProjectData = async () => {
     if (!id) return;
@@ -51,6 +65,45 @@ export const ProjectDetail: React.FC = () => {
   useEffect(() => {
     loadProjectData();
   }, [id]);
+
+  const hasPendingProcessing = useMemo(
+    () => notes.some((n) => n.processing_status === "pending"),
+    [notes]
+  );
+
+  const checkProjectUpdates = useCallback(async () => {
+    if (!id) return false;
+    const data = await fetchProjectDetails(id);
+    const latestNotes = data.notes || [];
+    const prevNotes = notesRef.current;
+    if (buildNotesFingerprint(prevNotes) === buildNotesFingerprint(latestNotes)) {
+      return false;
+    }
+
+    const prevIds = new Set(prevNotes.map((n) => n.id));
+    const added = latestNotes.filter((n) => !prevIds.has(n.id));
+
+    setProject(data);
+    setNotes(latestNotes);
+    fetchProjects().then(setAllProjects).catch(() => {});
+
+    const message =
+      added.length === 1
+        ? `Nowy materiał w projekcie: „${added[0].title || "Nagranie"}”`
+        : added.length > 1
+          ? `Zsynchronizowano ${added.length} nowe materiały w projekcie`
+          : "Zaktualizowano notatki w projekcie";
+    setSyncNotice({ message, noteId: added[0]?.id });
+    if (syncToastTimerRef.current) window.clearTimeout(syncToastTimerRef.current);
+    syncToastTimerRef.current = window.setTimeout(() => setSyncNotice(null), 6000);
+    return true;
+  }, [id]);
+
+  useAutoSync({
+    enabled: Boolean(id) && !loading,
+    intervalMs: hasPendingProcessing ? 4000 : 12000,
+    onCheck: checkProjectUpdates,
+  });
 
   const handleReanalyzeNote = async (noteId: string) => {
     setNotes((prevNotes) =>
@@ -269,6 +322,12 @@ export const ProjectDetail: React.FC = () => {
                       onUpdateProject={handleUpdateProject}
                       onUpdateProjects={handleUpdateProjects}
                       onReanalyze={handleReanalyzeNote}
+                      onHandoffSuccess={loadProjectData}
+                      onNoteUpdated={(updated) =>
+                        setNotes((prev) =>
+                          prev.map((n) => (n.id === updated.id ? { ...n, ...updated } : n))
+                        )
+                      }
                       onClick={(id) => setSelectedNoteId(id)}
                     />
                   ))}
@@ -303,6 +362,12 @@ export const ProjectDetail: React.FC = () => {
                       onUpdateProject={handleUpdateProject}
                       onUpdateProjects={handleUpdateProjects}
                       onReanalyze={handleReanalyzeNote}
+                      onHandoffSuccess={loadProjectData}
+                      onNoteUpdated={(updated) =>
+                        setNotes((prev) =>
+                          prev.map((n) => (n.id === updated.id ? { ...n, ...updated } : n))
+                        )
+                      }
                       onClick={(id) => setSelectedNoteId(id)}
                     />
                   ))}
@@ -311,6 +376,33 @@ export const ProjectDetail: React.FC = () => {
             )}
           </section>
         )
+      )}
+
+      {syncNotice && (
+        <div className="fixed bottom-5 right-5 z-[65] max-w-sm rounded-2xl bg-[#191C23] text-white shadow-2xl border border-white/10 px-4 py-3 flex items-center gap-3 animate-in fade-in slide-in-from-bottom-2 duration-200">
+          <Sparkles className="w-4 h-4 text-[#8AB4F8] shrink-0" />
+          <span className="text-xs font-medium leading-snug flex-1">{syncNotice.message}</span>
+          {syncNotice.noteId && !selectedNote && (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedNoteId(syncNotice.noteId!);
+                setSyncNotice(null);
+              }}
+              className="px-2.5 py-1 rounded-full bg-ws-primary hover:bg-[#004A9F] text-white text-xs font-semibold shrink-0 cursor-pointer transition-colors"
+            >
+              Otwórz
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setSyncNotice(null)}
+            className="p-1 rounded-full text-neutral-400 hover:text-white cursor-pointer shrink-0"
+            aria-label="Zamknij powiadomienie"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
       )}
 
       {/* Note Detail Modal */}

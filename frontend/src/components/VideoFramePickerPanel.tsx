@@ -233,11 +233,11 @@ async function savePickerState(noteId: string, state: PersistedVideoPickerState)
 const PRIORITY_BADGE: Record<string, { label: string; cls: string }> = {
   high: {
     label: "Pilne",
-    cls: "bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300",
+    cls: "bg-ws-error-container dark:bg-rose-950/60 text-ws-on-error-container dark:text-rose-300",
   },
   medium: {
     label: "Ważne",
-    cls: "bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300",
+    cls: "bg-ws-warning-container dark:bg-amber-950/60 text-ws-on-warning-container dark:text-amber-300",
   },
   low: {
     label: "Poglądowe",
@@ -693,17 +693,17 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
     .filter(Boolean) as { cand: CandidateFrame; match: PhotoTopicMatchItem }[];
 
   return (
-    <section className="rounded-xl bg-white dark:bg-[#1D1E1E] border border-neutral-200/90 dark:border-neutral-800 p-3.5 space-y-3">
+    <section className="space-y-3.5 font-body">
       {/* Nagłówek narzędzia */}
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <Camera className="w-3.5 h-3.5 text-[#20808D] shrink-0" />
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-600 dark:text-neutral-300 truncate">
-            Załączniki zdjęciowe (AI + klatki)
+        <div className="flex items-center gap-2 min-w-0">
+          <Camera className="w-[18px] h-[18px] text-ws-primary shrink-0" />
+          <h3 className="font-headline text-base font-semibold text-ws-on-surface dark:text-neutral-100 truncate">
+            Załączniki zdjęciowe
           </h3>
         </div>
         {approvedCount > 0 && (
-          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 shrink-0">
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-ws-success-container dark:bg-emerald-900/40 text-ws-on-success-container dark:text-emerald-300 tabular-nums shrink-0">
             <CheckCircle2 className="w-3 h-3" />
             {approvedCount}/{topics.length}
           </span>
@@ -711,40 +711,42 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
       </div>
 
       {/* Informacja o dostępnych mediach */}
-      <div className="flex items-center gap-2 text-[11px] text-neutral-500 dark:text-neutral-400">
+      <div className="flex items-center gap-2 text-xs text-ws-on-surface-variant dark:text-neutral-400 tabular-nums">
         <span className="inline-flex items-center gap-1">
-          <Film className="w-3 h-3 text-[#20808D]" />
+          <Film className="w-3.5 h-3.5 text-ws-primary" />
           {videos.length} wideo
         </span>
-        <span>•</span>
+        <span>·</span>
         <span className="inline-flex items-center gap-1">
-          <ImageIcon className="w-3 h-3 text-[#20808D]" />
+          <ImageIcon className="w-3.5 h-3.5 text-ws-primary" />
           {existingPhotos.length} zdjęć
         </span>
+        <span>·</span>
+        <span>AI + klatki</span>
       </div>
 
       {error && (
-        <div className="p-2 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-[11px] text-rose-700 dark:text-rose-300 flex items-start gap-1.5">
+        <div className="p-3 rounded-2xl bg-ws-error-container dark:bg-rose-950/30 border border-ws-error/25 dark:border-rose-800 text-xs text-ws-on-error-container dark:text-rose-300 flex items-start gap-1.5">
           <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
           <span>{error}</span>
         </div>
       )}
 
       {/* ── KROK 1: PROPOZYCJE TEMATÓW Z PROTOKOŁU ────────────────────────── */}
-      <div className="space-y-2">
-        <div className="flex items-center justify-between gap-1">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
-            Krok 1 • Czego szukamy na zdjęciach?
+      <div className="space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-medium text-ws-on-surface-variant dark:text-neutral-400">
+            Krok 1 · Tematy do wyszukania
           </span>
           {topics.length > 0 && (
             <button
               type="button"
               onClick={handleSuggestTopics}
               disabled={isSuggestingTopics}
-              className="text-[10px] text-[#20808D] hover:underline inline-flex items-center gap-0.5 cursor-pointer disabled:opacity-50"
+              className="text-xs font-medium text-ws-primary hover:underline inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
               title="Wygeneruj listę tematów ponownie"
             >
-              <RefreshCw className={`w-2.5 h-2.5 ${isSuggestingTopics ? "animate-spin" : ""}`} />
+              <RefreshCw className={`w-3 h-3 ${isSuggestingTopics ? "animate-spin" : ""}`} />
               <span>Odśwież</span>
             </button>
           )}
@@ -755,7 +757,7 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
             type="button"
             onClick={handleSuggestTopics}
             disabled={isSuggestingTopics}
-            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[#20808D] hover:bg-[#1a6b76] disabled:opacity-50 text-white text-xs font-semibold transition-colors cursor-pointer"
+            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-ws-primary hover:bg-[#004A9F] disabled:opacity-50 text-white text-xs font-medium transition-colors cursor-pointer"
           >
             {isSuggestingTopics ? (
               <>
@@ -771,7 +773,7 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
           </button>
         ) : (
           <>
-            <div className="space-y-1.5 max-h-[210px] overflow-y-auto pr-0.5">
+            <div className="space-y-2 max-h-[240px] overflow-y-auto pr-0.5">
               {topics.map((topic, idx) => {
                 const isSelected = topic.id === activeTopicId;
                 const isApproved = isTopicApproved(topic.id);
@@ -786,39 +788,35 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
                       const best = topicMatches[topic.id]?.[0];
                       if (best) setActiveCandidateId(best.candidate_id);
                     }}
-                    className={`group rounded-lg border p-2 transition-all cursor-pointer ${
+                    className={`group rounded-2xl border p-3 transition-all cursor-pointer ${
                       isSelected && hasSearchedFrames
-                        ? "border-[#20808D] bg-[#20808D]/8"
+                        ? "border-ws-primary bg-ws-primary-container/45 dark:bg-[#005BBF]/15"
                         : isApproved
-                          ? "border-emerald-300 dark:border-emerald-800 bg-emerald-50/50 dark:bg-emerald-950/20"
-                          : "border-neutral-200 dark:border-neutral-700/80 bg-neutral-50/70 dark:bg-neutral-900/40 hover:border-neutral-300"
+                          ? "border-ws-success/35 dark:border-emerald-800 bg-ws-success-container/35 dark:bg-emerald-950/20"
+                          : "border-ws-outline-variant/75 dark:border-neutral-700/80 bg-ws-surface-low dark:bg-neutral-900/40 hover:border-ws-outline"
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-1.5">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="text-[10px] font-bold text-neutral-400">
-                            {idx + 1}.
-                          </span>
-                          <span className="text-[11px] font-semibold text-neutral-800 dark:text-neutral-100 leading-tight">
-                            {topic.title}
-                          </span>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="text-[13px] font-semibold text-ws-on-surface dark:text-neutral-100 leading-snug">
+                          {idx + 1}. {topic.title}
                         </div>
-                        <div className="flex items-center gap-1.5 mt-1 flex-wrap">
-                          <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${prio.cls}`}>
-                            {prio.label}
-                          </span>
-                          <span className="text-[10px] text-neutral-400 truncate">
-                            {topic.section}
-                          </span>
+                        <div className="text-xs text-ws-on-surface-variant dark:text-neutral-400 truncate">
+                          {topic.section}
                           {hasSearchedFrames && (
-                            <span className="text-[10px] font-semibold text-[#20808D] dark:text-[#2AB3C6]">
-                              • {matchCount} {matchCount === 1 ? "propozycja" : "propozycje"}
+                            <span>
+                              {" "}
+                              · {matchCount} {matchCount === 1 ? "propozycja" : "propozycje"}
                             </span>
                           )}
+                        </div>
+                        <div className="flex items-center gap-1.5 pt-0.5 flex-wrap">
+                          <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-medium ${prio.cls}`}>
+                            {prio.label}
+                          </span>
                           {isApproved && (
-                            <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
-                              <Check className="w-3 h-3 stroke-[3]" />
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-ws-success-container dark:bg-emerald-900/40 text-ws-on-success-container dark:text-emerald-300">
+                              <Check className="w-3 h-3 stroke-[2.5]" />
                               W protokole
                             </span>
                           )}
@@ -831,7 +829,7 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
                           e.stopPropagation();
                           handleDeleteTopic(topic.id);
                         }}
-                        className="p-1 rounded text-neutral-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer shrink-0"
+                        className="p-1 rounded-full text-ws-on-surface-variant hover:text-ws-error hover:bg-ws-error-container/60 dark:hover:bg-rose-950/40 transition-colors cursor-pointer shrink-0"
                         title="Usuń ten temat z listy (pierwsza selekcja)"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -856,12 +854,12 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
                     }
                   }}
                   placeholder="Wpisz własny temat zdjęcia..."
-                  className="flex-1 px-2.5 py-1 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 outline-none focus:border-[#20808D]"
+                  className="flex-1 px-3 py-1.5 text-xs rounded-xl border border-ws-outline-variant dark:border-neutral-700 bg-ws-surface-low dark:bg-neutral-900 outline-none focus:bg-ws-surface-lowest focus:border-ws-primary"
                 />
                 <button
                   type="button"
                   onClick={handleAddCustomTopic}
-                  className="px-2.5 py-1 rounded-lg bg-[#20808D] text-white text-xs font-semibold cursor-pointer"
+                  className="px-3.5 py-1.5 rounded-full bg-ws-primary hover:bg-[#004A9F] text-white text-xs font-medium cursor-pointer"
                 >
                   Dodaj
                 </button>
@@ -870,9 +868,9 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setShowAddTopic(true)}
-                className="text-[11px] font-medium text-neutral-500 hover:text-[#20808D] inline-flex items-center gap-1 cursor-pointer"
+                className="text-xs font-medium text-ws-primary hover:underline inline-flex items-center gap-1 cursor-pointer"
               >
-                <Plus className="w-3 h-3" />
+                <Plus className="w-3.5 h-3.5" />
                 <span>Dodaj własny temat zdjęcia</span>
               </button>
             )}
@@ -882,7 +880,7 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
               type="button"
               onClick={handleMatchFramesAcrossAllMedia}
               disabled={isMatchingFrames || topics.length === 0}
-              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-neutral-900 hover:bg-neutral-800 dark:bg-white dark:hover:bg-neutral-200 text-white dark:text-neutral-900 disabled:opacity-50 text-xs font-semibold transition-colors cursor-pointer"
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-ws-primary hover:bg-[#004A9F] text-white disabled:opacity-50 text-xs font-medium transition-colors cursor-pointer"
             >
               {isMatchingFrames ? (
                 <>
@@ -895,7 +893,7 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
                   <span>
                     {hasSearchedFrames
                       ? `Ponów wyszukiwanie (${topics.length} tematów)`
-                      : `Krok 2 • Znajdź klatki dla ${topics.length} tematów`}
+                      : `Krok 2 · Znajdź klatki (${topics.length} tematów)`}
                   </span>
                 </>
               )}
@@ -906,15 +904,15 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
 
       {/* ── KROK 2b + 3: PODŚWIETLONE PROPOZYCJE KLATEK + PRZESUWANIE + OPIS ── */}
       {hasSearchedFrames && activeTopic && (
-        <div className="pt-2.5 border-t border-neutral-200/80 dark:border-neutral-800 space-y-2.5">
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-[#20808D] dark:text-[#2AB3C6] truncate">
-              Krok 3 • {activeTopic.title}
+        <div className="pt-4 border-t border-ws-outline-variant/60 dark:border-neutral-800 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-ws-on-surface-variant dark:text-neutral-300 truncate">
+              Krok 3 · {activeTopic.title}
             </span>
             <button
               type="button"
               onClick={() => setShowAllCandidatesPool((v) => !v)}
-              className="text-[10px] text-neutral-500 hover:text-[#20808D] underline shrink-0 cursor-pointer"
+              className="text-xs font-medium text-ws-primary hover:underline shrink-0 cursor-pointer"
             >
               {showAllCandidatesPool
                 ? "Tylko dopasowane"
@@ -925,7 +923,7 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
           {/* Pasek podświetlonych propozycji klatek dla tego tematu */}
           {!showAllCandidatesPool ? (
             matchedCandidates.length > 0 ? (
-              <div className="grid grid-cols-2 gap-1.5">
+              <div className="grid grid-cols-2 gap-2">
                 {matchedCandidates.map(({ cand, match }) => {
                   const isSel = cand.id === activeCandidateId;
                   return (
@@ -933,30 +931,30 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
                       key={cand.id}
                       type="button"
                       onClick={() => setActiveCandidateId(cand.id)}
-                      className={`text-left rounded-lg overflow-hidden border-2 transition-all cursor-pointer bg-neutral-100 dark:bg-neutral-900 ${
+                      className={`text-left rounded-2xl overflow-hidden border-2 transition-all cursor-pointer bg-ws-surface-low dark:bg-neutral-900 ${
                         isSel
-                          ? "border-[#20808D] ring-1 ring-[#20808D]/40"
-                          : "border-amber-400/70 hover:border-[#20808D]"
+                          ? "border-ws-primary ring-2 ring-ws-primary/20"
+                          : "border-ws-outline-variant/80 hover:border-ws-primary/70"
                       }`}
                     >
-                      <div className="relative aspect-video bg-black">
+                      <div className="relative aspect-[4/3] bg-ws-on-surface">
                         <img
                           src={cand.thumbnailUrl}
                           alt={cand.sourceName}
                           className="w-full h-full object-cover"
                         />
-                        <span className="absolute top-1 left-1 px-1 py-0.5 rounded bg-amber-500/90 text-white text-[9px] font-bold">
+                        <span className="absolute top-1.5 left-1.5 px-2 py-0.5 rounded-full bg-ws-on-surface/80 text-white text-[10px] font-wsmono tabular-nums">
                           {cand.sourceType === "video"
                             ? formatTimestamp(cand.timeSec ?? 0).slice(0, 5)
                             : "Zdjęcie"}
                         </span>
                       </div>
-                      <div className="p-1 bg-white dark:bg-[#1D1E1E]">
-                        <div className="text-[10px] font-semibold text-neutral-700 dark:text-neutral-200 truncate">
+                      <div className="p-2 bg-ws-surface-low dark:bg-[#1D1E1E]">
+                        <div className="text-[11px] font-wsmono text-ws-on-surface dark:text-neutral-200 truncate">
                           {cand.sourceName}
                         </div>
                         {match.reason && (
-                          <div className="text-[9px] text-neutral-400 truncate" title={match.reason}>
+                          <div className="text-[10px] text-ws-on-surface-variant truncate mt-0.5" title={match.reason}>
                             {match.reason}
                           </div>
                         )}
@@ -966,12 +964,12 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
                 })}
               </div>
             ) : (
-              <div className="p-2 rounded-lg bg-neutral-50 dark:bg-neutral-900/50 border border-neutral-200 dark:border-neutral-800 text-[11px] text-neutral-500">
+              <div className="p-3 rounded-2xl bg-ws-surface-low dark:bg-neutral-900/50 border border-ws-outline-variant/70 dark:border-neutral-800 text-xs text-ws-on-surface-variant">
                 AI nie znalazło idealnej klatki dla tego tematu — kliknij{" "}
                 <button
                   type="button"
                   onClick={() => setShowAllCandidatesPool(true)}
-                  className="text-[#20808D] font-semibold underline cursor-pointer"
+                  className="text-ws-primary font-medium underline cursor-pointer"
                 >
                   Wszystkie ({candidates.length})
                 </button>{" "}
@@ -988,11 +986,11 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
                     key={cand.id}
                     type="button"
                     onClick={() => setActiveCandidateId(cand.id)}
-                    className={`relative rounded-md overflow-hidden border-2 cursor-pointer bg-black aspect-video ${
+                    className={`relative rounded-xl overflow-hidden border-2 cursor-pointer bg-black aspect-video ${
                       isSel
-                        ? "border-[#20808D]"
+                        ? "border-ws-primary"
                         : isMatched
-                          ? "border-amber-400"
+                          ? "border-ws-warning"
                           : "border-transparent opacity-80 hover:opacity-100"
                     }`}
                     title={`${cand.sourceName}${cand.timeSec !== undefined ? ` (${formatTimestamp(cand.timeSec).slice(0, 5)})` : ""}`}
@@ -1002,7 +1000,7 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
                       alt={cand.sourceName}
                       className="w-full h-full object-cover"
                     />
-                    <span className="absolute bottom-0.5 left-0.5 px-1 rounded bg-black/75 text-white text-[8px] font-mono">
+                    <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded-full bg-ws-on-surface/80 text-white text-[9px] font-wsmono tabular-nums">
                       {cand.sourceType === "video"
                         ? formatTimestamp(cand.timeSec ?? 0).slice(0, 5)
                         : "IMG"}
@@ -1015,8 +1013,8 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
 
           {/* Edytor aktywnej klatki z przesuwaniem + automatyczny opis */}
           {activeCandidate && (
-            <div className="rounded-xl border border-[#20808D]/40 bg-neutral-50 dark:bg-neutral-900/70 p-2.5 space-y-2">
-              <div className="relative rounded-lg overflow-hidden bg-black aspect-video border border-neutral-200 dark:border-neutral-800">
+            <div className="rounded-2xl border border-ws-primary/30 bg-ws-surface-low dark:bg-neutral-900/70 p-3 space-y-2.5">
+              <div className="relative rounded-xl overflow-hidden bg-black aspect-video border border-ws-outline-variant/60 dark:border-neutral-800">
                 {activeCandidate.sourceType === "video" ? (
                   <video
                     ref={editorVideoRef}
@@ -1049,7 +1047,7 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
                   </div>
                 )}
 
-                <div className="absolute top-1.5 left-1.5 px-2 py-0.5 rounded bg-black/75 text-white text-[10px] font-mono">
+                <div className="absolute top-2 left-2 px-2.5 py-0.5 rounded-full bg-ws-on-surface/80 text-white text-[10px] font-wsmono tabular-nums">
                   {activeCandidate.sourceType === "video"
                     ? `${formatTimestamp(editorTime)}${editorDuration > 0 ? ` / ${formatTimestamp(editorDuration)}` : ""}`
                     : activeCandidate.sourceName}
@@ -1064,7 +1062,7 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
                         activeTopic.auto_caption || activeTopic.title
                       )
                     }
-                    className="absolute top-1.5 right-1.5 p-1 rounded bg-black/65 hover:bg-black/85 text-white cursor-pointer"
+                    className="absolute top-2 right-2 p-1.5 rounded-full bg-ws-on-surface/75 hover:bg-ws-on-surface text-white cursor-pointer"
                     title="Powiększ podgląd"
                   >
                     <Maximize2 className="w-3 h-3" />
@@ -1082,14 +1080,14 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
                     step={0.04}
                     value={editorTime}
                     onChange={(e) => applyTimeToActiveCandidate(Number(e.target.value))}
-                    className="w-full accent-[#20808D] h-1.5 cursor-pointer"
+                    className="w-full accent-ws-primary h-1.5 cursor-pointer"
                   />
 
                   <div className="grid grid-cols-6 gap-1">
                     <button
                       type="button"
                       onClick={() => handleNudge(-1.0)}
-                      className="py-1 rounded-md bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 hover:border-[#20808D] text-[10px] font-semibold flex items-center justify-center cursor-pointer"
+                      className="py-1 rounded-full bg-ws-surface-lowest dark:bg-neutral-800 border border-ws-outline-variant dark:border-neutral-700 hover:border-ws-primary text-[10px] font-medium flex items-center justify-center cursor-pointer"
                       title="Cofnij 1s"
                     >
                       <ChevronsLeft className="w-3 h-3" />
@@ -1098,7 +1096,7 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
                     <button
                       type="button"
                       onClick={() => handleNudge(-0.2)}
-                      className="py-1 rounded-md bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 hover:border-[#20808D] text-[10px] font-semibold flex items-center justify-center cursor-pointer"
+                      className="py-1 rounded-full bg-ws-surface-lowest dark:bg-neutral-800 border border-ws-outline-variant dark:border-neutral-700 hover:border-ws-primary text-[10px] font-medium flex items-center justify-center cursor-pointer"
                       title="Cofnij 0.2s"
                     >
                       -0.2s
@@ -1106,7 +1104,7 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
                     <button
                       type="button"
                       onClick={() => handleNudge(-0.04)}
-                      className="py-1 rounded-md bg-[#20808D]/10 border border-[#20808D]/40 hover:bg-[#20808D]/20 text-[10px] font-bold text-[#20808D] dark:text-[#2AB3C6] flex items-center justify-center cursor-pointer"
+                      className="py-1 rounded-full bg-ws-primary-container dark:bg-[#005BBF]/25 border border-ws-primary/30 hover:bg-ws-surface-high text-[10px] font-semibold text-ws-on-primary-container dark:text-blue-200 flex items-center justify-center cursor-pointer"
                       title="Poprzednia klatka (-0.04s)"
                     >
                       <ChevronLeft className="w-3 h-3" />
@@ -1115,7 +1113,7 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
                     <button
                       type="button"
                       onClick={() => handleNudge(0.04)}
-                      className="py-1 rounded-md bg-[#20808D]/10 border border-[#20808D]/40 hover:bg-[#20808D]/20 text-[10px] font-bold text-[#20808D] dark:text-[#2AB3C6] flex items-center justify-center cursor-pointer"
+                      className="py-1 rounded-full bg-ws-primary-container dark:bg-[#005BBF]/25 border border-ws-primary/30 hover:bg-ws-surface-high text-[10px] font-semibold text-ws-on-primary-container dark:text-blue-200 flex items-center justify-center cursor-pointer"
                       title="Następna klatka (+0.04s)"
                     >
                       <span>1 kl</span>
@@ -1124,7 +1122,7 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
                     <button
                       type="button"
                       onClick={() => handleNudge(0.2)}
-                      className="py-1 rounded-md bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 hover:border-[#20808D] text-[10px] font-semibold flex items-center justify-center cursor-pointer"
+                      className="py-1 rounded-full bg-ws-surface-lowest dark:bg-neutral-800 border border-ws-outline-variant dark:border-neutral-700 hover:border-ws-primary text-[10px] font-medium flex items-center justify-center cursor-pointer"
                       title="Do przodu 0.2s"
                     >
                       +0.2s
@@ -1132,7 +1130,7 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
                     <button
                       type="button"
                       onClick={() => handleNudge(1.0)}
-                      className="py-1 rounded-md bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 hover:border-[#20808D] text-[10px] font-semibold flex items-center justify-center cursor-pointer"
+                      className="py-1 rounded-full bg-ws-surface-lowest dark:bg-neutral-800 border border-ws-outline-variant dark:border-neutral-700 hover:border-ws-primary text-[10px] font-medium flex items-center justify-center cursor-pointer"
                       title="Do przodu 1s"
                     >
                       <span>1s</span>
@@ -1144,7 +1142,7 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
 
               {/* Automatycznie nadany opis zdjęcia (edytowalny) */}
               <div>
-                <label className="block text-[10px] font-semibold text-neutral-400 mb-0.5">
+                <label className="block text-[11px] font-medium text-ws-on-surface-variant mb-1">
                   Automatyczny opis zdjęcia w protokole
                 </label>
                 <textarea
@@ -1153,12 +1151,12 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
                   onChange={(e) =>
                     handleUpdateTopicCaption(activeTopic.id, e.target.value)
                   }
-                  className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-800 dark:text-neutral-100 outline-none focus:border-[#20808D] resize-none"
+                  className="w-full px-3 py-2 text-xs rounded-xl border border-ws-outline-variant dark:border-neutral-700 bg-ws-surface-lowest dark:bg-neutral-900 text-ws-on-surface dark:text-neutral-100 outline-none focus:border-ws-primary focus:ring-1 focus:ring-ws-primary resize-none"
                 />
               </div>
 
               {!hasActiveProtocol && (
-                <div className="p-2 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-[10px] text-amber-800 dark:text-amber-300 leading-snug">
+                <div className="p-2.5 rounded-xl bg-ws-warning-container dark:bg-amber-950/30 border border-ws-warning/25 dark:border-amber-800/60 text-[11px] text-ws-on-warning-container dark:text-amber-300 leading-snug">
                   Najpierw wygeneruj protokół w lewym panelu, aby zdjęcia trafiały prosto do jego
                   galerii A4.
                 </div>
@@ -1169,10 +1167,10 @@ export const VideoFramePickerPanel: React.FC<VideoFramePickerPanelProps> = ({
                 type="button"
                 onClick={handleApproveCurrentForTopic}
                 disabled={isApproving}
-                className={`w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+                className={`w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-full text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${
                   isTopicApproved(activeTopic.id)
-                    ? "bg-emerald-600 hover:bg-emerald-700 text-white"
-                    : "bg-[#20808D] hover:bg-[#1a6b76] text-white"
+                    ? "bg-ws-success hover:bg-[#0D652D] text-white"
+                    : "bg-ws-primary hover:bg-[#004A9F] text-white"
                 }`}
               >
                 {isApproving ? (

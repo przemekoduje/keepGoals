@@ -5,7 +5,7 @@ export interface InspectionProtocolMeta {
   id: InspectionProtocolType;
   label: string;
   shortLabel: string;
-  cycle: "roczny" | "5-letni";
+  cycle: "roczny" | "5-letni" | "jednorazowy";
   legalBasis: string;
   licenseLabel: string;
   licensePlaceholder: string;
@@ -104,6 +104,21 @@ export const INSPECTION_PROTOCOL_LIST: InspectionProtocolMeta[] = [
       "doświadczonym inżynierem elektrykiem / pomiarowcem SEP G1 (E+D) prowadzącym 5-letnie badanie instalacji elektrycznej i piorunochronnej (art. 62 ust. 1 pkt 2 PB, PN-HD 60364-6)",
     liveFocusHints:
       "Zwracaj uwagę na rozdzielnice (opisy, schematy, zabezpieczenia, SPD, przegrzania), stan przewodów i osprzętu, wyłączniki RCD, połączenia wyrównawcze, strefy w łazienkach oraz instalację odgromową/uziemienie. Jeśli inspektor dyktuje wyniki pomiarów (Riso, Zs, RCD, RE), zapisuj je precyzyjnie w notatkach i nigdy nie wymyślaj własnych liczb.",
+  },
+  {
+    id: "apartment_handover_inspection",
+    label: "Odbiór / przegląd techniczny mieszkania",
+    shortLabel: "Odbiór mieszkania",
+    cycle: "jednorazowy",
+    legalBasis: "Odbiór lokalu + walory położenia + szkic oferty sprzedaży",
+    licenseLabel: "Inspektor / Doradca ds. nieruchomości",
+    licensePlaceholder: "np. Inspektor odbiorów / Licencja pośrednika nr ...",
+    inspectorPlaceholder: "Imię i nazwisko inspektora / doradcy",
+    hasDeviceField: false,
+    livePersona:
+      "doświadczonym inżynierem odbiorów technicznych mieszkań oraz doradcą ds. nieruchomości, który podczas oględzin ocenia zarówno stan techniczny lokalu, jak i jego atuty sprzedażowe",
+    liveFocusHints:
+      "Omawiaj kolejno układ pomieszczeń, doświetlenie i ekspozycję okien, ściany i tynki, podłogi i wylewki, stolarkę okienną i drzwiową, instalację elektryczną i wod-kan/CO, wentylację, kuchnię, łazienkę, balkon oraz budynek i okolicę. Rób zdjęcia kluczowych pomieszczeń (salon, kuchnia, łazienka, widok z okna/balkonu) oraz ewentualnych usterek — posłużą od razu do protokołu odbioru i gotowej oferty sprzedaży.",
   },
 ];
 
@@ -379,6 +394,78 @@ const CHECKLISTS_BY_PROTOCOL: Record<InspectionProtocolType, LiveChecklistItemPa
       id: "lightning_earthing",
       section: "Odgromówka i uziemienie (RE)",
       label: "Zwody, przewody odprowadzające, złącza kontrolne, rezystancja uziemienia",
+      status: "pending",
+      notes: "",
+    },
+  ],
+  apartment_handover_inspection: [
+    {
+      id: "apt_layout_light",
+      section: "Układ i parametry lokalu",
+      label: "Metraż, liczba pokoi, piętro, winda, wysokość, ekspozycja i doświetlenie",
+      status: "pending",
+      notes: "",
+    },
+    {
+      id: "apt_walls_plaster",
+      section: "Ściany, tynki i sufity",
+      label: "Równość tynków, kąty, rysy, pęknięcia, zacieki, stan malowania",
+      status: "pending",
+      notes: "",
+    },
+    {
+      id: "apt_floors",
+      section: "Podłogi i wylewki",
+      label: "Panele, parkiet, płytki lub wylewki, poziomy, dylatacje i listwy",
+      status: "pending",
+      notes: "",
+    },
+    {
+      id: "apt_windows_doors",
+      section: "Okna, parapety i drzwi",
+      label: "Szczelność i regulacja okien, rysy na szybach, parapety, drzwi wejściowe i wewn.",
+      status: "pending",
+      notes: "",
+    },
+    {
+      id: "apt_electrical",
+      section: "Instalacja elektryczna",
+      label: "Rozdzielnica, RCD, obwody, gniazda, oświetlenie, internet/TV",
+      status: "pending",
+      notes: "",
+    },
+    {
+      id: "apt_plumbing_heating",
+      section: "Wod-kan, CO i wentylacja",
+      label: "Piony, grzejniki, ciepła woda, ciąg wentylacyjny, brak wilgoci i mostków",
+      status: "pending",
+      notes: "",
+    },
+    {
+      id: "apt_kitchen_bath",
+      section: "Kuchnia i łazienka",
+      label: "Zabudowa, AGD, armatura, płytki, silikony, odpływy i szczelność",
+      status: "pending",
+      notes: "",
+    },
+    {
+      id: "apt_balcony_extras",
+      section: "Balkon i przynależności",
+      label: "Balkon/loggia, balustrada, widok z okna, piwnica, komórka, miejsce postojowe",
+      status: "pending",
+      notes: "",
+    },
+    {
+      id: "apt_meters_keys",
+      section: "Liczniki, klucze i opłaty",
+      label: "Stany liczników, komplety kluczy/pilotów, czynsz, forma własności / KW",
+      status: "pending",
+      notes: "",
+    },
+    {
+      id: "apt_sales_highlights",
+      section: "Atuty sprzedażowe i okolica",
+      label: "Kluczowe wyróżniki mieszkania i lokalizacji do oferty sprzedaży (AgentOS)",
       status: "pending",
       notes: "",
     },

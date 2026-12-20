@@ -4,8 +4,55 @@
 
 @layer base {
   body, #root {
-    background-color: #F7F7F7;
-    color: #143109;
+    background-color: #F4F6FA;
+    color: #191C23;
     min-height: 100vh;
+    font-family: "Commissioner", Inter, ui-sans-serif, system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+/* Sprężysta animacja menu bocznego (fizyka tłumionej sprężyny z bezpiecznym fallbackiem) */
+.sidebar-spring-open {
+  transition-property: width, box-shadow;
+  transition-duration: 540ms;
+  transition-timing-function: cubic-bezier(0.34, 1.56, 0.64, 1);
+  transition-timing-function: linear(
+    0, 0.0602, 0.2027, 0.3805, 0.5606, 0.7219, 0.8535, 0.9519,
+    1.0186, 1.0581, 1.0763, 1.0791, 1.0720, 1.0595, 1.0451, 1.0311,
+    1.0189, 1.0092, 1.0021, 0.9974, 0.9948, 0.9938, 0.9938, 0.9945, 1
+  );
+}
+
+.sidebar-spring-close {
+  transition-property: width, box-shadow;
+  transition-duration: 340ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sidebar-label-open {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  transition:
+    opacity 220ms ease-out 60ms,
+    transform 460ms cubic-bezier(0.34, 1.48, 0.64, 1) 40ms;
+}
+
+.sidebar-label-closed {
+  opacity: 0;
+  transform: translate3d(-8px, 0, 0);
+  pointer-events: none;
+  transition:
+    opacity 130ms ease-in 0ms,
+    transform 200ms ease-in 0ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-spring-open,
+  .sidebar-spring-close,
+  .sidebar-label-open,
+  .sidebar-label-closed {
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
   }
 }
