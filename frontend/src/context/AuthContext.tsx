@@ -5,6 +5,7 @@ import {
   GoogleAuthProvider,
   FacebookAuthProvider,
   TwitterAuthProvider,
+  OAuthProvider,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   updateProfile,
@@ -13,11 +14,18 @@ import {
 import type { User } from "firebase/auth";
 import { auth, isDemoMode, setDemoCurrentUser } from "../config/firebase";
 
+export const SOCIAL_AUTH_CONFIG = {
+  google: true,
+  facebook: import.meta.env.VITE_ENABLE_FACEBOOK_AUTH === "true",
+  linkedin: import.meta.env.VITE_ENABLE_LINKEDIN_AUTH === "true",
+};
+
 interface AuthContextType {
   user: User | null;
   loading: boolean;
   loginWithGoogle: () => Promise<void>;
   loginWithFacebook: () => Promise<void>;
+  loginWithLinkedIn: () => Promise<void>;
   loginWithTwitter: () => Promise<void>;
   loginWithEmail: (email: string, pass: string) => Promise<void>;
   signUpWithEmail: (email: string, pass: string, name?: string) => Promise<void>;
@@ -76,12 +84,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const loginWithGoogle = async () => {
     if (isDemoMode) return handleDemoLogin("Google");
     const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: "select_account" });
     await signInWithPopup(auth, provider);
   };
 
   const loginWithFacebook = async () => {
     if (isDemoMode) return handleDemoLogin("Facebook");
     const provider = new FacebookAuthProvider();
+    provider.addScope("email");
+    provider.addScope("public_profile");
+    await signInWithPopup(auth, provider);
+  };
+
+  const loginWithLinkedIn = async () => {
+    if (isDemoMode) return handleDemoLogin("LinkedIn");
+    const provider = new OAuthProvider("oidc.linkedin");
+    provider.addScope("openid");
+    provider.addScope("profile");
+    provider.addScope("email");
     await signInWithPopup(auth, provider);
   };
 
@@ -115,7 +135,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   return (
-    <AuthContext.Provider value={{ user, loading, loginWithGoogle, loginWithFacebook, loginWithTwitter, loginWithEmail, signUpWithEmail, logout }}>
+    <AuthContext.Provider value={{ user, loading, loginWithGoogle, loginWithFacebook, loginWithLinkedIn, loginWithTwitter, loginWithEmail, signUpWithEmail, logout }}>
       {children}
     </AuthContext.Provider>
   );
