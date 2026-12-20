@@ -16,7 +16,7 @@ import { auth, isDemoMode, setDemoCurrentUser } from "../config/firebase";
 
 export const SOCIAL_AUTH_CONFIG = {
   google: true,
-  facebook: import.meta.env.VITE_ENABLE_FACEBOOK_AUTH === "true",
+  facebook: true,
   linkedin: import.meta.env.VITE_ENABLE_LINKEDIN_AUTH === "true",
 };
 
