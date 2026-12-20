@@ -12,6 +12,7 @@ import { Delegated } from "./pages/Delegated";
 import { SharedNoteView } from "./pages/SharedNoteView";
 import { ProtectedRoute } from "./components/ProtectedRoute";
 import { MainLayout } from "./layouts/MainLayout";
+import { CookieNotice } from "./components/CookieNotice";
 
 function App() {
   const basename = import.meta.env.BASE_URL.replace(/\/$/, "") || undefined;
@@ -39,6 +40,7 @@ function App() {
             </Route>
             <Route path="/shared/:shareToken" element={<SharedNoteView />} />
           </Routes>
+          <CookieNotice />
         </Router>
       </UserProfilesProvider>
     </AuthProvider>

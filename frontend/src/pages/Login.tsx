@@ -262,7 +262,7 @@ export const Login: React.FC = () => {
           </div>
         )}
 
-        <div className="w-full mt-6 pt-4 border-t border-slate-100 dark:border-slate-700/70">
+        <div className="w-full mt-6 pt-4 border-t border-slate-100 dark:border-slate-700/70 flex flex-col items-center gap-2">
           <a
             href="https://przemokoduje.com"
             className="inline-flex items-center justify-center gap-1.5 text-xs font-medium text-slate-500 hover:text-[#005BBF] dark:text-slate-400 dark:hover:text-white transition-colors"
@@ -270,6 +270,25 @@ export const Login: React.FC = () => {
             <span>←</span>
             <span>Wróć na przemokoduje.com</span>
           </a>
+          <div className="flex items-center justify-center gap-2 text-[11px] text-slate-400 dark:text-slate-500">
+            <a
+              href="https://przemokoduje.com/privacy.html#cookies"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hover:text-[#005BBF] dark:hover:text-slate-300 transition-colors"
+            >
+              Polityka prywatności i cookies
+            </a>
+            <span aria-hidden="true">·</span>
+            <a
+              href="https://przemokoduje.com/data-deletion.html"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hover:text-[#005BBF] dark:hover:text-slate-300 transition-colors"
+            >
+              Usunięcie danych
+            </a>
+          </div>
         </div>
       </div>
     </div>
