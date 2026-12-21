@@ -3,6 +3,7 @@ import { auth } from "../config/firebase";
 import { useAuth } from "../context/AuthContext";
 import {
   Activity,
+  AlertTriangle,
   Ban,
   Calendar,
   CheckCircle2,
@@ -12,7 +13,9 @@ import {
   Search,
   ShieldAlert,
   ShieldCheck,
+  Trash2,
   Users,
+  X,
 } from "lucide-react";
 
 const API_URL = import.meta.env.VITE_API_URL || "";
@@ -104,6 +107,12 @@ export const Admin: React.FC = () => {
   const [imageDailyLimit, setImageDailyLimit] = useState(5);
   const [liveDailyLimit, setLiveDailyLimit] = useState(6);
   const [blockingUid, setBlockingUid] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<
+    (AdminUserRecord & { callsCount: number }) | null
+  >(null);
+  const [deleteUsageLogs, setDeleteUsageLogs] = useState(true);
+  const [deletingUid, setDeletingUid] = useState<string | null>(null);
+  const [actionBanner, setActionBanner] = useState<string | null>(null);
   const [checkedAt, setCheckedAt] = useState<string>("");
 
   const fetchStats = useCallback(async () => {
@@ -192,6 +201,60 @@ export const Admin: React.FC = () => {
       alert(err instanceof Error ? err.message : "Błąd blokady konta");
     } finally {
       setBlockingUid(null);
+    }
+  };
+
+  const handleConfirmDeleteUser = async () => {
+    if (!deleteTarget) return;
+    setDeletingUid(deleteTarget.uid);
+    setActionBanner(null);
+    try {
+      const params = new URLSearchParams({
+        delete_usage_logs: String(deleteUsageLogs),
+      });
+      if (deleteTarget.email) params.set("email", deleteTarget.email);
+      const res = await authedFetch(
+        `/api/v1/admin/users/${encodeURIComponent(deleteTarget.uid)}?${params.toString()}`,
+        { method: "DELETE" }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.detail?.message || `Nie udało się usunąć użytkownika (${res.status}).`);
+      }
+
+      const deletedUid = deleteTarget.uid;
+      const deletedEmail = deleteTarget.email.toLowerCase();
+      setStats((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          users: prev.users.filter(
+            (u) => u.uid !== deletedUid && u.email.toLowerCase() !== deletedEmail
+          ),
+          usage: deleteUsageLogs
+            ? prev.usage.filter(
+                (log) =>
+                  log.uid !== deletedUid &&
+                  (log.user_email || "").toLowerCase() !== deletedEmail
+              )
+            : prev.usage,
+        };
+      });
+      if (selectedEmail && selectedEmail.toLowerCase() === deletedEmail) {
+        setSelectedEmail(null);
+      }
+      setActionBanner(
+        `Usunięto konto ${deleteTarget.email} (Firebase Auth: ${
+          data.auth_deleted ? "tak" : "brak konta"
+        }, dokumenty Firestore: ${data.firestore_docs_deleted ?? 0}, logi AI: ${
+          data.usage_logs_deleted ?? 0
+        }).`
+      );
+      setDeleteTarget(null);
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : "Błąd podczas usuwania użytkownika");
+    } finally {
+      setDeletingUid(null);
     }
   };
 
@@ -670,6 +733,19 @@ export const Admin: React.FC = () => {
 
         {/* Users Table */}
         <div className="rounded-3xl bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 p-5 sm:p-6 space-y-4">
+          {actionBanner && (
+            <div className="flex items-center justify-between gap-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-4 py-3 text-xs font-medium text-emerald-800 dark:text-emerald-200">
+              <span>{actionBanner}</span>
+              <button
+                type="button"
+                onClick={() => setActionBanner(null)}
+                className="text-emerald-700 dark:text-emerald-300 hover:opacity-75 cursor-pointer"
+                aria-label="Zamknij komunikat"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h3 className="font-semibold text-base text-slate-900 dark:text-white">
               Konta użytkowników i zużycie AI ({userRows.length})
@@ -746,7 +822,7 @@ export const Admin: React.FC = () => {
                   <th className="py-2.5 px-3 font-semibold">Tokeny</th>
                   <th className="py-2.5 px-3 font-semibold text-right">Suma (PLN)</th>
                   <th className="py-2.5 px-3 font-semibold text-right">Suma (USD)</th>
-                  <th className="py-2.5 pl-3 font-semibold text-right">Dostęp AI</th>
+                  <th className="py-2.5 pl-3 font-semibold text-right">Akcje</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-700/70">
@@ -801,28 +877,43 @@ export const Admin: React.FC = () => {
                             ADMIN
                           </span>
                         ) : (
-                          <button
-                            type="button"
-                            disabled={blockingUid === u.uid}
-                            onClick={() => handleToggleUserBlock(u)}
-                            className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-semibold cursor-pointer ${
-                              u.ai_blocked
-                                ? "bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
-                                : "bg-rose-50 text-rose-700 hover:bg-rose-100"
-                            }`}
-                          >
-                            {u.ai_blocked ? (
-                              <>
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                                <span>Odblokuj AI</span>
-                              </>
-                            ) : (
-                              <>
-                                <Ban className="w-3.5 h-3.5" />
-                                <span>Zablokuj AI</span>
-                              </>
-                            )}
-                          </button>
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              disabled={blockingUid === u.uid || deletingUid === u.uid}
+                              onClick={() => handleToggleUserBlock(u)}
+                              className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-semibold cursor-pointer ${
+                                u.ai_blocked
+                                  ? "bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                                  : "bg-amber-50 text-amber-800 hover:bg-amber-100"
+                              }`}
+                            >
+                              {u.ai_blocked ? (
+                                <>
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  <span>Odblokuj AI</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Ban className="w-3.5 h-3.5" />
+                                  <span>Zablokuj AI</span>
+                                </>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deletingUid === u.uid}
+                              onClick={() => {
+                                setDeleteUsageLogs(true);
+                                setDeleteTarget(u);
+                              }}
+                              title="Trwale usuń użytkownika i jego dane"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-rose-50 text-rose-700 hover:bg-rose-100 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Usuń</span>
+                            </button>
+                          </div>
                         )}
                       </td>
                     </tr>
@@ -833,6 +924,83 @@ export const Admin: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Delete User Confirmation Modal */}
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4"
+          onClick={() => {
+            if (!deletingUid) setDeleteTarget(null);
+          }}
+        >
+          <div
+            className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-2xl p-6 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <span className="w-10 h-10 rounded-2xl bg-rose-100 dark:bg-rose-950/60 text-rose-600 inline-flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </span>
+              <div className="space-y-1">
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  Trwale usunąć konto użytkownika?
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Tej operacji nie można cofnąć. Zostanie usunięte konto logowania w Firebase Auth
+                  oraz wszystkie dane użytkownika w KeepGoals.
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 p-3.5 text-xs space-y-1">
+              <div className="font-semibold text-slate-900 dark:text-white break-all">
+                {deleteTarget.email}
+              </div>
+              {deleteTarget.full_name && (
+                <div className="text-slate-500">{deleteTarget.full_name}</div>
+              )}
+              <div className="text-slate-500 pt-1">
+                Notatki: <strong>{deleteTarget.notes_count}</strong> • Projekty:{" "}
+                <strong>{deleteTarget.projects_count}</strong> • Zapytania AI:{" "}
+                <strong>{deleteTarget.callsCount}</strong>
+              </div>
+            </div>
+
+            <label className="flex items-start gap-2.5 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={deleteUsageLogs}
+                onChange={(e) => setDeleteUsageLogs(e.target.checked)}
+                className="mt-0.5 rounded border-slate-300 text-rose-600 focus:ring-rose-500"
+              />
+              <span>
+                Usuń również historię logów kosztów AI tego użytkownika (<code>api_usage</code>),
+                aby zniknął całkowicie z zestawienia.
+              </span>
+            </label>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={Boolean(deletingUid)}
+                onClick={() => setDeleteTarget(null)}
+                className="px-4 py-2 rounded-full text-xs font-semibold bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-200 cursor-pointer"
+              >
+                Anuluj
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(deletingUid)}
+                onClick={handleConfirmDeleteUser}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-60 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{deletingUid ? "Usuwanie..." : "Tak, usuń trwale konto"}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

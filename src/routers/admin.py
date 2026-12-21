@@ -252,3 +252,166 @@ def set_user_ai_block(
         merge=True,
     )
     return {"success": True, "uid": target_uid, "ai_blocked": req.ai_blocked}
+
+
+def _delete_refs_in_batches(db, refs: List[Any]) -> int:
+    """Usuwa listę DocumentReference w paczkach po max 450 dokumentów."""
+    if not refs:
+        return 0
+    deleted = 0
+    for i in range(0, len(refs), 450):
+        batch = db.batch()
+        chunk = refs[i : i + 450]
+        for ref in chunk:
+            batch.delete(ref)
+        batch.commit()
+        deleted += len(chunk)
+    return deleted
+
+
+def _collect_doc_tree_refs(doc_ref) -> List[Any]:
+    """Zbiera referencje do wszystkich dokumentów w podkolekcjach danego dokumentu (bottom-up)."""
+    refs: List[Any] = []
+    try:
+        for subcol in doc_ref.collections():
+            for subdoc in subcol.stream():
+                refs.extend(_collect_doc_tree_refs(subdoc.reference))
+                refs.append(subdoc.reference)
+    except Exception as e:
+        print(f"[ADMIN DELETE] Błąd przeglądania podkolekcji {doc_ref.path}: {e}")
+    return refs
+
+
+@router.delete("/users/{target_uid}")
+def delete_user_account(
+    target_uid: str,
+    delete_usage_logs: bool = True,
+    email: Optional[str] = None,
+    admin_user: dict = Depends(_require_admin),
+    db=Depends(get_db),
+):
+    """
+    Trwale usuwa konto użytkownika KeepGoals:
+    1. Konto w Firebase Authentication (jeśli istnieje),
+    2. Dokument users/{uid} oraz wszystkie jego podkolekcje (notes, sources, delegations,
+       generated_documents, projects, goals, settings, source_templates),
+    3. Członkostwo w kolekcji teams (oraz puste zespoły, których użytkownik był właścicielem),
+    4. Opcjonalnie logi kosztów AI w api_usage (domyślnie True) i dzisiejszy licznik ai_usage_daily.
+    """
+    if target_uid == admin_user.get("uid"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"error_code": "CANNOT_DELETE_SELF", "message": "Nie możesz usunąć własnego konta administratora."},
+        )
+
+    resolved_email = (email or "").strip().lower()
+    auth_user_exists = False
+
+    # 1. Sprawdź użytkownika w Firebase Auth
+    try:
+        fb_user = fb_auth.get_user(target_uid)
+        auth_user_exists = True
+        if fb_user.email:
+            resolved_email = fb_user.email.strip().lower()
+    except fb_auth.UserNotFoundError:
+        auth_user_exists = False
+    except Exception as e:
+        print(f"[ADMIN DELETE] Ostrzeżenie przy pobieraniu usera z Auth ({target_uid}): {e}")
+
+    # 2. Sprawdź e-mail również w Firestore users/{target_uid}
+    user_doc_ref = db.collection("users").document(target_uid)
+    user_doc_exists = False
+    try:
+        snap = user_doc_ref.get()
+        if getattr(snap, "exists", False):
+            user_doc_exists = True
+            doc_email = ((snap.to_dict() or {}).get("email") or "").strip().lower()
+            if doc_email and not resolved_email:
+                resolved_email = doc_email
+    except Exception as e:
+        print(f"[ADMIN DELETE] Błąd odczytu users/{target_uid}: {e}")
+
+    # Ochrona kont administratorów
+    if resolved_email and is_admin_email(resolved_email):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"error_code": "CANNOT_DELETE_ADMIN", "message": "Nie można usunąć konta administratora."},
+        )
+
+    # 3. Usuń z Firebase Authentication
+    auth_deleted = False
+    if auth_user_exists:
+        try:
+            fb_auth.delete_user(target_uid)
+            auth_deleted = True
+        except fb_auth.UserNotFoundError:
+            auth_deleted = False
+        except Exception as e:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail={"error_code": "AUTH_DELETE_FAILED", "message": f"Błąd usuwania konta z Firebase Auth: {e}"},
+            )
+
+    # 4. Rekurencyjnie usuń dokument users/{target_uid} i wszystkie jego podkolekcje
+    refs_to_delete = _collect_doc_tree_refs(user_doc_ref)
+    if user_doc_exists or refs_to_delete:
+        refs_to_delete.append(user_doc_ref)
+    firestore_docs_deleted = _delete_refs_in_batches(db, refs_to_delete)
+
+    # 5. Wyczyść członkostwa w zespołach (teams)
+    teams_updated = 0
+    try:
+        for tdoc in db.collection("teams").stream():
+            tdata = tdoc.to_dict() or {}
+            owner_id = tdata.get("owner_id")
+            members = list(tdata.get("member_ids") or [])
+            identifiers = {x for x in (target_uid, resolved_email) if x}
+            new_members = [m for m in members if str(m).strip().lower() not in identifiers and m != target_uid]
+
+            if owner_id == target_uid:
+                if not new_members:
+                    tdoc.reference.delete()
+                else:
+                    tdoc.reference.update({"member_ids": new_members})
+                teams_updated += 1
+            elif len(new_members) != len(members):
+                tdoc.reference.update({"member_ids": new_members})
+                teams_updated += 1
+    except Exception as e:
+        print(f"[ADMIN DELETE] Błąd czyszczenia zespołów dla {target_uid}: {e}")
+
+    # 6. Usuń dzisiejszy licznik AI Guard oraz opcjonalnie logi api_usage
+    usage_logs_deleted = 0
+    try:
+        today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+        db.collection("ai_usage_daily").document(today).collection("users").document(target_uid).delete()
+    except Exception:
+        pass
+
+    if delete_usage_logs:
+        try:
+            usage_refs: Dict[str, Any] = {}
+            for doc in db.collection("api_usage").where("uid", "==", target_uid).stream():
+                usage_refs[doc.id] = doc.reference
+            if resolved_email:
+                for doc in db.collection("api_usage").where("user_email", "==", resolved_email).stream():
+                    usage_refs[doc.id] = doc.reference
+            usage_logs_deleted = _delete_refs_in_batches(db, list(usage_refs.values()))
+        except Exception as e:
+            print(f"[ADMIN DELETE] Błąd usuwania logów api_usage dla {target_uid}: {e}")
+
+    print(
+        f"[ADMIN DELETE] Admin {admin_user.get('email')} usunął użytkownika uid={target_uid} "
+        f"email={resolved_email} (auth={auth_deleted}, fs_docs={firestore_docs_deleted}, "
+        f"usage_logs={usage_logs_deleted}, teams={teams_updated})"
+    )
+
+    return {
+        "success": True,
+        "uid": target_uid,
+        "email": resolved_email,
+        "auth_deleted": auth_deleted,
+        "firestore_docs_deleted": firestore_docs_deleted,
+        "usage_logs_deleted": usage_logs_deleted,
+        "teams_updated": teams_updated,
+    }
