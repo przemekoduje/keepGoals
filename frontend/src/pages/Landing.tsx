@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 import { trackEvent } from "../utils/analytics";
 import {
@@ -13,10 +13,107 @@ import {
 } from "lucide-react";
 
 export const Landing: React.FC = () => {
+  const headerRef = useRef<HTMLElement | null>(null);
+  const featuresRef = useRef<HTMLElement | null>(null);
+  const mainRef = useRef<HTMLElement | null>(null);
+  const scrollRafRef = useRef<number | null>(null);
+
+  const resetOverscrollTransform = () => {
+    if (mainRef.current) {
+      mainRef.current.style.transform = "";
+    }
+  };
+
+  const cancelSpringScroll = () => {
+    if (scrollRafRef.current !== null) {
+      cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
+    }
+    resetOverscrollTransform();
+  };
+
+  useEffect(() => {
+    const onUserInterrupt = () => cancelSpringScroll();
+    window.addEventListener("wheel", onUserInterrupt, { passive: true });
+    window.addEventListener("touchstart", onUserInterrupt, { passive: true });
+    return () => {
+      cancelSpringScroll();
+      window.removeEventListener("wheel", onUserInterrupt);
+      window.removeEventListener("touchstart", onUserInterrupt);
+    };
+  }, []);
+
+  const handleSpringScrollToFeatures = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    e.preventDefault();
+    const targetEl = featuresRef.current;
+    if (!targetEl) return;
+
+    cancelSpringScroll();
+
+    // Wyrównaj górną krawędź sekcji #funkcje dokładnie do dolnej krawędzi paska nagłówka
+    const headerBottom = headerRef.current?.getBoundingClientRect().bottom ?? 64;
+    const desiredTarget = Math.round(window.scrollY + targetEl.getBoundingClientRect().top - headerBottom);
+    const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+    const targetY = Math.min(Math.max(0, desiredTarget), maxScroll);
+
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      window.scrollTo({ top: targetY, behavior: "auto" });
+      return;
+    }
+
+    // Fizyka tłumionej sprężyny (wyraźne, miękkie przeregulowanie i powrót na idealną pozycję)
+    let position = window.scrollY;
+    let velocity = 0;
+    const stiffness = 165;
+    const damping = 14.5;
+    let lastTime = performance.now();
+
+    const step = (now: number) => {
+      const dt = Math.min((now - lastTime) / 1000, 0.032);
+      lastTime = now;
+
+      const displacement = position - targetY;
+      const springForce = -stiffness * displacement;
+      const dampingForce = -damping * velocity;
+      const acceleration = springForce + dampingForce;
+
+      velocity += acceleration * dt;
+      position += velocity * dt;
+
+      const clampedPos = Math.min(Math.max(0, position), maxScroll);
+      window.scrollTo({ top: clampedPos, behavior: "instant" as ScrollBehavior });
+
+      // Jeśli przeregulowanie wychodzi poza maxScroll na wysokim ekranie, przenosimy je płynnie na translateY
+      if (mainRef.current) {
+        const overflow = position - clampedPos;
+        if (Math.abs(overflow) > 0.25) {
+          const elasticShift = Math.max(-32, Math.min(32, -overflow * 0.55));
+          mainRef.current.style.transform = `translate3d(0, ${elasticShift.toFixed(2)}px, 0)`;
+        } else {
+          mainRef.current.style.transform = "";
+        }
+      }
+
+      if (Math.abs(displacement) < 0.4 && Math.abs(velocity) < 4) {
+        window.scrollTo({ top: targetY, behavior: "instant" as ScrollBehavior });
+        resetOverscrollTransform();
+        scrollRafRef.current = null;
+        return;
+      }
+
+      scrollRafRef.current = requestAnimationFrame(step);
+    };
+
+    scrollRafRef.current = requestAnimationFrame(step);
+  };
+
   return (
-    <div className="min-h-screen bg-[#F4F6FA] text-[#191C23] font-sans antialiased flex flex-col">
+    <div className="min-h-screen bg-[#F4F6FA] text-[#191C23] font-sans antialiased flex flex-col overflow-x-clip">
       {/* Sticky Top Navigation */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/75">
+      <header
+        ref={headerRef}
+        className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/75"
+      >
         <div className="max-w-6xl mx-auto px-5 sm:px-8 h-16 flex items-center justify-between gap-4">
           <div className="flex items-center gap-4">
             <Link to="/" className="inline-flex items-center gap-2.5 text-[#0B0D11] no-underline">
@@ -61,7 +158,7 @@ export const Landing: React.FC = () => {
         </div>
       </header>
 
-      <main className="flex-1">
+      <main ref={mainRef} className="flex-1 will-change-transform">
         {/* Hero Section */}
         <section className="max-w-6xl mx-auto px-5 sm:px-8 pt-12 sm:pt-16 pb-14">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-start">
@@ -85,7 +182,8 @@ export const Landing: React.FC = () => {
                 </Link>
                 <a
                   href="#funkcje"
-                  className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-full bg-white hover:bg-slate-50 text-slate-700 font-semibold text-sm sm:text-base border border-slate-200 transition-colors"
+                  onClick={handleSpringScrollToFeatures}
+                  className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-full bg-white hover:bg-slate-50 text-slate-700 font-semibold text-sm sm:text-base border border-slate-200 transition-colors cursor-pointer"
                 >
                   <span>Zobacz jak działa</span>
                 </a>
@@ -194,8 +292,15 @@ export const Landing: React.FC = () => {
           </div>
         </section>
 
-        {/* Features Section */}
-        <section id="funkcje" className="bg-white border-y border-slate-200/75 py-16">
+        {/* Dolna część strony od #funkcje (min. 100vh - nagłówek, aby #funkcje zawsze mogło zrównać się z dolną krawędzią nagłówka) */}
+        <div className="min-h-[calc(100vh-4rem)] flex flex-col justify-between">
+          <div>
+            {/* Features Section */}
+            <section
+              id="funkcje"
+              ref={featuresRef}
+              className="scroll-mt-16 bg-white border-y border-slate-200/75 py-16"
+            >
           <div className="max-w-6xl mx-auto px-5 sm:px-8">
             <div className="max-w-2xl mb-10">
               <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#191C23]">
@@ -271,42 +376,44 @@ export const Landing: React.FC = () => {
             </Link>
           </div>
         </section>
-      </main>
-
-      {/* Footer */}
-      <footer className="border-t border-slate-200/75 bg-white py-6">
-        <div className="max-w-6xl mx-auto px-5 sm:px-8 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500">
-          <span>© 2026 KeepGoals · część ekosystemu przemokoduje.com</span>
-          <div className="flex items-center gap-4">
-            <a href="https://przemokoduje.com" className="hover:text-[#005BBF] transition-colors">
-              przemokoduje.com
-            </a>
-            <a
-              href="https://przemokoduje.com/privacy.html#cookies"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="hover:text-[#005BBF] transition-colors"
-            >
-              Polityka prywatności i cookies
-            </a>
-            <button
-              type="button"
-              onClick={() => window.dispatchEvent(new Event("pk:open-cookie-settings"))}
-              className="hover:text-[#005BBF] transition-colors cursor-pointer bg-transparent border-0 p-0 text-xs text-inherit"
-            >
-              Ustawienia cookies
-            </button>
-            <a
-              href="https://przemokoduje.com/data-deletion.html"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="hover:text-[#005BBF] transition-colors"
-            >
-              Usunięcie danych
-            </a>
           </div>
+
+          {/* Footer */}
+          <footer className="border-t border-slate-200/75 bg-white py-6">
+            <div className="max-w-6xl mx-auto px-5 sm:px-8 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500">
+              <span>© 2026 KeepGoals · część ekosystemu przemokoduje.com</span>
+              <div className="flex items-center gap-4">
+                <a href="https://przemokoduje.com" className="hover:text-[#005BBF] transition-colors">
+                  przemokoduje.com
+                </a>
+                <a
+                  href="https://przemokoduje.com/privacy.html#cookies"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="hover:text-[#005BBF] transition-colors"
+                >
+                  Polityka prywatności i cookies
+                </a>
+                <button
+                  type="button"
+                  onClick={() => window.dispatchEvent(new Event("pk:open-cookie-settings"))}
+                  className="hover:text-[#005BBF] transition-colors cursor-pointer bg-transparent border-0 p-0 text-xs text-inherit"
+                >
+                  Ustawienia cookies
+                </button>
+                <a
+                  href="https://przemokoduje.com/data-deletion.html"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="hover:text-[#005BBF] transition-colors"
+                >
+                  Usunięcie danych
+                </a>
+              </div>
+            </div>
+          </footer>
         </div>
-      </footer>
+      </main>
     </div>
   );
 };
