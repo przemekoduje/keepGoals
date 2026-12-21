@@ -8,6 +8,7 @@ import {
   OAuthProvider,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
+  sendEmailVerification,
   updateProfile,
   signOut
 } from "firebase/auth";
@@ -121,6 +122,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const userCred = await createUserWithEmailAndPassword(auth, email, pass);
     if (name && userCred.user) {
       await updateProfile(userCred.user, { displayName: name });
+    }
+    if (userCred.user && !userCred.user.emailVerified) {
+      sendEmailVerification(userCred.user).catch((err) => {
+        console.warn("Nie udało się wysłać e-maila weryfikacyjnego:", err);
+      });
     }
   };
 

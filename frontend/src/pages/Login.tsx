@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { useNavigate, Navigate } from "react-router-dom";
+import React, { useEffect, useState } from "react";
+import { useNavigate, Navigate, useSearchParams } from "react-router-dom";
 import { useAuth, SOCIAL_AUTH_CONFIG } from "../context/AuthContext";
 import { KeepGoalsLogo } from "../components/KeepGoalsLogo";
 import { isDemoMode } from "../config/firebase";
@@ -8,9 +8,16 @@ import { trackEvent } from "../utils/analytics";
 export const Login: React.FC = () => {
   const { user, loginWithGoogle, loginWithFacebook, loginWithLinkedIn, loginWithEmail, signUpWithEmail } = useAuth();
   const navigate = useNavigate();
-  
-  const [isRegistering, setIsRegistering] = useState(false);
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const [isRegistering, setIsRegistering] = useState(
+    () => searchParams.get("mode") === "register"
+  );
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setIsRegistering(searchParams.get("mode") === "register");
+  }, [searchParams]);
 
   // Form state
   const [displayName, setDisplayName] = useState("");
@@ -117,8 +124,12 @@ export const Login: React.FC = () => {
         <div className="flex w-full bg-slate-100 dark:bg-slate-900/60 p-1 rounded-xl mb-6">
           <button
             type="button"
-            onClick={() => { setIsRegistering(false); setError(null); }}
-            className={`flex-1 py-2 text-sm font-semibold rounded-lg transition-all ${
+            onClick={() => {
+              setIsRegistering(false);
+              setError(null);
+              setSearchParams({}, { replace: true });
+            }}
+            className={`flex-1 py-2 text-sm font-semibold rounded-lg transition-all cursor-pointer ${
               !isRegistering
                 ? "bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm"
                 : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
@@ -128,8 +139,12 @@ export const Login: React.FC = () => {
           </button>
           <button
             type="button"
-            onClick={() => { setIsRegistering(true); setError(null); }}
-            className={`flex-1 py-2 text-sm font-semibold rounded-lg transition-all ${
+            onClick={() => {
+              setIsRegistering(true);
+              setError(null);
+              setSearchParams({ mode: "register" }, { replace: true });
+            }}
+            className={`flex-1 py-2 text-sm font-semibold rounded-lg transition-all cursor-pointer ${
               isRegistering
                 ? "bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm"
                 : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"

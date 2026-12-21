@@ -3,12 +3,10 @@ import { Link } from "react-router-dom";
 import { trackEvent } from "../utils/analytics";
 import {
   ArrowRight,
-  CheckCircle2,
   ClipboardCheck,
   FolderKanban,
   Mic,
   Share2,
-  Sparkles,
   Target,
   Building2,
   Camera,
@@ -52,7 +50,7 @@ export const Landing: React.FC = () => {
               Zaloguj się
             </Link>
             <Link
-              to="/login"
+              to="/login?mode=register"
               onClick={() => trackEvent("landing_cta_click", { location: "header_start" })}
               className="inline-flex items-center gap-1.5 text-sm font-semibold text-white bg-[#143109] hover:bg-[#005BBF] px-4 py-2 rounded-full transition-colors shadow-xs"
             >
@@ -66,13 +64,8 @@ export const Landing: React.FC = () => {
       <main className="flex-1">
         {/* Hero Section */}
         <section className="max-w-6xl mx-auto px-5 sm:px-8 pt-12 sm:pt-16 pb-14">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-start">
             <div className="lg:col-span-6 space-y-6">
-              <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#E8F0FE] text-[#003A75] text-xs font-semibold tracking-wide">
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>NOTATKI AI · PRZEGLĄDY TECHNICZNE · PROJEKTY I CELE</span>
-              </div>
-
               <h1 className="text-3xl sm:text-5xl font-bold tracking-tight leading-[1.12] text-[#191C23]">
                 Zamień luźne notatki, głosówki i zdjęcia w gotowe protokoły i cele.
               </h1>
@@ -83,7 +76,7 @@ export const Landing: React.FC = () => {
 
               <div className="flex flex-wrap items-center gap-3 pt-1">
                 <Link
-                  to="/login"
+                  to="/login?mode=register"
                   onClick={() => trackEvent("landing_cta_click", { location: "hero" })}
                   className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-full bg-[#143109] hover:bg-[#005BBF] text-white font-semibold text-sm sm:text-base transition-colors shadow-sm"
                 >
@@ -96,17 +89,6 @@ export const Landing: React.FC = () => {
                 >
                   <span>Zobacz jak działa</span>
                 </a>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-slate-500 pt-1">
-                <span className="inline-flex items-center gap-1.5">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                  Szybkie logowanie Google / Facebook / E-mail
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                  Dostęp z komputera i telefonu
-                </span>
               </div>
             </div>
 
