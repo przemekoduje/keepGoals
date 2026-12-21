@@ -3,6 +3,7 @@ import { useNavigate, Navigate } from "react-router-dom";
 import { useAuth, SOCIAL_AUTH_CONFIG } from "../context/AuthContext";
 import { KeepGoalsLogo } from "../components/KeepGoalsLogo";
 import { isDemoMode } from "../config/firebase";
+import { trackEvent } from "../utils/analytics";
 
 export const Login: React.FC = () => {
   const { user, loginWithGoogle, loginWithFacebook, loginWithLinkedIn, loginWithEmail, signUpWithEmail } = useAuth();
@@ -26,6 +27,7 @@ export const Login: React.FC = () => {
     try {
       setError(null);
       await loginFn();
+      trackEvent("login", { method: providerName.toLowerCase() });
       navigate("/");
     } catch (err: any) {
       console.error(err);
@@ -72,8 +74,10 @@ export const Login: React.FC = () => {
     try {
       if (isRegistering) {
         await signUpWithEmail(email, password, displayName.trim() || undefined);
+        trackEvent("sign_up", { method: "email" });
       } else {
         await loginWithEmail(email, password);
+        trackEvent("login", { method: "email" });
       }
       navigate("/");
     } catch (err: any) {

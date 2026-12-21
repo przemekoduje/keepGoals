@@ -1,4 +1,5 @@
-import { BrowserRouter as Router, Routes, Route } from "react-router-dom";
+import { useEffect } from "react";
+import { BrowserRouter as Router, Routes, Route, useLocation } from "react-router-dom";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { UserProfilesProvider } from "./contexts/UserProfilesContext";
 import { Login } from "./pages/Login";
@@ -14,6 +15,15 @@ import { SharedNoteView } from "./pages/SharedNoteView";
 import { ProtectedRoute } from "./components/ProtectedRoute";
 import { MainLayout } from "./layouts/MainLayout";
 import { CookieNotice } from "./components/CookieNotice";
+import { trackPageView } from "./utils/analytics";
+
+function RouteAnalyticsTracker() {
+  const location = useLocation();
+  useEffect(() => {
+    trackPageView(`/keepgoals${location.pathname}${location.search}`, document.title);
+  }, [location.pathname, location.search]);
+  return null;
+}
 
 function HomeEntry() {
   const { user, loading } = useAuth();
@@ -45,6 +55,7 @@ function App() {
     <AuthProvider>
       <UserProfilesProvider>
         <Router basename={basename}>
+          <RouteAnalyticsTracker />
           <Routes>
             <Route path="/login" element={<Login />} />
             <Route path="/welcome" element={<Landing />} />

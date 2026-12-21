@@ -1,5 +1,6 @@
 import React from "react";
 import { Link } from "react-router-dom";
+import { trackEvent } from "../utils/analytics";
 import {
   ArrowRight,
   CheckCircle2,
@@ -45,12 +46,14 @@ export const Landing: React.FC = () => {
           <div className="flex items-center gap-2.5">
             <Link
               to="/login"
+              onClick={() => trackEvent("landing_cta_click", { location: "header_login" })}
               className="text-sm font-medium text-slate-600 hover:text-[#191C23] px-3.5 py-2 rounded-full transition-colors"
             >
               Zaloguj się
             </Link>
             <Link
               to="/login"
+              onClick={() => trackEvent("landing_cta_click", { location: "header_start" })}
               className="inline-flex items-center gap-1.5 text-sm font-semibold text-white bg-[#143109] hover:bg-[#005BBF] px-4 py-2 rounded-full transition-colors shadow-xs"
             >
               <span>Zacznij za darmo</span>
@@ -81,6 +84,7 @@ export const Landing: React.FC = () => {
               <div className="flex flex-wrap items-center gap-3 pt-1">
                 <Link
                   to="/login"
+                  onClick={() => trackEvent("landing_cta_click", { location: "hero" })}
                   className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-full bg-[#143109] hover:bg-[#005BBF] text-white font-semibold text-sm sm:text-base transition-colors shadow-sm"
                 >
                   <span>Załóż darmowe konto</span>
@@ -277,6 +281,7 @@ export const Landing: React.FC = () => {
             </div>
             <Link
               to="/login"
+              onClick={() => trackEvent("landing_cta_click", { location: "bottom" })}
               className="shrink-0 inline-flex items-center gap-2 px-7 py-3.5 rounded-full bg-white text-[#143109] hover:bg-slate-100 font-semibold text-sm sm:text-base transition-colors"
             >
               <span>Przejdź do logowania</span>
@@ -302,6 +307,13 @@ export const Landing: React.FC = () => {
             >
               Polityka prywatności i cookies
             </a>
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new Event("pk:open-cookie-settings"))}
+              className="hover:text-[#005BBF] transition-colors cursor-pointer bg-transparent border-0 p-0 text-xs text-inherit"
+            >
+              Ustawienia cookies
+            </button>
             <a
               href="https://przemokoduje.com/data-deletion.html"
               target="_blank"
