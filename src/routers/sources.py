@@ -21,6 +21,7 @@ from src.auth import verify_token
 from src.crud import get_note, get_notes_ref
 from src.database import get_db
 from src.services.ai_service import get_candidate_gemini_keys
+from src.services.ai_guard import enforce_ai_quota
 from src.services.floor_plan_service import (
     generate_floor_plan_from_note,
     generate_furnished_floor_plan_image,
@@ -925,6 +926,7 @@ def compile_source_blueprint_endpoint(
     Ręcznie kompiluje (lub przekompilowuje) wybrany plik wzoru użytkownika
     do zamrożonego szablonu Markdown ze znacznikami `{klucz}`.
     """
+    enforce_ai_quota(db, user, category="llm", feature="compile_blueprint")
     uid = user["uid"]
     col_ref = (
         _get_global_templates_ref(db, uid)
@@ -1273,6 +1275,7 @@ def generate_final_document(
     user: dict = Depends(verify_token),
     db=Depends(get_db),
 ):
+    enforce_ai_quota(db, user, category="llm", feature="generate_document")
     uid = user["uid"]
     note = get_note(db, uid, note_id)
     if not note:
@@ -1836,6 +1839,7 @@ def generate_protocol_floor_plan(
     Generuje lub modyfikuje (wg instrukcji użytkownika) edytowalny rzut 2D mieszkania (JSON)
     na podstawie notatki, transkrypcji i wygenerowanego protokołu.
     """
+    enforce_ai_quota(db, user, category="llm", feature="floor_plan_json")
     uid = user["uid"]
     note = get_note(db, uid, note_id)
     if not note:
@@ -1882,6 +1886,7 @@ def render_protocol_floor_plan_visual(
     Zapisuje obraz w Cloud Storage, aktualizuje floor_plan.rendered_image_url oraz (opcjonalnie)
     dodaje gotową grafikę do galerii A4 (i eksportu AgentOS).
     """
+    enforce_ai_quota(db, user, category="image", feature="floor_plan_render_visual")
     uid = user["uid"]
     doc_ref = _get_generated_docs_ref(db, uid, note_id).document(doc_id)
     snap = doc_ref.get()
@@ -2309,6 +2314,7 @@ def suggest_protocol_photo_topics(
     Na podstawie wygenerowanego protokołu (lub notatki i transkrypcji) proponuje listę
     konkretnych tematów / usterek / elementów budynku, które warto udokumentować zdjęciem.
     """
+    enforce_ai_quota(db, user, category="llm", feature="suggest_photo_topics")
     uid = user["uid"]
     note = get_note(db, uid, note_id)
     if not note:
@@ -2411,6 +2417,7 @@ def match_protocol_photo_topics(
     Dopasowuje zatwierdzoną przez użytkownika listę tematów zdjęć do kandydackich klatek
     wyciętych ze WSZYSTKICH dostępnych materiałów wideo i zdjęć w notatce.
     """
+    enforce_ai_quota(db, user, category="llm", feature="match_photo_topics")
     uid = user["uid"]
     note = get_note(db, uid, note_id)
     if not note:

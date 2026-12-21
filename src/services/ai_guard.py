@@ -1,0 +1,255 @@
+import os
+import time
+import threading
+import datetime
+from typing import Any, Dict, Tuple
+from fastapi import HTTPException, status
+from firebase_admin import firestore
+
+_DEFAULT_ADMIN_EMAILS = {
+    "przemek.rakotny@gmail.com",
+    "przemokoduje@gmail.com",
+}
+
+_DEFAULT_CONFIG: Dict[str, Any] = {
+    "ai_enabled": True,
+    "global_daily_limit": 300,
+    "user_daily_limit": 40,
+    "user_daily_image_limit": 5,
+    "user_daily_live_limit": 6,
+    "burst_per_minute": 15,
+}
+
+_LOCK = threading.Lock()
+_BURST_BUCKETS: Dict[str, list[float]] = {}
+_CONFIG_CACHE: Tuple[float, Dict[str, Any]] | None = None
+
+
+def is_admin_email(email: str | None) -> bool:
+    clean = (email or "").strip().lower()
+    if not clean:
+        return False
+    extra = {
+        e.strip().lower()
+        for e in os.getenv("ADMIN_EMAILS", "").split(",")
+        if e.strip()
+    }
+    return clean in (_DEFAULT_ADMIN_EMAILS | extra)
+
+
+def invalidate_ai_guard_cache() -> None:
+    global _CONFIG_CACHE
+    with _LOCK:
+        _CONFIG_CACHE = None
+
+
+def get_ai_guard_config(db: Any, force_refresh: bool = False) -> Dict[str, Any]:
+    global _CONFIG_CACHE
+    now = time.time()
+    with _LOCK:
+        if not force_refresh and _CONFIG_CACHE and _CONFIG_CACHE[0] > now:
+            return dict(_CONFIG_CACHE[1])
+
+    cfg = dict(_DEFAULT_CONFIG)
+    try:
+        if db is not None:
+            snap = db.collection("system_config").document("ai_guard").get()
+            if getattr(snap, "exists", False):
+                data = snap.to_dict() or {}
+                cfg["ai_enabled"] = data.get("ai_enabled", True) is not False
+                for key in (
+                    "global_daily_limit",
+                    "user_daily_limit",
+                    "user_daily_image_limit",
+                    "user_daily_live_limit",
+                    "burst_per_minute",
+                ):
+                    val = data.get(key)
+                    if isinstance(val, (int, float)) and val >= 0:
+                        cfg[key] = int(val)
+    except Exception as e:
+        print(f"[AI_GUARD] Błąd odczytu konfiguracji z Firestore (używam bezpiecznych domyślnych): {e}")
+
+    with _LOCK:
+        _CONFIG_CACHE = (now + 30.0, cfg)
+    return dict(cfg)
+
+
+def _check_burst(key: str, max_calls: int, window_seconds: int = 60) -> Tuple[bool, int]:
+    now = time.time()
+    cutoff = now - window_seconds
+    with _LOCK:
+        if len(_BURST_BUCKETS) > 5000:
+            _BURST_BUCKETS.clear()
+        stamps = [t for t in _BURST_BUCKETS.get(key, []) if t > cutoff]
+        if len(stamps) >= max_calls:
+            retry_after = max(1, int(stamps[0] + window_seconds - now) + 1)
+            _BURST_BUCKETS[key] = stamps
+            return False, retry_after
+        stamps.append(now)
+        _BURST_BUCKETS[key] = stamps
+        return True, 0
+
+
+def _today_key() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+
+
+def enforce_ai_quota(
+    db: Any,
+    user: Dict[str, Any],
+    category: str = "llm",
+    feature: str = "generic",
+) -> None:
+    """
+    Centralna bramka bezpieczeństwa przed każdym płatnym wywołaniem Gemini AI w KeepGoals:
+    1. Globalny Kill Switch (system_config/ai_guard.ai_enabled)
+    2. Blokada pojedynczego konta (users/{uid}.ai_blocked)
+    3. Burst rate-limit na minutę
+    4. Trwały dzienny limit per użytkownik + globalny bezpiecznik dzienny w Firestore
+    """
+    uid = str(user.get("uid") or "").strip()
+    email = str(user.get("email") or "").strip().lower()
+    if not uid:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={"error_code": "MISSING_UID", "message": "Wymagane zalogowanie."},
+        )
+
+    admin = is_admin_email(email)
+    cfg = get_ai_guard_config(db)
+
+    # 1. Global Kill Switch
+    if not cfg.get("ai_enabled", True) and not admin:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "error_code": "AI_DISABLED",
+                "message": "Funkcje AI są chwilowo wstrzymane przez administratora. Spróbuj później.",
+            },
+        )
+
+    # 2. Burst rate-limit
+    burst_max = 120 if admin else max(1, int(cfg.get("burst_per_minute", 15)))
+    if category == "image" and not admin:
+        burst_max = min(burst_max, 5)
+    elif category == "live" and not admin:
+        burst_max = min(burst_max, 5)
+
+    ok_burst, retry = _check_burst(f"{uid}:{category}", burst_max, 60)
+    if not ok_burst:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={
+                "error_code": "AI_BURST_LIMIT",
+                "message": f"Zbyt wiele zapytań AI w krótkim czasie. Odczekaj {retry} s.",
+            },
+        )
+
+    if db is None:
+        return
+
+    today = _today_key()
+    global_ref = db.collection("ai_usage_daily").document(today)
+    user_usage_ref = global_ref.collection("users").document(uid)
+
+    if not admin:
+        try:
+            # Check explicit per-user block
+            profile_snap = db.collection("users").document(uid).get()
+            if getattr(profile_snap, "exists", False):
+                profile_data = profile_snap.to_dict() or {}
+                if profile_data.get("ai_blocked") is True:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail={
+                            "error_code": "AI_USER_BLOCKED",
+                            "message": "Dostęp do funkcji AI dla tego konta został zablokowany przez administratora.",
+                        },
+                    )
+
+            # Check global daily safety cap
+            global_snap = global_ref.get()
+            global_data = global_snap.to_dict() if getattr(global_snap, "exists", False) else {}
+            global_calls = int((global_data or {}).get("total_calls", 0) or 0)
+            global_cap = int(cfg.get("global_daily_limit", 300))
+            if global_cap > 0 and global_calls >= global_cap:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail={
+                        "error_code": "AI_GLOBAL_CAP",
+                        "message": "Osiągnięto dzienny limit bezpieczeństwa AI platformy. Spróbuj jutro.",
+                    },
+                )
+
+            # Check per-user daily quota for category
+            user_snap = user_usage_ref.get()
+            user_data = user_snap.to_dict() if getattr(user_snap, "exists", False) else {}
+            user_data = user_data or {}
+
+            if category == "image":
+                cat_used = int(user_data.get("image_calls", 0) or 0)
+                cat_cap = int(cfg.get("user_daily_image_limit", 5))
+                if cat_cap > 0 and cat_used >= cat_cap:
+                    raise HTTPException(
+                        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                        detail={
+                            "error_code": "AI_IMAGE_DAILY_LIMIT",
+                            "message": f"Wykorzystano dzienny limit generowania wizualizacji AI ({cat_cap}/dzień).",
+                        },
+                    )
+            elif category == "live":
+                cat_used = int(user_data.get("live_calls", 0) or 0)
+                cat_cap = int(cfg.get("user_daily_live_limit", 6))
+                if cat_cap > 0 and cat_used >= cat_cap:
+                    raise HTTPException(
+                        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                        detail={
+                            "error_code": "AI_LIVE_DAILY_LIMIT",
+                            "message": f"Wykorzystano dzienny limit sesji Gemini Live ({cat_cap}/dzień).",
+                        },
+                    )
+
+            user_total = int(user_data.get("total_calls", 0) or 0)
+            user_cap = int(cfg.get("user_daily_limit", 40))
+            if user_cap > 0 and user_total >= user_cap:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail={
+                        "error_code": "AI_USER_DAILY_LIMIT",
+                        "message": f"Wykorzystano dzienny limit analiz AI ({user_cap}/dzień). Limit odnowi się jutro.",
+                    },
+                )
+        except HTTPException:
+            raise
+        except Exception as e:
+            print(f"[AI_GUARD] Błąd weryfikacji limitu Firestore: {e}")
+
+    # Log atomic usage counter for observability
+    try:
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        cat_field = f"{category}_calls"
+        if hasattr(firestore, "Increment"):
+            global_ref.set(
+                {
+                    "date": today,
+                    "total_calls": firestore.Increment(1),
+                    cat_field: firestore.Increment(1),
+                    "updated_at": now_iso,
+                },
+                merge=True,
+            )
+            user_usage_ref.set(
+                {
+                    "uid": uid,
+                    "email": email,
+                    "is_admin": admin,
+                    "total_calls": firestore.Increment(1),
+                    cat_field: firestore.Increment(1),
+                    f"features.{feature}": firestore.Increment(1),
+                    "updated_at": now_iso,
+                },
+                merge=True,
+            )
+    except Exception as e:
+        print(f"[AI_GUARD] Błąd zapisu licznika zużycia AI: {e}")

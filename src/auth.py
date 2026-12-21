@@ -1,3 +1,4 @@
+import os
 import uuid
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -18,7 +19,7 @@ def verify_token(credentials: HTTPAuthorizationCredentials = Depends(security)):
         )
 
     token = credentials.credentials
-    if token == "mock-jwt-token-123":
+    if token == "mock-jwt-token-123" and os.getenv("ALLOW_MOCK_AUTH", "").lower() == "true":
         return {
             "uid": "mock-user-123",
             "email": "demo-user@keepgoals.com"

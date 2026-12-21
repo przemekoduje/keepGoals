@@ -5,6 +5,7 @@ from src.database import get_db
 from src.schemas import GoalCreate, GoalUpdate, GoalResponse, AxisTileItem, AxisTilesPayload, GoalChatRequest, GoalChatResponse, SuggestTilesResponse
 from src import crud
 from src.services.ai_service import chat_with_ai_about_goals, suggest_tiles_for_goal
+from src.services.ai_guard import enforce_ai_quota
 
 router = APIRouter(prefix="/api/v1/goals", tags=["goals"])
 
@@ -25,6 +26,7 @@ def get_suggested_tiles_for_goal(
     title = goal.get("title", "")
     description = goal.get("description", "")
     
+    enforce_ai_quota(db, current_user, category="llm", feature="goal_suggest_tiles")
     suggestions = suggest_tiles_for_goal(title, description)
     return SuggestTilesResponse(suggestions=suggestions)
 
@@ -40,6 +42,7 @@ def goal_ai_chat(
     uid = current_user["uid"]
     goals = crud.get_goals(db, uid)
     strategic_titles = [g.get("title") for g in goals if g.get("title")]
+    enforce_ai_quota(db, current_user, category="llm", feature="goal_ai_chat")
     reply = chat_with_ai_about_goals(
         messages=[m.model_dump() for m in request.messages],
         current_tiles=[t.model_dump() for t in request.current_tiles] if request.current_tiles else None,

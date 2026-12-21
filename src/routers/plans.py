@@ -5,6 +5,7 @@ from src.database import get_db
 from src.schemas import NoteCreate, NoteResponse, EveningReflectionIn
 from src.crud import get_notes, create_note
 from src.services.ai_service import generate_morning_plan, generate_evening_reflection
+from src.services.ai_guard import enforce_ai_quota
 
 router = APIRouter(prefix="/api/v1/plans", tags=["plans"])
 
@@ -36,7 +37,8 @@ def generate_morning_plan_endpoint(
             }
         )
         
-    # 4. Generowanie planu przez OpenAI
+    # 4. Generowanie planu przez Gemini AI (z kontrolą limitów)
+    enforce_ai_quota(db, user, category="llm", feature="morning_plan")
     plan_content = generate_morning_plan(strategic_goals)
     
     # 5. Zapis planu w bazie jako notatka o typie daily_morning
@@ -78,7 +80,8 @@ def generate_evening_reflection_endpoint(
             }
         )
         
-    # 4. Generowanie podsumowania przez OpenAI
+    # 4. Generowanie podsumowania przez Gemini AI (z kontrolą limitów)
+    enforce_ai_quota(db, user, category="llm", feature="evening_reflection")
     reflection_content = generate_evening_reflection(reflection_in.model_dump(), strategic_goals)
     
     # 5. Zapis refleksji w bazie jako notatka o typie daily_evening
