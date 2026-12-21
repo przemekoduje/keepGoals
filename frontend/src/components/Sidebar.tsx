@@ -1,8 +1,10 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { NavLink } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { FolderKanban, Globe, Target, UserCircle2, LogOut } from 'lucide-react';
+import { FolderKanban, Globe, Target, UserCircle2, LogOut, ShieldCheck } from 'lucide-react';
 import { KeepGoalsMark } from './KeepGoalsLogo';
+
+const ADMIN_EMAILS = new Set(['przemek.rakotny@gmail.com', 'przemokoduje@gmail.com']);
 
 interface SidebarProps {
   onNavigate?: () => void;
@@ -187,6 +189,16 @@ export const Sidebar: React.FC<SidebarProps> = ({ onNavigate, isCollapsed = fals
               <span className={`w-[184px] shrink-0 whitespace-nowrap pl-1 ${labelAnimClass}`}>settings</span>
             </NavLink>
           </li>
+          {ADMIN_EMAILS.has((user?.email || '').trim().toLowerCase()) && (
+            <li>
+              <NavLink to="/admin" className={navItemClass} onClick={onNavigate} title={!showFull ? 'Panel Admina' : undefined}>
+                <span className="w-11 h-11 flex items-center justify-center shrink-0">
+                  <ShieldCheck className="w-5 h-5 shrink-0 text-[#005BBF]" />
+                </span>
+                <span className={`w-[184px] shrink-0 whitespace-nowrap pl-1 ${labelAnimClass}`}>Panel Admina</span>
+              </NavLink>
+            </li>
+          )}
         </ul>
       </nav>
 

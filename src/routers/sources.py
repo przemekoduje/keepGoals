@@ -21,7 +21,7 @@ from src.auth import verify_token
 from src.crud import get_note, get_notes_ref
 from src.database import get_db
 from src.services.ai_service import get_candidate_gemini_keys
-from src.services.ai_guard import enforce_ai_quota
+from src.services.ai_guard import enforce_ai_quota, record_gemini_usage
 from src.services.floor_plan_service import (
     generate_floor_plan_from_note,
     generate_furnished_floor_plan_image,
@@ -1033,6 +1033,12 @@ def _call_gemini_multimodal_generate(
                             elif text.startswith("```"):
                                 text = re.sub(r"^```\s*", "", text)
                                 text = re.sub(r"\s*```$", "", text)
+                            um = result.get("usageMetadata") or {}
+                            record_gemini_usage(
+                                model,
+                                int(um.get("promptTokenCount", 0) or 0),
+                                int(um.get("candidatesTokenCount", 0) or 0),
+                            )
                             return text.strip(), model
                     break
                 except urllib.error.HTTPError as e:
@@ -2268,6 +2274,12 @@ def _call_gemini_json(
                             raw_text = re.sub(r"^```\s*", "", raw_text)
                             raw_text = re.sub(r"\s*```$", "", raw_text).strip()
                             parsed = json.loads(raw_text)
+                            um = result.get("usageMetadata") or {}
+                            record_gemini_usage(
+                                model,
+                                int(um.get("promptTokenCount", 0) or 0),
+                                int(um.get("candidatesTokenCount", 0) or 0),
+                            )
                             return parsed, model
                     break
                 except urllib.error.HTTPError as e:

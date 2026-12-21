@@ -8,6 +8,7 @@ import urllib.request
 import urllib.error
 from openai import OpenAI
 from src.config import settings
+from src.services.ai_guard import record_gemini_usage
 
 _verified_gemini_key = None
 
@@ -73,6 +74,10 @@ def _call_gemini_chat(messages: list, temperature: float = 0.4, max_tokens: int 
                 content = response.choices[0].message.content
                 if content:
                     _verified_gemini_key = key
+                    usage = getattr(response, "usage", None)
+                    p_tok = int(getattr(usage, "prompt_tokens", 0) or 0) if usage else 0
+                    c_tok = int(getattr(usage, "completion_tokens", 0) or 0) if usage else 0
+                    record_gemini_usage(model, p_tok, c_tok)
                     return content
             except Exception as e:
                 last_err = e
@@ -134,6 +139,13 @@ def transcribe_audio_with_gemini(audio_path: str, mime_type: str = "audio/mp3") 
                         if chunk:
                             text_chunks.append(chunk)
                 _verified_gemini_key = key
+                um = data.get("usageMetadata") or {}
+                record_gemini_usage(
+                    g_model,
+                    int(um.get("promptTokenCount", 0) or 0),
+                    int(um.get("candidatesTokenCount", 0) or 0),
+                    feature_override="audio_transcription",
+                )
                 return " ".join(text_chunks).strip()
             except urllib.error.HTTPError as e:
                 err_body = ""

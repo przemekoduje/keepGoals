@@ -11,6 +11,7 @@ import { ProjectDetail } from "./pages/ProjectDetail";
 import { Trash } from "./pages/Trash";
 import { Settings } from "./pages/Settings";
 import { Delegated } from "./pages/Delegated";
+import { Admin } from "./pages/Admin";
 import { SharedNoteView } from "./pages/SharedNoteView";
 import { ProtectedRoute } from "./components/ProtectedRoute";
 import { MainLayout } from "./layouts/MainLayout";
@@ -75,6 +76,7 @@ function App() {
               <Route path="/trash" element={<Trash />} />
               <Route path="/settings" element={<Settings />} />
               <Route path="/delegated" element={<Delegated />} />
+              <Route path="/admin" element={<Admin />} />
             </Route>
             <Route path="/shared/:shareToken" element={<SharedNoteView />} />
           </Routes>

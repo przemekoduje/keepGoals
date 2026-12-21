@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from src.services.ai_service import get_candidate_gemini_keys
+from src.services.ai_guard import record_gemini_usage
 
 VALID_ROOM_TYPES = {
     "living",
@@ -447,6 +448,13 @@ def _call_gemini_json_internal(parts: List[Dict[str, Any]], max_output_tokens: i
                             raw_text = re.sub(r"^```json\s*", "", raw_text)
                             raw_text = re.sub(r"^```\s*", "", raw_text)
                             raw_text = re.sub(r"\s*```$", "", raw_text).strip()
+                            um = result.get("usageMetadata") or {}
+                            record_gemini_usage(
+                                model,
+                                int(um.get("promptTokenCount", 0) or 0),
+                                int(um.get("candidatesTokenCount", 0) or 0),
+                                feature_override="floor_plan_json",
+                            )
                             return json.loads(raw_text), model
                     break
                 except urllib.error.HTTPError as e:
@@ -605,6 +613,14 @@ EXACT ROOMS LIST:
                             if isinstance(inline, dict) and inline.get("data"):
                                 img_bytes = base64.b64decode(inline["data"])
                                 mime = inline.get("mimeType") or inline.get("mime_type") or "image/png"
+                                um = result.get("usageMetadata") or {}
+                                record_gemini_usage(
+                                    model,
+                                    int(um.get("promptTokenCount", 0) or 0),
+                                    int(um.get("candidatesTokenCount", 0) or 0),
+                                    quantity=1.0,
+                                    feature_override="floor_plan_render_visual",
+                                )
                                 return img_bytes, mime, model
                     last_err = RuntimeError(f"Model {model} nie zwrócił obrazu w odpowiedzi.")
                     break
