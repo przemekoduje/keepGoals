@@ -8,7 +8,22 @@ declare global {
   interface Window {
     dataLayer?: Record<string, unknown>[];
     gtag?: (...args: unknown[]) => void;
+    __PK_INTERNAL_USER__?: boolean;
   }
+}
+
+export function isInternalUser(): boolean {
+  if (typeof window === "undefined") return true;
+  if (window.__PK_INTERNAL_USER__) return true;
+  try {
+    if (/^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname)) return true;
+    if (/(?:^|;\s*)pk_internal_user=1(?:;|$)/.test(document.cookie)) return true;
+    if (/(?:^|;\s*)pk_admin_ui=1(?:;|$)/.test(document.cookie)) return true;
+    if (window.localStorage && window.localStorage.getItem("przemokoduje_internal_user") === "1") return true;
+  } catch {
+    // ignore
+  }
+  return false;
 }
 
 export function getSavedConsent(): ConsentChoice | null {
@@ -58,7 +73,7 @@ export function applyCookieConsent(choice: ConsentChoice): void {
 }
 
 export function trackEvent(eventName: string, params: Record<string, unknown> = {}): void {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined" || isInternalUser()) return;
   const payload = { app_name: APP_NAME, ...params };
   if (typeof window.gtag === "function") {
     window.gtag("event", eventName, payload);
