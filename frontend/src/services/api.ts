@@ -1764,6 +1764,45 @@ export async function suggestProtocolPhotoTopics(
   return response.json();
 }
 
+export interface UserQuotaStatus {
+  plan: "free" | "pro" | "admin";
+  ai_enabled: boolean;
+  ai_blocked: boolean;
+  email_verified: boolean;
+  require_verified_email_for_free: boolean;
+  today: string;
+  month: string;
+  free_trial: {
+    calls_used: number;
+    calls_limit: number;
+    image_used: number;
+    image_limit: number;
+    live_used: number;
+    live_limit: number;
+  };
+  pro_limits: {
+    daily_calls_used: number;
+    daily_calls_limit: number;
+    daily_image_used: number;
+    daily_image_limit: number;
+    daily_live_used: number;
+    daily_live_limit: number;
+    monthly_cost_usd: number;
+    monthly_cost_pln: number;
+    monthly_cost_cap_usd: number;
+    monthly_cost_cap_pln: number;
+  };
+}
+
+export async function fetchUserQuota(): Promise<UserQuotaStatus> {
+  const headers = await getAuthHeaders();
+  const response = await fetch(`${API_URL}/api/v1/users/quota`, { headers });
+  if (!response.ok) {
+    throw new Error(`Błąd pobierania limitów konta (${response.status})`);
+  }
+  return response.json();
+}
+
 export async function matchProtocolPhotoTopics(
   noteId: string,
   payload: {

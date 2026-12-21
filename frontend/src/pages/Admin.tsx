@@ -8,8 +8,10 @@ import {
   Calendar,
   CheckCircle2,
   Cpu,
+  Crown,
   DollarSign,
   RefreshCw,
+  RotateCcw,
   Search,
   ShieldAlert,
   ShieldCheck,
@@ -32,7 +34,14 @@ interface AdminUserRecord {
   email: string;
   full_name: string;
   created_at: string;
+  email_verified?: boolean;
+  plan: "free" | "pro" | "admin";
   ai_blocked: boolean;
+  trial_used_calls: number;
+  trial_used_image_calls: number;
+  trial_used_live_calls: number;
+  month_cost_usd: number;
+  custom_monthly_cost_cap_usd?: number | null;
   notes_count: number;
   projects_count: number;
 }
@@ -55,10 +64,18 @@ interface UsageLogRecord {
 
 interface AiGuardConfig {
   ai_enabled: boolean;
+  free_lifetime_limit: number;
+  free_lifetime_image_limit: number;
+  free_lifetime_live_limit: number;
+  free_global_daily_limit: number;
+  free_global_daily_cost_usd: number;
+  require_verified_email_for_free: boolean;
+  pro_daily_limit: number;
+  pro_daily_image_limit: number;
+  pro_daily_live_limit: number;
+  pro_monthly_cost_cap_usd: number;
   global_daily_limit: number;
-  user_daily_limit: number;
-  user_daily_image_limit: number;
-  user_daily_live_limit: number;
+  global_daily_cost_usd: number;
   burst_per_minute: number;
 }
 
@@ -69,7 +86,13 @@ interface AdminStatsPayload {
   ai_guard: {
     config: AiGuardConfig;
     today: string;
+    month?: string;
     today_global_calls: number;
+    today_global_cost_usd?: number;
+    today_free_calls?: number;
+    today_free_cost_usd?: number;
+    today_pro_calls?: number;
+    today_pro_cost_usd?: number;
   };
 }
 
@@ -102,11 +125,19 @@ export const Admin: React.FC = () => {
 
   const [guardSaving, setGuardSaving] = useState(false);
   const [guardMsg, setGuardMsg] = useState<string | null>(null);
-  const [userDailyLimit, setUserDailyLimit] = useState(40);
-  const [globalDailyLimit, setGlobalDailyLimit] = useState(300);
-  const [imageDailyLimit, setImageDailyLimit] = useState(5);
-  const [liveDailyLimit, setLiveDailyLimit] = useState(6);
+  const [freeLifetimeLimit, setFreeLifetimeLimit] = useState(10);
+  const [freeLifetimeImageLimit, setFreeLifetimeImageLimit] = useState(1);
+  const [freeLifetimeLiveLimit, setFreeLifetimeLiveLimit] = useState(1);
+  const [freeGlobalDailyLimit, setFreeGlobalDailyLimit] = useState(120);
+  const [freeGlobalDailyCostUsd, setFreeGlobalDailyCostUsd] = useState(1.0);
+  const [requireVerifiedEmail, setRequireVerifiedEmail] = useState(true);
+  const [proDailyLimit, setProDailyLimit] = useState(100);
+  const [proDailyImageLimit, setProDailyImageLimit] = useState(15);
+  const [proDailyLiveLimit, setProDailyLiveLimit] = useState(15);
+  const [proMonthlyCostCapUsd, setProMonthlyCostCapUsd] = useState(5.0);
+  const [globalDailyCostUsd, setGlobalDailyCostUsd] = useState(10.0);
   const [blockingUid, setBlockingUid] = useState<string | null>(null);
+  const [planUpdatingUid, setPlanUpdatingUid] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<
     (AdminUserRecord & { callsCount: number }) | null
   >(null);
@@ -128,10 +159,17 @@ export const Admin: React.FC = () => {
       setStats(data);
       const cfg = data.ai_guard?.config;
       if (cfg) {
-        setUserDailyLimit(cfg.user_daily_limit);
-        setGlobalDailyLimit(cfg.global_daily_limit);
-        setImageDailyLimit(cfg.user_daily_image_limit);
-        setLiveDailyLimit(cfg.user_daily_live_limit);
+        setFreeLifetimeLimit(cfg.free_lifetime_limit ?? 10);
+        setFreeLifetimeImageLimit(cfg.free_lifetime_image_limit ?? 1);
+        setFreeLifetimeLiveLimit(cfg.free_lifetime_live_limit ?? 1);
+        setFreeGlobalDailyLimit(cfg.free_global_daily_limit ?? 120);
+        setFreeGlobalDailyCostUsd(cfg.free_global_daily_cost_usd ?? 1.0);
+        setRequireVerifiedEmail(cfg.require_verified_email_for_free !== false);
+        setProDailyLimit(cfg.pro_daily_limit ?? 100);
+        setProDailyImageLimit(cfg.pro_daily_image_limit ?? 15);
+        setProDailyLiveLimit(cfg.pro_daily_live_limit ?? 15);
+        setProMonthlyCostCapUsd(cfg.pro_monthly_cost_cap_usd ?? 5.0);
+        setGlobalDailyCostUsd(cfg.global_daily_cost_usd ?? 10.0);
       }
       setCheckedAt(
         new Date().toLocaleTimeString("pl-PL", {
@@ -201,6 +239,61 @@ export const Admin: React.FC = () => {
       alert(err instanceof Error ? err.message : "Błąd blokady konta");
     } finally {
       setBlockingUid(null);
+    }
+  };
+
+  const handleUpdateUserPlan = async (
+    target: AdminUserRecord,
+    payload: { plan?: "free" | "pro"; reset_trial?: boolean }
+  ) => {
+    setPlanUpdatingUid(target.uid);
+    setActionBanner(null);
+    try {
+      const res = await authedFetch(
+        `/api/v1/admin/users/${encodeURIComponent(target.uid)}/plan`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.detail?.message || "Nie udało się zaktualizować planu.");
+      }
+      setStats((prev) =>
+        prev
+          ? {
+              ...prev,
+              users: prev.users.map((u) =>
+                u.uid === target.uid
+                  ? {
+                      ...u,
+                      plan: data.plan ?? u.plan,
+                      trial_used_calls: data.trial_used_calls ?? u.trial_used_calls,
+                      trial_used_image_calls:
+                        data.trial_used_image_calls ?? u.trial_used_image_calls,
+                      trial_used_live_calls:
+                        data.trial_used_live_calls ?? u.trial_used_live_calls,
+                    }
+                  : u
+              ),
+            }
+          : prev
+      );
+      if (payload.reset_trial) {
+        setActionBanner(`Wyzerowano pakiet startowy Free Trial dla ${target.email}.`);
+      } else if (payload.plan === "pro") {
+        setActionBanner(
+          `Aktywowano Plan PRO dla ${target.email} (niezależna pula dzienna + miesięczny budżet USD).`
+        );
+      } else if (payload.plan === "free") {
+        setActionBanner(`Zmieniono plan ${target.email} z powrotem na Free Trial.`);
+      }
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : "Błąd zmiany planu");
+    } finally {
+      setPlanUpdatingUid(null);
     }
   };
 
@@ -352,7 +445,13 @@ export const Admin: React.FC = () => {
           email,
           full_name: "",
           created_at: "",
+          email_verified: false,
+          plan: ADMIN_EMAILS.has(email.toLowerCase()) ? "admin" : "free",
           ai_blocked: false,
+          trial_used_calls: 0,
+          trial_used_image_calls: 0,
+          trial_used_live_calls: 0,
+          month_cost_usd: 0,
           notes_count: 0,
           projects_count: 0,
           callsCount: 0,
@@ -506,8 +605,14 @@ export const Admin: React.FC = () => {
                   {aiEnabled ? "AKTYWNE" : "WSTRZYMANE (KILL SWITCH)"}
                 </strong>{" "}
                 • Dzisiaj ({stats.ai_guard.today}):{" "}
-                <strong>{stats.ai_guard.today_global_calls}</strong> /{" "}
-                <strong>{stats.ai_guard.config.global_daily_limit}</strong> wywołań
+                <strong>Free:</strong> {stats.ai_guard.today_free_calls ?? 0} wyw. ($
+                {(stats.ai_guard.today_free_cost_usd ?? 0).toFixed(3)} / $
+                {stats.ai_guard.config.free_global_daily_cost_usd.toFixed(2)}) •{" "}
+                <strong>Pro:</strong> {stats.ai_guard.today_pro_calls ?? 0} wyw. ($
+                {(stats.ai_guard.today_pro_cost_usd ?? 0).toFixed(3)}) •{" "}
+                <strong>Razem:</strong> {stats.ai_guard.today_global_calls} wyw. ($
+                {(stats.ai_guard.today_global_cost_usd ?? 0).toFixed(3)} / $
+                {stats.ai_guard.config.global_daily_cost_usd.toFixed(2)})
               </p>
               {guardMsg && (
                 <p className="text-xs font-semibold text-[#005BBF] pt-0.5">{guardMsg}</p>
@@ -528,62 +633,172 @@ export const Admin: React.FC = () => {
             </button>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 pt-2 border-t border-slate-100 dark:border-slate-700 items-end">
-            <label className="text-xs text-slate-600 dark:text-slate-300 space-y-1">
-              <span className="block font-medium">User / dzień</span>
-              <input
-                type="number"
-                min={0}
-                value={userDailyLimit}
-                onChange={(e) => setUserDailyLimit(Number(e.target.value))}
-                className="w-full rounded-xl border border-slate-200 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-sm"
-              />
-            </label>
-            <label className="text-xs text-slate-600 dark:text-slate-300 space-y-1">
-              <span className="block font-medium">Obrazy / dzień</span>
-              <input
-                type="number"
-                min={0}
-                value={imageDailyLimit}
-                onChange={(e) => setImageDailyLimit(Number(e.target.value))}
-                className="w-full rounded-xl border border-slate-200 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-sm"
-              />
-            </label>
-            <label className="text-xs text-slate-600 dark:text-slate-300 space-y-1">
-              <span className="block font-medium">Live / dzień</span>
-              <input
-                type="number"
-                min={0}
-                value={liveDailyLimit}
-                onChange={(e) => setLiveDailyLimit(Number(e.target.value))}
-                className="w-full rounded-xl border border-slate-200 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-sm"
-              />
-            </label>
-            <label className="text-xs text-slate-600 dark:text-slate-300 space-y-1">
-              <span className="block font-medium">Globalny / dzień</span>
-              <input
-                type="number"
-                min={0}
-                value={globalDailyLimit}
-                onChange={(e) => setGlobalDailyLimit(Number(e.target.value))}
-                className="w-full rounded-xl border border-slate-200 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-sm"
-              />
-            </label>
-            <button
-              type="button"
-              disabled={guardSaving}
-              onClick={() =>
-                handleUpdateAiGuard({
-                  user_daily_limit: userDailyLimit,
-                  user_daily_image_limit: imageDailyLimit,
-                  user_daily_live_limit: liveDailyLimit,
-                  global_daily_limit: globalDailyLimit,
-                })
-              }
-              className="h-[38px] px-4 rounded-xl bg-[#005BBF] hover:bg-[#004A99] text-white text-xs font-semibold cursor-pointer"
-            >
-              Zapisz limity
-            </button>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-3 border-t border-slate-100 dark:border-slate-700">
+            {/* Free Trial Pool */}
+            <div className="rounded-2xl bg-slate-50/90 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-700 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wide text-slate-700 dark:text-slate-200">
+                  Pakiet startowy Free (jednorazowy)
+                </span>
+                <span className="text-[11px] text-slate-500">Osobna pula • nie blokuje Pro</span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                <label className="text-[11px] text-slate-600 dark:text-slate-300 space-y-1">
+                  <span className="block font-medium">Analizy (razem)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={freeLifetimeLimit}
+                    onChange={(e) => setFreeLifetimeLimit(Number(e.target.value))}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-sm"
+                  />
+                </label>
+                <label className="text-[11px] text-slate-600 dark:text-slate-300 space-y-1">
+                  <span className="block font-medium">Obrazy (razem)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={freeLifetimeImageLimit}
+                    onChange={(e) => setFreeLifetimeImageLimit(Number(e.target.value))}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-sm"
+                  />
+                </label>
+                <label className="text-[11px] text-slate-600 dark:text-slate-300 space-y-1">
+                  <span className="block font-medium">Live (razem)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={freeLifetimeLiveLimit}
+                    onChange={(e) => setFreeLifetimeLiveLimit(Number(e.target.value))}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-sm"
+                  />
+                </label>
+                <label className="text-[11px] text-slate-600 dark:text-slate-300 space-y-1">
+                  <span className="block font-medium">Pula Free/dzień</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={freeGlobalDailyLimit}
+                    onChange={(e) => setFreeGlobalDailyLimit(Number(e.target.value))}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-sm"
+                  />
+                </label>
+                <label className="text-[11px] text-slate-600 dark:text-slate-300 space-y-1">
+                  <span className="block font-medium">Budżet Free ($)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.25"
+                    value={freeGlobalDailyCostUsd}
+                    onChange={(e) => setFreeGlobalDailyCostUsd(Number(e.target.value))}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-sm"
+                  />
+                </label>
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={requireVerifiedEmail}
+                  onChange={(e) => setRequireVerifiedEmail(e.target.checked)}
+                  className="rounded border-slate-300 text-[#005BBF]"
+                />
+                <span>Wymagaj potwierdzonego e-maila dla darmowego pakietu (ochrona przed multikontami)</span>
+              </label>
+            </div>
+
+            {/* Plan Pro + Platform Cost Cap */}
+            <div className="rounded-2xl bg-blue-50/60 dark:bg-blue-950/20 border border-blue-200/70 dark:border-blue-900/60 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wide text-[#003A75] dark:text-blue-200">
+                  Plan Pro (klienci) i bezpiecznik platformy
+                </span>
+                <span className="text-[11px] text-[#005BBF] dark:text-blue-300">
+                  Miesięczny sufit kosztowy chroni marżę
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                <label className="text-[11px] text-slate-600 dark:text-slate-300 space-y-1">
+                  <span className="block font-medium">Pro / dzień</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={proDailyLimit}
+                    onChange={(e) => setProDailyLimit(Number(e.target.value))}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-sm"
+                  />
+                </label>
+                <label className="text-[11px] text-slate-600 dark:text-slate-300 space-y-1">
+                  <span className="block font-medium">Pro obrazy/d</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={proDailyImageLimit}
+                    onChange={(e) => setProDailyImageLimit(Number(e.target.value))}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-sm"
+                  />
+                </label>
+                <label className="text-[11px] text-slate-600 dark:text-slate-300 space-y-1">
+                  <span className="block font-medium">Pro Live/d</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={proDailyLiveLimit}
+                    onChange={(e) => setProDailyLiveLimit(Number(e.target.value))}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-sm"
+                  />
+                </label>
+                <label className="text-[11px] text-slate-600 dark:text-slate-300 space-y-1">
+                  <span className="block font-medium">Pro $/mies.</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.5"
+                    value={proMonthlyCostCapUsd}
+                    onChange={(e) => setProMonthlyCostCapUsd(Number(e.target.value))}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-sm"
+                  />
+                </label>
+                <label className="text-[11px] text-slate-600 dark:text-slate-300 space-y-1">
+                  <span className="block font-medium">Max $/dzień</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step="1"
+                    value={globalDailyCostUsd}
+                    onChange={(e) => setGlobalDailyCostUsd(Number(e.target.value))}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-sm"
+                  />
+                </label>
+              </div>
+              <div className="flex items-center justify-between pt-0.5">
+                <span className="text-[11px] text-slate-500">
+                  Pro budżet ≈ {(proMonthlyCostCapUsd * 4).toFixed(0)} PLN/mies. • Bezpiecznik ≈{" "}
+                  {(globalDailyCostUsd * 4).toFixed(0)} PLN/dzień
+                </span>
+                <button
+                  type="button"
+                  disabled={guardSaving}
+                  onClick={() =>
+                    handleUpdateAiGuard({
+                      free_lifetime_limit: freeLifetimeLimit,
+                      free_lifetime_image_limit: freeLifetimeImageLimit,
+                      free_lifetime_live_limit: freeLifetimeLiveLimit,
+                      free_global_daily_limit: freeGlobalDailyLimit,
+                      free_global_daily_cost_usd: freeGlobalDailyCostUsd,
+                      require_verified_email_for_free: requireVerifiedEmail,
+                      pro_daily_limit: proDailyLimit,
+                      pro_daily_image_limit: proDailyImageLimit,
+                      pro_daily_live_limit: proDailyLiveLimit,
+                      pro_monthly_cost_cap_usd: proMonthlyCostCapUsd,
+                      global_daily_cost_usd: globalDailyCostUsd,
+                    })
+                  }
+                  className="px-4 py-1.5 rounded-full bg-[#005BBF] hover:bg-[#004A99] text-white text-xs font-semibold cursor-pointer"
+                >
+                  Zapisz limity
+                </button>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -817,6 +1032,7 @@ export const Admin: React.FC = () => {
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-700 text-slate-500 text-xs">
                   <th className="py-2.5 pr-3 font-semibold">Użytkownik</th>
+                  <th className="py-2.5 px-3 font-semibold">Plan / Limit</th>
                   <th className="py-2.5 px-3 font-semibold">Notatki / Projekty</th>
                   <th className="py-2.5 px-3 font-semibold">Zapytania AI</th>
                   <th className="py-2.5 px-3 font-semibold">Tokeny</th>
@@ -846,7 +1062,53 @@ export const Admin: React.FC = () => {
                         <div className="text-[11px] text-slate-400">
                           {u.full_name ? `${u.full_name} • ` : ""}
                           {u.created_at ? u.created_at.slice(0, 10) : "b/d"}
+                          {!isOwner && u.email_verified === false && (
+                            <span className="ml-1.5 text-amber-600 font-medium">
+                              • niezweryfikowany e-mail
+                            </span>
+                          )}
                         </div>
+                      </td>
+                      <td className="py-3 px-3">
+                        {isOwner ? (
+                          <span className="px-2.5 py-0.5 rounded-full bg-slate-900 text-white dark:bg-white dark:text-slate-900 text-[11px] font-bold">
+                            ADMIN
+                          </span>
+                        ) : u.plan === "pro" ? (
+                          <div className="space-y-0.5">
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[11px] font-bold">
+                              <Crown className="w-3 h-3" />
+                              <span>PRO</span>
+                            </span>
+                            <div className="text-[10px] text-slate-400">
+                              mc: ${(u.month_cost_usd ?? 0).toFixed(2)} / $
+                              {(
+                                u.custom_monthly_cost_cap_usd ??
+                                stats.ai_guard.config.pro_monthly_cost_cap_usd
+                              ).toFixed(2)}
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="space-y-0.5">
+                            <span
+                              className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
+                                (u.trial_used_calls ?? 0) >=
+                                stats.ai_guard.config.free_lifetime_limit
+                                  ? "bg-rose-50 text-rose-700"
+                                  : "bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200"
+                              }`}
+                            >
+                              FREE ({u.trial_used_calls ?? 0}/
+                              {stats.ai_guard.config.free_lifetime_limit})
+                            </span>
+                            <div className="text-[10px] text-slate-400">
+                              obr: {u.trial_used_image_calls ?? 0}/
+                              {stats.ai_guard.config.free_lifetime_image_limit} • live:{" "}
+                              {u.trial_used_live_calls ?? 0}/
+                              {stats.ai_guard.config.free_lifetime_live_limit}
+                            </div>
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-3">
                         <span className="inline-flex items-center gap-1.5">
@@ -877,12 +1139,45 @@ export const Admin: React.FC = () => {
                             ADMIN
                           </span>
                         ) : (
-                          <div className="inline-flex items-center justify-end gap-1.5">
+                          <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
+                            <button
+                              type="button"
+                              disabled={planUpdatingUid === u.uid || deletingUid === u.uid}
+                              onClick={() =>
+                                handleUpdateUserPlan(u, {
+                                  plan: u.plan === "pro" ? "free" : "pro",
+                                })
+                              }
+                              title={
+                                u.plan === "pro"
+                                  ? "Przełącz użytkownika z powrotem na darmowy pakiet Free"
+                                  : "Aktywuj Plan Pro (niezależna pula dzienna + budżet miesięczny)"
+                              }
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold cursor-pointer ${
+                                u.plan === "pro"
+                                  ? "bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-700 dark:text-slate-200"
+                                  : "bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+                              }`}
+                            >
+                              <Crown className="w-3.5 h-3.5" />
+                              <span>{u.plan === "pro" ? "Zmień na Free" : "Nadaj Pro"}</span>
+                            </button>
+                            {u.plan !== "pro" && (u.trial_used_calls ?? 0) > 0 && (
+                              <button
+                                type="button"
+                                disabled={planUpdatingUid === u.uid || deletingUid === u.uid}
+                                onClick={() => handleUpdateUserPlan(u, { reset_trial: true })}
+                                title="Wyzeruj wykorzystany pakiet startowy Free Trial"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs font-semibold bg-blue-50 text-[#005BBF] hover:bg-blue-100 cursor-pointer"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                             <button
                               type="button"
                               disabled={blockingUid === u.uid || deletingUid === u.uid}
                               onClick={() => handleToggleUserBlock(u)}
-                              className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-semibold cursor-pointer ${
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold cursor-pointer ${
                                 u.ai_blocked
                                   ? "bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
                                   : "bg-amber-50 text-amber-800 hover:bg-amber-100"

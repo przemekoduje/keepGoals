@@ -1,8 +1,9 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { NavLink } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { FolderKanban, Globe, Target, UserCircle2, LogOut, ShieldCheck } from 'lucide-react';
+import { FolderKanban, Globe, Target, UserCircle2, LogOut, ShieldCheck, Crown, Sparkles } from 'lucide-react';
 import { KeepGoalsMark } from './KeepGoalsLogo';
+import { fetchUserQuota, type UserQuotaStatus } from '../services/api';
 
 const ADMIN_EMAILS = new Set(['przemek.rakotny@gmail.com', 'przemokoduje@gmail.com']);
 
@@ -14,6 +15,7 @@ interface SidebarProps {
 
 export const Sidebar: React.FC<SidebarProps> = ({ onNavigate, isCollapsed = false, onToggleCollapse }) => {
   const { user, logout } = useAuth();
+  const [quota, setQuota] = useState<UserQuotaStatus | null>(null);
   const [isHovered, setIsHovered] = useState(false);
   const [ignoreHover, setIgnoreHover] = useState(false);
   const enterTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -37,6 +39,19 @@ export const Sidebar: React.FC<SidebarProps> = ({ onNavigate, isCollapsed = fals
   useEffect(() => {
     return () => clearTimers();
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!user) return;
+    fetchUserQuota()
+      .then((data) => {
+        if (!cancelled) setQuota(data);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
 
   const handleMouseEnter = () => {
     if (!isDesktop) return;
@@ -202,8 +217,57 @@ export const Sidebar: React.FC<SidebarProps> = ({ onNavigate, isCollapsed = fals
         </ul>
       </nav>
 
-      {/* Dolny pasek użytkownika — stałe pozycje pionowe i poziome wszystkich 3 wierszy */}
+      {/* Dolny pasek użytkownika — stałe pozycje pionowe i poziome */}
       <div className="pt-3.5 border-t border-ws-outline-variant/60 dark:border-neutral-800 mt-auto flex flex-col gap-1.5">
+        {quota && (
+          <NavLink
+            to="/settings"
+            onClick={onNavigate}
+            title={
+              quota.plan === 'admin'
+                ? 'Plan: Administrator'
+                : quota.plan === 'pro'
+                ? `Plan Pro (${quota.pro_limits.daily_calls_used}/${quota.pro_limits.daily_calls_limit} dziś)`
+                : `Free Trial (${Math.max(0, quota.free_trial.calls_limit - quota.free_trial.calls_used)}/${quota.free_trial.calls_limit} analiz pozostało)`
+            }
+            className="w-full h-9 flex items-center text-xs transition-colors duration-150 rounded-full hover:bg-ws-surface-low dark:hover:bg-neutral-800 overflow-hidden"
+          >
+            <span className="w-11 h-9 flex items-center justify-center shrink-0">
+              {quota.plan === 'pro' ? (
+                <Crown className="w-4 h-4 shrink-0 text-indigo-600" />
+              ) : (
+                <Sparkles className="w-4 h-4 shrink-0 text-[#005BBF]" />
+              )}
+            </span>
+            <span className={`w-[184px] shrink-0 flex items-center justify-between pr-3 whitespace-nowrap ${labelAnimClass}`}>
+              <span className="font-semibold text-ws-on-surface dark:text-slate-200">
+                {quota.plan === 'admin'
+                  ? 'Plan Admin'
+                  : quota.plan === 'pro'
+                  ? 'Plan Pro'
+                  : 'Free Trial'}
+              </span>
+              <span
+                className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                  quota.plan === 'pro'
+                    ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-200'
+                    : quota.plan === 'admin'
+                    ? 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200'
+                    : quota.free_trial.calls_used >= quota.free_trial.calls_limit
+                    ? 'bg-rose-50 text-rose-700'
+                    : 'bg-blue-50 text-[#005BBF]'
+                }`}
+              >
+                {quota.plan === 'admin'
+                  ? '∞'
+                  : quota.plan === 'pro'
+                  ? `${quota.pro_limits.daily_calls_used}/${quota.pro_limits.daily_calls_limit}`
+                  : `${Math.max(0, quota.free_trial.calls_limit - quota.free_trial.calls_used)}/${quota.free_trial.calls_limit}`}
+              </span>
+            </span>
+          </NavLink>
+        )}
+
         <a
           href="https://przemokoduje.com"
           target="_blank"

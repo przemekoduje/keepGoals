@@ -3,8 +3,18 @@ from src.auth import verify_token
 from src.database import get_db
 from src.schemas import UserSettingsBase, UserSettingsResponse
 from src.crud import get_user_settings, update_user_settings
+from src.services.ai_guard import get_user_quota_status
 
 router = APIRouter(prefix="/api/v1/users", tags=["users"])
+
+
+@router.get("/quota")
+def read_user_quota(
+    user: dict = Depends(verify_token),
+    db = Depends(get_db),
+):
+    """Zwraca plan użytkownika (free / pro / admin) oraz pozostały limit AI."""
+    return get_user_quota_status(db, user)
 
 @router.get("/settings", response_model=UserSettingsResponse)
 def read_user_settings(

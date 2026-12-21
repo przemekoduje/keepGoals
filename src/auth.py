@@ -22,14 +22,16 @@ def verify_token(credentials: HTTPAuthorizationCredentials = Depends(security)):
     if token == "mock-jwt-token-123" and os.getenv("ALLOW_MOCK_AUTH", "").lower() == "true":
         return {
             "uid": "mock-user-123",
-            "email": "demo-user@keepgoals.com"
+            "email": "demo-user@keepgoals.com",
+            "email_verified": True,
         }
 
     try:
         decoded_token = auth.verify_id_token(token)
         return {
             "uid": decoded_token.get("uid"),
-            "email": decoded_token.get("email")
+            "email": decoded_token.get("email"),
+            "email_verified": bool(decoded_token.get("email_verified", False)),
         }
     except Exception as e:
         trace_id = str(uuid.uuid4())

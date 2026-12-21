@@ -15,7 +15,7 @@ from src.database import get_db
 from src.crud import create_note, get_notes_ref
 from src.schemas import NoteCreate, NoteResponse
 from src.services.ai_service import get_candidate_gemini_keys
-from src.services.ai_guard import enforce_ai_quota, log_api_usage
+from src.services.ai_guard import enforce_ai_quota, record_gemini_usage
 from src.services.storage_service import (
     normalize_image_for_web,
     upload_photo_to_cloud_sync,
@@ -133,13 +133,10 @@ def mint_live_ephemeral_token(user: dict = Depends(verify_token), db=Depends(get
     Klucz GEMINI_API_KEY nigdy nie opuszcza serwera.
     """
     enforce_ai_quota(db, user, category="live", feature="live_token")
-    log_api_usage(
-        db=db,
-        user_email=user.get("email", ""),
-        uid=user.get("uid", ""),
-        feature="live_session_token",
+    record_gemini_usage(
         model=LIVE_MODEL,
-        quantity=1.0,
+        quantity=60.0,
+        feature_override="live_session_token",
     )
     keys = get_candidate_gemini_keys()
     if not keys:

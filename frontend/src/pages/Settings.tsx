@@ -1,9 +1,16 @@
 import React, { useState, useEffect } from 'react';
-import { fetchUserSettings, updateUserSettings } from '../services/api';
+import { Crown, ShieldCheck, Sparkles, AlertCircle } from 'lucide-react';
+import {
+  fetchUserQuota,
+  fetchUserSettings,
+  updateUserSettings,
+  type UserQuotaStatus,
+} from '../services/api';
 
 export const Settings: React.FC = () => {
   const [retentionDays, setRetentionDays] = useState<number>(30);
   const [timezone, setTimezone] = useState<string>("Europe/Warsaw");
+  const [quota, setQuota] = useState<UserQuotaStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
@@ -14,10 +21,16 @@ export const Settings: React.FC = () => {
 
   const loadSettings = async () => {
     try {
-      const settings = await fetchUserSettings();
+      const [settings, quotaData] = await Promise.all([
+        fetchUserSettings(),
+        fetchUserQuota().catch(() => null),
+      ]);
       setRetentionDays(settings.trash_retention_days);
       if (settings.timezone) {
         setTimezone(settings.timezone);
+      }
+      if (quotaData) {
+        setQuota(quotaData);
       }
     } catch (error) {
       console.error('Failed to load settings', error);
@@ -61,6 +74,140 @@ export const Settings: React.FC = () => {
             Ustawienia
           </h1>
         </div>
+
+        {/* Plan & AI Quota Card */}
+        {quota && (
+          <div className="bg-white dark:bg-slate-800 rounded-3xl p-6 shadow-sm border border-slate-100 dark:border-slate-700 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                {quota.plan === 'admin' ? (
+                  <ShieldCheck className="w-5 h-5 text-[#005BBF]" />
+                ) : quota.plan === 'pro' ? (
+                  <Crown className="w-5 h-5 text-indigo-600" />
+                ) : (
+                  <Sparkles className="w-5 h-5 text-[#005BBF]" />
+                )}
+                <h2 className="text-xl font-semibold text-slate-800 dark:text-slate-100">
+                  Twój plan i limity AI
+                </h2>
+              </div>
+              <span
+                className={`px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wide ${
+                  quota.plan === 'admin'
+                    ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
+                    : quota.plan === 'pro'
+                    ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-200'
+                    : 'bg-blue-50 text-[#005BBF] dark:bg-blue-950/50 dark:text-blue-200'
+                }`}
+              >
+                {quota.plan === 'admin'
+                  ? 'Administrator'
+                  : quota.plan === 'pro'
+                  ? 'Plan Pro — aktywny'
+                  : 'Pakiet startowy Free Trial'}
+              </span>
+            </div>
+
+            {quota.ai_blocked && (
+              <div className="flex items-start gap-2.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 p-3.5 text-xs text-rose-700 dark:text-rose-200">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>Dostęp do funkcji AI dla tego konta jest obecnie zablokowany przez administratora. Twoje notatki i eksport PDF pozostają w pełni dostępne.</span>
+              </div>
+            )}
+
+            {quota.plan === 'free' &&
+              quota.require_verified_email_for_free &&
+              !quota.email_verified && (
+                <div className="flex items-start gap-2.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 p-3.5 text-xs text-amber-800 dark:text-amber-200">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>Potwierdź swój adres e-mail (lub zaloguj się przez Google/Facebook), aby odblokować darmowy pakiet startowy AI.</span>
+                </div>
+              )}
+
+            {quota.plan === 'admin' ? (
+              <p className="text-sm text-slate-600 dark:text-slate-300">
+                Konto administratora — funkcje AI działają bez dziennych limitów, a zużycie tokenów jest rejestrowane w Panelu Admina.
+              </p>
+            ) : quota.plan === 'pro' ? (
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                  <div className="rounded-2xl bg-slate-50 dark:bg-slate-900/60 p-3.5 border border-slate-200/70 dark:border-slate-700">
+                    <div className="text-slate-500">Analizy AI dzisiaj</div>
+                    <div className="text-lg font-bold text-slate-900 dark:text-white mt-0.5">
+                      {quota.pro_limits.daily_calls_used} / {quota.pro_limits.daily_calls_limit}
+                    </div>
+                  </div>
+                  <div className="rounded-2xl bg-slate-50 dark:bg-slate-900/60 p-3.5 border border-slate-200/70 dark:border-slate-700">
+                    <div className="text-slate-500">Wizualizacje rzutów dziś</div>
+                    <div className="text-lg font-bold text-slate-900 dark:text-white mt-0.5">
+                      {quota.pro_limits.daily_image_used} / {quota.pro_limits.daily_image_limit}
+                    </div>
+                  </div>
+                  <div className="rounded-2xl bg-slate-50 dark:bg-slate-900/60 p-3.5 border border-slate-200/70 dark:border-slate-700">
+                    <div className="text-slate-500">Sesje Live dzisiaj</div>
+                    <div className="text-lg font-bold text-slate-900 dark:text-white mt-0.5">
+                      {quota.pro_limits.daily_live_used} / {quota.pro_limits.daily_live_limit}
+                    </div>
+                  </div>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Miesięczny budżet AI ({quota.month}):{' '}
+                  <strong>{quota.pro_limits.monthly_cost_pln.toFixed(2)} PLN</strong> /{' '}
+                  <strong>{quota.pro_limits.monthly_cost_cap_pln.toFixed(0)} PLN</strong> • Limity dzienne odnawiają się o 00:00 UTC.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <p className="text-sm text-slate-600 dark:text-slate-400">
+                  Każde nowe konto otrzymuje jednorazowy pakiet startowy na przetestowanie funkcji AI. Zwykłe notatki, projekty i eksport PDF/DOCX działają bez żadnych limitów.
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                  <div className="rounded-2xl bg-slate-50 dark:bg-slate-900/60 p-3.5 border border-slate-200/70 dark:border-slate-700">
+                    <div className="text-slate-500">Analizy AI (pakiet)</div>
+                    <div className="text-lg font-bold text-slate-900 dark:text-white mt-0.5">
+                      {quota.free_trial.calls_used} / {quota.free_trial.calls_limit}
+                    </div>
+                    <div className="mt-2 h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                      <div
+                        className="h-full bg-[#005BBF] rounded-full"
+                        style={{
+                          width: `${Math.min(
+                            100,
+                            quota.free_trial.calls_limit > 0
+                              ? (quota.free_trial.calls_used / quota.free_trial.calls_limit) * 100
+                              : 100
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                  <div className="rounded-2xl bg-slate-50 dark:bg-slate-900/60 p-3.5 border border-slate-200/70 dark:border-slate-700">
+                    <div className="text-slate-500">Wizualizacje rzutów</div>
+                    <div className="text-lg font-bold text-slate-900 dark:text-white mt-0.5">
+                      {quota.free_trial.image_used} / {quota.free_trial.image_limit}
+                    </div>
+                  </div>
+                  <div className="rounded-2xl bg-slate-50 dark:bg-slate-900/60 p-3.5 border border-slate-200/70 dark:border-slate-700">
+                    <div className="text-slate-500">Sesje Live</div>
+                    <div className="text-lg font-bold text-slate-900 dark:text-white mt-0.5">
+                      {quota.free_trial.live_used} / {quota.free_trial.live_limit}
+                    </div>
+                  </div>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Potrzebujesz pełnego dostępu do pracy z klientami (Plan Pro)? Napisz na{' '}
+                  <a
+                    href="mailto:przemokoduje@gmail.com?subject=KeepGoals%20Plan%20Pro"
+                    className="text-[#005BBF] font-semibold hover:underline"
+                  >
+                    przemokoduje@gmail.com
+                  </a>
+                  .
+                </p>
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="bg-white dark:bg-slate-800 rounded-3xl p-6 shadow-sm border border-slate-100 dark:border-slate-700">
           <h2 className="text-xl font-semibold mb-6 text-slate-800 dark:text-slate-100">
