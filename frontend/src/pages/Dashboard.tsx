@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useOutletContext } from "react-router-dom";
 import { ArrowUpDown, Building2, Video, Mic, Image as ImageIcon, LayoutGrid, RefreshCw, Sparkles, X, Archive, ClipboardCheck, KeyRound } from "lucide-react";
-import { fetchNotes, fetchProjects, updateNote, deleteNote, reorderNotes, reanalyzeNote } from "../services/api";
+import { fetchNotes, fetchProjects, updateNote, deleteNote, restoreNote, reorderNotes, reanalyzeNote } from "../services/api";
 import type { Note, Project } from "../services/api";
 import { DndContext, closestCenter, PointerSensor, KeyboardSensor, useSensor, useSensors, DragOverlay } from "@dnd-kit/core";
 import type { DragEndEvent, DragStartEvent } from "@dnd-kit/core";
@@ -96,6 +96,7 @@ export const Dashboard: React.FC = () => {
   const [syncNotice, setSyncNotice] = useState<{
     message: string;
     noteId?: string;
+    action?: { label: string; onClick: () => void };
   } | null>(null);
   const notesRef = useRef<Note[]>([]);
   const syncToastTimerRef = useRef<number | null>(null);
@@ -122,15 +123,25 @@ export const Dashboard: React.FC = () => {
     );
   }, []);
 
-  const showSyncToast = useCallback((message: string, noteId?: string) => {
-    setSyncNotice({ message, noteId });
-    if (syncToastTimerRef.current) {
-      window.clearTimeout(syncToastTimerRef.current);
-    }
-    syncToastTimerRef.current = window.setTimeout(() => {
-      setSyncNotice(null);
-    }, 6000);
-  }, []);
+  const showSyncToast = useCallback(
+    (
+      message: string,
+      noteId?: string,
+      action?: { label: string; onClick: () => void },
+      durationMs = 6000
+    ) => {
+      setSyncNotice({ message, noteId, action });
+      if (syncToastTimerRef.current) {
+        window.clearTimeout(syncToastTimerRef.current);
+      }
+      if (durationMs > 0) {
+        syncToastTimerRef.current = window.setTimeout(() => {
+          setSyncNotice(null);
+        }, durationMs);
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     return () => {
@@ -250,18 +261,51 @@ export const Dashboard: React.FC = () => {
     setNotes((prevNotes) =>
       prevNotes.map((n) => (n.id === noteId ? { ...n, is_pinned: newPinned } : n))
     );
+    showSyncToast(newPinned ? "Przypięto notatkę na górze" : "Odpięto notatkę", undefined, undefined, 3500);
     try {
       await updateNote(noteId, { is_pinned: newPinned });
     } catch (e) {
       console.error("Failed to toggle pin status:", e);
       loadNotes(); // rollback
+      showSyncToast("Nie udało się zmienić przypięcia notatki");
     }
   };
+
+  const handleRestoreFromToast = useCallback(
+    async (noteToRestore: Note) => {
+      mutationVersionRef.current += 1;
+      pauseAutoSync(5000);
+      recentlyDeletedRef.current.delete(noteToRestore.id);
+      pendingDeletesRef.current.delete(noteToRestore.id);
+      setSyncNotice(null);
+
+      setNotes((prevNotes) => {
+        if (prevNotes.some((n) => n.id === noteToRestore.id)) return prevNotes;
+        const next = [noteToRestore, ...prevNotes];
+        notesRef.current = next;
+        return next;
+      });
+      showSyncToast("Przywracanie notatki z kosza…", undefined, undefined, 0);
+
+      try {
+        await restoreNote(noteToRestore.id);
+        showSyncToast("Przywrócono notatkę z kosza", noteToRestore.id, undefined, 4500);
+      } catch (e) {
+        console.error("Failed to restore note:", e);
+        loadNotes();
+        showSyncToast("Nie udało się przywrócić notatki");
+      }
+    },
+    [pauseAutoSync, showSyncToast]
+  );
 
   const handleDeleteNote = async (noteId: string) => {
     // Zatrzymaj auto-sync PRZED window.confirm, bo zamknięcie okna dialogowego wywołuje window.focus!
     pauseAutoSync(6000);
     if (!window.confirm("Czy na pewno chcesz usunąć tę notatkę?")) return;
+
+    const deletedNote = notesRef.current.find((n) => n.id === noteId);
+    const label = deletedNote?.title?.trim();
 
     mutationVersionRef.current += 1;
     pendingDeletesRef.current.add(noteId);
@@ -278,15 +322,35 @@ export const Dashboard: React.FC = () => {
       setSelectedNoteId(null);
     }
 
+    showSyncToast(
+      label ? `Przenoszenie notatki „${label}” do kosza…` : "Przenoszenie notatki do kosza…",
+      undefined,
+      undefined,
+      0
+    );
+
     try {
       await deleteNote(noteId);
       recentlyDeletedRef.current.set(noteId, Date.now());
+      showSyncToast(
+        label ? `Przeniesiono do kosza: „${label}”` : "Przeniesiono notatkę do kosza",
+        undefined,
+        deletedNote
+          ? {
+              label: "Cofnij",
+              onClick: () => {
+                void handleRestoreFromToast(deletedNote);
+              },
+            }
+          : undefined,
+        6500
+      );
     } catch (e) {
       console.error("Failed to delete note:", e);
       recentlyDeletedRef.current.delete(noteId);
       pendingDeletesRef.current.delete(noteId);
       loadNotes(); // rollback
-      alert("Nie udało się usunąć notatki.");
+      showSyncToast("Nie udało się usunąć notatki — przywrócono na listę");
       return;
     } finally {
       pendingDeletesRef.current.delete(noteId);
@@ -864,13 +928,22 @@ export const Dashboard: React.FC = () => {
         </section>
       )}
 
-      {/* Subtelne powiadomienie o nowych danych z chmury */}
+      {/* Subtelne powiadomienie o akcjach i synchronizacji w prawym dolnym rogu */}
       {syncNotice && (
         <div className="fixed bottom-5 right-5 z-[65] max-w-sm rounded-2xl bg-[#191C23] text-white shadow-2xl border border-white/10 px-4 py-3 flex items-center gap-3 animate-in fade-in slide-in-from-bottom-2 duration-200">
           <Sparkles className="w-4 h-4 text-[#8AB4F8] shrink-0" />
           <span className="text-xs font-medium leading-snug flex-1">
             {syncNotice.message}
           </span>
+          {syncNotice.action && (
+            <button
+              type="button"
+              onClick={syncNotice.action.onClick}
+              className="px-2.5 py-1 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-semibold shrink-0 cursor-pointer transition-colors"
+            >
+              {syncNotice.action.label}
+            </button>
+          )}
           {syncNotice.noteId && !selectedNote && (
             <button
               type="button"

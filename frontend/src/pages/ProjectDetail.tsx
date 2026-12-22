@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { ArrowLeft, FolderKanban, Layers, AlertCircle, CalendarDays, Sparkles, X } from "lucide-react";
-import { fetchProjectDetails, fetchProjects, updateNote, deleteNote, reanalyzeNote } from "../services/api";
+import { fetchProjectDetails, fetchProjects, updateNote, deleteNote, restoreNote, reanalyzeNote } from "../services/api";
 import type { Project, Note } from "../services/api";
 import { KeepInputBar } from "../components/KeepInputBar";
 import { NoteCard } from "../components/NoteCard";
@@ -32,9 +32,29 @@ export const ProjectDetail: React.FC = () => {
 
   // Selected note for detail modal
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
-  const [syncNotice, setSyncNotice] = useState<{ message: string; noteId?: string } | null>(null);
+  const [syncNotice, setSyncNotice] = useState<{
+    message: string;
+    noteId?: string;
+    action?: { label: string; onClick: () => void };
+  } | null>(null);
   const notesRef = useRef<Note[]>([]);
   const syncToastTimerRef = useRef<number | null>(null);
+
+  const showSyncToast = useCallback(
+    (
+      message: string,
+      noteId?: string,
+      action?: { label: string; onClick: () => void },
+      durationMs = 6000
+    ) => {
+      setSyncNotice({ message, noteId, action });
+      if (syncToastTimerRef.current) window.clearTimeout(syncToastTimerRef.current);
+      if (durationMs > 0) {
+        syncToastTimerRef.current = window.setTimeout(() => setSyncNotice(null), durationMs);
+      }
+    },
+    []
+  );
   const mutationVersionRef = useRef(0);
   const pendingDeletesRef = useRef<Set<string>>(new Set());
   const recentlyDeletedRef = useRef<Map<string, number>>(new Map());
@@ -178,9 +198,40 @@ export const ProjectDetail: React.FC = () => {
     }
   };
 
+  const handleRestoreFromToast = useCallback(
+    async (noteToRestore: Note) => {
+      mutationVersionRef.current += 1;
+      pauseAutoSync(5000);
+      recentlyDeletedRef.current.delete(noteToRestore.id);
+      pendingDeletesRef.current.delete(noteToRestore.id);
+      setSyncNotice(null);
+
+      setNotes((prev) => {
+        if (prev.some((n) => n.id === noteToRestore.id)) return prev;
+        const next = [noteToRestore, ...prev];
+        notesRef.current = next;
+        return next;
+      });
+      showSyncToast("Przywracanie notatki z kosza…", undefined, undefined, 0);
+
+      try {
+        await restoreNote(noteToRestore.id);
+        showSyncToast("Przywrócono notatkę z kosza", noteToRestore.id, undefined, 4500);
+      } catch (e) {
+        console.error("Failed to restore note:", e);
+        loadProjectData();
+        showSyncToast("Nie udało się przywrócić notatki");
+      }
+    },
+    [pauseAutoSync, showSyncToast]
+  );
+
   const handleDeleteNote = async (noteId: string) => {
     pauseAutoSync(6000);
     if (!window.confirm("Czy na pewno chcesz usunąć tę notatkę?")) return;
+
+    const deletedNote = notesRef.current.find((n) => n.id === noteId);
+    const label = deletedNote?.title?.trim();
 
     mutationVersionRef.current += 1;
     pendingDeletesRef.current.add(noteId);
@@ -194,15 +245,35 @@ export const ProjectDetail: React.FC = () => {
     });
     if (selectedNoteId === noteId) setSelectedNoteId(null);
 
+    showSyncToast(
+      label ? `Przenoszenie notatki „${label}” do kosza…` : "Przenoszenie notatki do kosza…",
+      undefined,
+      undefined,
+      0
+    );
+
     try {
       await deleteNote(noteId);
       recentlyDeletedRef.current.set(noteId, Date.now());
+      showSyncToast(
+        label ? `Przeniesiono do kosza: „${label}”` : "Przeniesiono notatkę do kosza",
+        undefined,
+        deletedNote
+          ? {
+              label: "Cofnij",
+              onClick: () => {
+                void handleRestoreFromToast(deletedNote);
+              },
+            }
+          : undefined,
+        6500
+      );
     } catch (e) {
       console.error("Failed to delete note:", e);
       recentlyDeletedRef.current.delete(noteId);
       pendingDeletesRef.current.delete(noteId);
       loadProjectData();
-      alert("Nie udało się usunąć notatki.");
+      showSyncToast("Nie udało się usunąć notatki — przywrócono na listę");
     } finally {
       pendingDeletesRef.current.delete(noteId);
     }
@@ -423,6 +494,15 @@ export const ProjectDetail: React.FC = () => {
         <div className="fixed bottom-5 right-5 z-[65] max-w-sm rounded-2xl bg-[#191C23] text-white shadow-2xl border border-white/10 px-4 py-3 flex items-center gap-3 animate-in fade-in slide-in-from-bottom-2 duration-200">
           <Sparkles className="w-4 h-4 text-[#8AB4F8] shrink-0" />
           <span className="text-xs font-medium leading-snug flex-1">{syncNotice.message}</span>
+          {syncNotice.action && (
+            <button
+              type="button"
+              onClick={syncNotice.action.onClick}
+              className="px-2.5 py-1 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-semibold shrink-0 cursor-pointer transition-colors"
+            >
+              {syncNotice.action.label}
+            </button>
+          )}
           {syncNotice.noteId && !selectedNote && (
             <button
               type="button"
