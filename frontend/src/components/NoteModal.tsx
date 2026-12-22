@@ -1303,7 +1303,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                       Pełna paczka (.ZIP)
                     </div>
                     <div className="text-[11px] text-ws-on-surface-variant dark:text-neutral-400">
-                      Protokoły, notatka, zdjęcia + surowe wideo/audio
+                      Protokoły PDF (ze zdjęciami), transkrypcja, zdjęcia + wideo/audio
                     </div>
                   </button>
                   <button
@@ -1315,7 +1315,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                       Lekka paczka do maila (.ZIP)
                     </div>
                     <div className="text-[11px] text-ws-on-surface-variant dark:text-neutral-400">
-                      Protokoły, zdjęcia i transkrypcja (bez wideo)
+                      Protokoły PDF (ze zdjęciami), zdjęcia i transkrypcja (bez wideo)
                     </div>
                   </button>
                 </div>

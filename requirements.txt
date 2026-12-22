@@ -9,3 +9,4 @@ aiofiles
 python-multipart
 pillow
 pillow-heif
+weasyprint
