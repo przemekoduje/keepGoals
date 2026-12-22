@@ -63,6 +63,14 @@ export function useAutoSync({
 
   const inFlightRef = useRef(false);
   const lastCheckTsRef = useRef(0);
+  const pausedUntilRef = useRef(0);
+
+  const pauseFor = useCallback((ms: number) => {
+    const until = Date.now() + Math.max(0, ms);
+    if (until > pausedUntilRef.current) {
+      pausedUntilRef.current = until;
+    }
+  }, []);
 
   const runCheck = useCallback(async (force = false) => {
     if (inFlightRef.current) return;
@@ -72,6 +80,9 @@ export function useAutoSync({
     }
 
     const now = Date.now();
+    if (!force && now < pausedUntilRef.current) {
+      return;
+    }
     if (!force && now - lastCheckTsRef.current < minFocusGapMs) {
       return;
     }
@@ -127,5 +138,6 @@ export function useAutoSync({
     isSyncing,
     lastSyncedAt,
     checkNow: () => runCheck(true),
+    pauseFor,
   };
 }

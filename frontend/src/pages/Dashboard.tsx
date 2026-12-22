@@ -99,10 +99,28 @@ export const Dashboard: React.FC = () => {
   } | null>(null);
   const notesRef = useRef<Note[]>([]);
   const syncToastTimerRef = useRef<number | null>(null);
+  const mutationVersionRef = useRef(0);
+  const pendingDeletesRef = useRef<Set<string>>(new Set());
+  const recentlyDeletedRef = useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
     notesRef.current = notes;
   }, [notes]);
+
+  const filterOutDeletedNotes = useCallback((list: Note[]) => {
+    const now = Date.now();
+    recentlyDeletedRef.current.forEach((ts, id) => {
+      if (now - ts > 15000) {
+        recentlyDeletedRef.current.delete(id);
+      }
+    });
+    if (pendingDeletesRef.current.size === 0 && recentlyDeletedRef.current.size === 0) {
+      return list;
+    }
+    return list.filter(
+      (n) => !pendingDeletesRef.current.has(n.id) && !recentlyDeletedRef.current.has(n.id)
+    );
+  }, []);
 
   const showSyncToast = useCallback((message: string, noteId?: string) => {
     setSyncNotice({ message, noteId });
@@ -136,7 +154,7 @@ export const Dashboard: React.FC = () => {
     fetchProjects().then(setProjects).catch(console.error);
     fetchNotes()
       .then((data) => {
-        setNotes(data);
+        setNotes(filterOutDeletedNotes(data));
         setLoading(false);
       })
       .catch((err) => {
@@ -157,7 +175,18 @@ export const Dashboard: React.FC = () => {
   );
 
   const checkForNewData = useCallback(async () => {
-    const latestNotes = await fetchNotes();
+    if (pendingDeletesRef.current.size > 0) {
+      return false;
+    }
+    const versionAtStart = mutationVersionRef.current;
+    const rawLatestNotes = await fetchNotes();
+
+    // Odrzuć nieaktualną odpowiedź z tła, jeśli w trakcie jej pobierania wykonano lokalną mutację (np. usunięcie)
+    if (mutationVersionRef.current !== versionAtStart || pendingDeletesRef.current.size > 0) {
+      return false;
+    }
+
+    const latestNotes = filterOutDeletedNotes(rawLatestNotes);
     const prevNotes = notesRef.current;
     const prevFp = buildNotesFingerprint(prevNotes);
     const nextFp = buildNotesFingerprint(latestNotes);
@@ -181,9 +210,9 @@ export const Dashboard: React.FC = () => {
       showSyncToast("Zaktualizowano notatki z chmury");
     }
     return true;
-  }, [showSyncToast]);
+  }, [showSyncToast, filterOutDeletedNotes]);
 
-  const { isSyncing, checkNow } = useAutoSync({
+  const { isSyncing, checkNow, pauseFor: pauseAutoSync } = useAutoSync({
     enabled: !loading && !activeId,
     intervalMs: hasPendingProcessing ? 4000 : 12000,
     onCheck: checkForNewData,
@@ -200,6 +229,8 @@ export const Dashboard: React.FC = () => {
   }, [notes, fetchProfiles]);
 
   const handleNoteContentChange = async (noteId: string, newContent: string) => {
+    mutationVersionRef.current += 1;
+    pauseAutoSync(3000);
     // Optimistic UI update
     setNotes((prevNotes) =>
       prevNotes.map((n) => (n.id === noteId ? { ...n, content: newContent } : n))
@@ -213,6 +244,8 @@ export const Dashboard: React.FC = () => {
   };
 
   const handleTogglePin = async (noteId: string, currentPinned: boolean) => {
+    mutationVersionRef.current += 1;
+    pauseAutoSync(3000);
     const newPinned = !currentPinned;
     setNotes((prevNotes) =>
       prevNotes.map((n) => (n.id === noteId ? { ...n, is_pinned: newPinned } : n))
@@ -226,17 +259,37 @@ export const Dashboard: React.FC = () => {
   };
 
   const handleDeleteNote = async (noteId: string) => {
+    // Zatrzymaj auto-sync PRZED window.confirm, bo zamknięcie okna dialogowego wywołuje window.focus!
+    pauseAutoSync(6000);
     if (!window.confirm("Czy na pewno chcesz usunąć tę notatkę?")) return;
-    
+
+    mutationVersionRef.current += 1;
+    pendingDeletesRef.current.add(noteId);
+    recentlyDeletedRef.current.set(noteId, Date.now());
+    pauseAutoSync(6000);
+
     // Optimistic UI update
-    setNotes((prevNotes) => prevNotes.filter((n) => n.id !== noteId));
-    
+    setNotes((prevNotes) => {
+      const next = prevNotes.filter((n) => n.id !== noteId);
+      notesRef.current = next;
+      return next;
+    });
+    if (selectedNoteId === noteId) {
+      setSelectedNoteId(null);
+    }
+
     try {
       await deleteNote(noteId);
+      recentlyDeletedRef.current.set(noteId, Date.now());
     } catch (e) {
       console.error("Failed to delete note:", e);
+      recentlyDeletedRef.current.delete(noteId);
+      pendingDeletesRef.current.delete(noteId);
       loadNotes(); // rollback
       alert("Nie udało się usunąć notatki.");
+      return;
+    } finally {
+      pendingDeletesRef.current.delete(noteId);
     }
   };
 

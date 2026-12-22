@@ -35,10 +35,28 @@ export const ProjectDetail: React.FC = () => {
   const [syncNotice, setSyncNotice] = useState<{ message: string; noteId?: string } | null>(null);
   const notesRef = useRef<Note[]>([]);
   const syncToastTimerRef = useRef<number | null>(null);
+  const mutationVersionRef = useRef(0);
+  const pendingDeletesRef = useRef<Set<string>>(new Set());
+  const recentlyDeletedRef = useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
     notesRef.current = notes;
   }, [notes]);
+
+  const filterOutDeletedNotes = useCallback((list: Note[]) => {
+    const now = Date.now();
+    recentlyDeletedRef.current.forEach((ts, nid) => {
+      if (now - ts > 15000) {
+        recentlyDeletedRef.current.delete(nid);
+      }
+    });
+    if (pendingDeletesRef.current.size === 0 && recentlyDeletedRef.current.size === 0) {
+      return list;
+    }
+    return list.filter(
+      (n) => !pendingDeletesRef.current.has(n.id) && !recentlyDeletedRef.current.has(n.id)
+    );
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -72,9 +90,13 @@ export const ProjectDetail: React.FC = () => {
   );
 
   const checkProjectUpdates = useCallback(async () => {
-    if (!id) return false;
+    if (!id || pendingDeletesRef.current.size > 0) return false;
+    const versionAtStart = mutationVersionRef.current;
     const data = await fetchProjectDetails(id);
-    const latestNotes = data.notes || [];
+    if (mutationVersionRef.current !== versionAtStart || pendingDeletesRef.current.size > 0) {
+      return false;
+    }
+    const latestNotes = filterOutDeletedNotes(data.notes || []);
     const prevNotes = notesRef.current;
     if (buildNotesFingerprint(prevNotes) === buildNotesFingerprint(latestNotes)) {
       return false;
@@ -97,9 +119,9 @@ export const ProjectDetail: React.FC = () => {
     if (syncToastTimerRef.current) window.clearTimeout(syncToastTimerRef.current);
     syncToastTimerRef.current = window.setTimeout(() => setSyncNotice(null), 6000);
     return true;
-  }, [id]);
+  }, [id, filterOutDeletedNotes]);
 
-  useAutoSync({
+  const { pauseFor: pauseAutoSync } = useAutoSync({
     enabled: Boolean(id) && !loading,
     intervalMs: hasPendingProcessing ? 4000 : 12000,
     onCheck: checkProjectUpdates,
@@ -157,13 +179,32 @@ export const ProjectDetail: React.FC = () => {
   };
 
   const handleDeleteNote = async (noteId: string) => {
+    pauseAutoSync(6000);
+    if (!window.confirm("Czy na pewno chcesz usunąć tę notatkę?")) return;
+
+    mutationVersionRef.current += 1;
+    pendingDeletesRef.current.add(noteId);
+    recentlyDeletedRef.current.set(noteId, Date.now());
+    pauseAutoSync(6000);
+
+    setNotes((prev) => {
+      const next = prev.filter((n) => n.id !== noteId);
+      notesRef.current = next;
+      return next;
+    });
+    if (selectedNoteId === noteId) setSelectedNoteId(null);
+
     try {
       await deleteNote(noteId);
-      setNotes((prev) => prev.filter((n) => n.id !== noteId));
-      if (selectedNoteId === noteId) setSelectedNoteId(null);
+      recentlyDeletedRef.current.set(noteId, Date.now());
     } catch (e) {
       console.error("Failed to delete note:", e);
+      recentlyDeletedRef.current.delete(noteId);
+      pendingDeletesRef.current.delete(noteId);
       loadProjectData();
+      alert("Nie udało się usunąć notatki.");
+    } finally {
+      pendingDeletesRef.current.delete(noteId);
     }
   };
 
