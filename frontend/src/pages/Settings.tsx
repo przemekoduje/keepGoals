@@ -197,7 +197,7 @@ export const Settings: React.FC = () => {
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   Potrzebujesz pełnego dostępu do pracy z klientami (Plan Pro)? Napisz na{' '}
                   <a
-                    href="mailto:przemokoduje@gmail.com?subject=KeepGoals%20Plan%20Pro"
+                    href="mailto:przemek.rakotny@gmail.com?subject=KeepGoals%20Plan%20Pro"
                     className="text-[#005BBF] font-semibold hover:underline"
                   >
                     przemokoduje@gmail.com
