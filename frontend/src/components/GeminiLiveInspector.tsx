@@ -1523,9 +1523,9 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
     : [];
 
   return (
-    <div className="fixed inset-0 z-[120] bg-black flex flex-col justify-between overflow-hidden font-sans text-white select-none">
+    <div className="fixed inset-0 h-[100dvh] z-[120] bg-black flex flex-col justify-between overflow-hidden font-sans text-white select-none">
       {/* ── Pasek górny ──────────────────────────────────────────────────────── */}
-      <div className="relative z-30 px-3 sm:px-4 pt-3 pb-2 bg-gradient-to-b from-black/90 via-black/65 to-transparent flex items-center justify-between gap-2">
+      <div className="relative z-30 shrink-0 px-3 sm:px-4 pt-3 pb-2 bg-gradient-to-b from-black/90 via-black/65 to-transparent flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <span
             className={`w-2.5 h-2.5 rounded-full shrink-0 ${
@@ -1673,7 +1673,7 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
       </div>
 
       {/* ── Główny podgląd kamery lub ekran startowy ────────────────────────── */}
-      <div className="relative flex-1 w-full bg-slate-950 flex items-center justify-center overflow-hidden">
+      <div className="relative flex-1 min-h-0 w-full bg-slate-950 flex items-center justify-center overflow-hidden">
         <video
           ref={(el) => {
             videoRef.current = el;
