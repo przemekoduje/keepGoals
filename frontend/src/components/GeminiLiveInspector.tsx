@@ -26,6 +26,8 @@ import {
   buildInspectionSystemInstruction,
   getChecklistForProtocol,
   getProtocolMeta,
+  getSubItemsForChecklistId,
+  type LiveHintsMode,
 } from '../services/inspectionTemplate';
 import {
   Loader2,
@@ -51,6 +53,12 @@ import {
   Radio,
   Trash2,
   Coins,
+  Lightbulb,
+  MapPin,
+  Sparkles,
+  ChevronDown,
+  ChevronUp,
+  Check,
 } from 'lucide-react';
 
 interface GeminiLiveInspectorProps {
@@ -61,6 +69,13 @@ interface GeminiLiveInspectorProps {
 
 type ConnectionState = 'setup' | 'connecting' | 'live' | 'reconnecting' | 'disconnected' | 'error';
 type ArchiveRecState = 'idle' | 'recording' | 'paused';
+
+interface ActiveInspectionZone {
+  checklistItemId: string;
+  detectedLocation: string;
+  priorityHints: string[];
+  updatedAt: string;
+}
 
 // Optymalizacja kosztu #2: 0.5 fps (1 klatka co 2 s — idealne do spokojnych oględzin, -50% tokenów wideo)
 const VIDEO_FRAME_INTERVAL_MS = 2000;
@@ -165,6 +180,12 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
   );
   const [propertyLabel, setPropertyLabel] = useState('');
   const [proactiveVideo, setProactiveVideo] = useState(true);
+  const [hintsMode, setHintsMode] = useState<LiveHintsMode>('voice_and_hud');
+  const [isHintsCardVisible, setIsHintsCardVisible] = useState(true);
+  const [isHintsCardCollapsed, setIsHintsCardCollapsed] = useState(false);
+  const [activeZone, setActiveZone] = useState<ActiveInspectionZone | null>(null);
+  const [checkedSubItems, setCheckedSubItems] = useState<Record<string, string[]>>({});
+  const [checklistFilter, setChecklistFilter] = useState<'all' | 'pending'>('all');
   const [autoRecordVideo, setAutoRecordVideo] = useState(true);
   const [markAsRealEstate, setMarkAsRealEstate] = useState(true);
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
@@ -214,6 +235,7 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
   const isMountedRef = useRef<boolean>(true);
   const isCameraPausedRef = useRef<boolean>(false);
   const checklistRef = useRef<LiveChecklistItemPayload[]>(checklist);
+  const hintsModeRef = useRef<LiveHintsMode>(hintsMode);
   const userDraftRef = useRef<string>('');
   const aiDraftRef = useRef<string>('');
   const toastTimerRef = useRef<number | null>(null);
@@ -228,6 +250,10 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
   useEffect(() => {
     checklistRef.current = checklist;
   }, [checklist]);
+
+  useEffect(() => {
+    hintsModeRef.current = hintsMode;
+  }, [hintsMode]);
 
   useEffect(() => {
     isCameraPausedRef.current = isCameraPausedForAI;
@@ -494,6 +520,10 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
       setLiveUserSubtitle('');
       setLiveAiSubtitle('');
       setIsCameraPausedForAI(false);
+      setActiveZone(null);
+      setCheckedSubItems({});
+      setIsHintsCardCollapsed(false);
+      setChecklistFilter('all');
       setRecElapsedSec(0);
       setUsageSummary({
         input_tokens: 0,
@@ -578,7 +608,77 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
         const args = (fc.args || {}) as Record<string, any>;
         const callName = fc.name || '';
 
-        if (callName === 'log_defect') {
+        if (callName === 'set_active_inspection_zone') {
+          const rawItemId = String(args.checklist_item_id || '').trim();
+          const detectedLocation = String(args.detected_location || '').trim();
+          const rawHints = Array.isArray(args.priority_hints)
+            ? args.priority_hints.map((h: unknown) => String(h || '').trim()).filter(Boolean)
+            : [];
+          const rawCheckedSubs = Array.isArray(args.checked_sub_items)
+            ? args.checked_sub_items.map((s: unknown) => String(s || '').trim().toLowerCase()).filter(Boolean)
+            : [];
+
+          const currentChecklist = checklistRef.current;
+          const matchedItem =
+            currentChecklist.find((item) => item.id === rawItemId) ||
+            currentChecklist.find(
+              (item) =>
+                detectedLocation &&
+                item.section.toLowerCase().includes(detectedLocation.toLowerCase().split(' ')[0])
+            ) ||
+            currentChecklist[0];
+
+          if (matchedItem && isMountedRef.current) {
+            const subDefs = getSubItemsForChecklistId(matchedItem.id);
+            const fallbackHints = subDefs.slice(0, 3).map((s) => s.label);
+            const finalHints = rawHints.length > 0 ? rawHints.slice(0, 4) : fallbackHints;
+
+            setActiveZone((prev) => {
+              const changedZone = prev?.checklistItemId !== matchedItem.id;
+              if (changedZone && hintsModeRef.current !== 'off') {
+                showToast(`📍 Strefa: ${matchedItem.section} — podpowiedzi kompletności`);
+              }
+              return {
+                checklistItemId: matchedItem.id,
+                detectedLocation: detectedLocation || matchedItem.section,
+                priorityHints: finalHints,
+                updatedAt: nowTimeStr(),
+              };
+            });
+
+            if (rawCheckedSubs.length > 0 && subDefs.length > 0) {
+              const matchedSubIds = subDefs
+                .filter((sub) =>
+                  rawCheckedSubs.some(
+                    (phrase) =>
+                      sub.label.toLowerCase().includes(phrase) ||
+                      phrase.includes(sub.label.toLowerCase().slice(0, 14))
+                  )
+                )
+                .map((sub) => sub.id);
+              if (matchedSubIds.length > 0) {
+                setCheckedSubItems((prev) => {
+                  const existing = new Set(prev[matchedItem.id] || []);
+                  matchedSubIds.forEach((sid) => existing.add(sid));
+                  return { ...prev, [matchedItem.id]: Array.from(existing) };
+                });
+              }
+            }
+          }
+
+          responses.push({
+            id: fc.id,
+            name: fc.name,
+            response: {
+              result: {
+                ok: Boolean(matchedItem),
+                checklist_item_id: matchedItem?.id || rawItemId,
+                hints_visible: hintsModeRef.current !== 'off',
+              },
+            },
+            scheduling: FunctionResponseScheduling.SILENT,
+          });
+        } else if (callName === 'log_defect') {
           const room = String(args.room || 'Ogólne').trim();
           const category = String(args.category || 'Ogólne').trim();
           const rawSev = String(args.severity || 'medium').toLowerCase();
@@ -801,7 +901,8 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
                 text: buildInspectionSystemInstruction(
                   checklistRef.current,
                   propertyLabel,
-                  inspectionType
+                  inspectionType,
+                  hintsModeRef.current
                 ),
               },
             ],
@@ -961,6 +1062,8 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
 
         // Krótkie przywitanie głosowe AI zaraz po połączeniu (tylko dla nowej sesji)
         if (!isReconnect) {
+          setIsHintsCardVisible(hintsModeRef.current !== 'off');
+          setIsHintsCardCollapsed(false);
           try {
             session.sendRealtimeInput({
               text: 'Rozpoczynamy przegląd techniczny nieruchomości. Przywitaj się krótko jednym zdaniem i zapytaj od czego zaczynamy.',
@@ -1110,7 +1213,7 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
     );
   };
 
-  // ─── Ręczne odhaczanie punktu checklisty w szufladzie ────────────────────
+  // ─── Ręczne odhaczanie punktu checklisty i obsługa podpowiedzi strefowych ─
   const cycleChecklistStatus = (itemId: string) => {
     const order: LiveChecklistItemPayload['status'][] = ['pending', 'ok', 'issue', 'na'];
     setChecklist((prev) =>
@@ -1120,6 +1223,115 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
         return { ...item, status: order[nextIdx] };
       })
     );
+  };
+
+  const toggleSubItemChecked = (checklistItemId: string, subItemId: string) => {
+    setCheckedSubItems((prev) => {
+      const current = new Set(prev[checklistItemId] || []);
+      if (current.has(subItemId)) current.delete(subItemId);
+      else current.add(subItemId);
+      return { ...prev, [checklistItemId]: Array.from(current) };
+    });
+  };
+
+  const selectManualInspectionZone = (item: LiveChecklistItemPayload) => {
+    const subs = getSubItemsForChecklistId(item.id);
+    setActiveZone({
+      checklistItemId: item.id,
+      detectedLocation: item.section,
+      priorityHints: subs.slice(0, 3).map((s) => s.label),
+      updatedAt: nowTimeStr(),
+    });
+    if (hintsMode === 'off') {
+      setHintsMode('hud_only');
+    }
+    setIsHintsCardVisible(true);
+    setIsHintsCardCollapsed(false);
+    setActiveDrawer('none');
+    showToast(`📍 Aktywna strefa: ${item.section}`);
+
+    if (sessionRef.current && connState === 'live') {
+      try {
+        sessionRef.current.sendRealtimeInput({
+          text:
+            hintsModeRef.current === 'voice_and_hud'
+              ? `Przechodzimy do strefy „${item.section}” (${item.label}). Podpowiedz krótko 1 zdaniem, na co najważniejszego zwrócić tu uwagę.`
+              : `Informacja kontekstowa (nie odpowiadaj głosem, chyba że zapytam): użytkownik przełączył aktywną strefę przeglądu na „${item.section}” (id="${item.id}").`,
+        });
+      } catch {}
+    }
+  };
+
+  const handleAskHintsHere = () => {
+    if (!sessionRef.current || connState !== 'live') return;
+    if (!isHintsCardVisible) setIsHintsCardVisible(true);
+    setIsHintsCardCollapsed(false);
+    const pendingList = checklistRef.current
+      .filter((c) => c.status === 'pending')
+      .map((c) => c.section)
+      .slice(0, 4)
+      .join(', ');
+    try {
+      sessionRef.current.sendRealtimeInput({
+        text: `Spójrz na bieżący kadr z kamery. Rozpoznaj gdzie teraz jestem, wywołaj set_active_inspection_zone i krótko podpowiedz, jakie najważniejsze elementy powinienem tu sprawdzić dla kompletności przeglądu.${
+          pendingList ? ` Niesprawdzone sekcje: ${pendingList}.` : ''
+        }`,
+      });
+      showToast('💡 Pytam Gemini o podpowiedzi dla tego miejsca...');
+    } catch {}
+  };
+
+  const handleMarkActiveZoneStatus = (itemId: string, nextStatus: 'ok' | 'issue') => {
+    const targetItem = checklistRef.current.find((c) => c.id === itemId);
+    setChecklist((prev) =>
+      prev.map((item) => (item.id === itemId ? { ...item, status: nextStatus } : item))
+    );
+    showToast(
+      nextStatus === 'ok'
+        ? `✅ Oznaczono jako OK: ${targetItem?.section || itemId}`
+        : `⚠️ Oznaczono z uwagami: ${targetItem?.section || itemId}`
+    );
+    if (sessionRef.current && connState === 'live' && targetItem) {
+      try {
+        sessionRef.current.sendRealtimeInput({
+          text: `Użytkownik oznaczył punkt checklisty „${targetItem.section}” (id="${itemId}") jako ${
+            nextStatus === 'ok' ? 'OK (bez uwag)' : 'UWAGI'
+          }. Przyjmij do wiadomości krótko lub milcząco.`,
+        });
+      } catch {}
+    }
+  };
+
+  const toggleLiveHintsOverlay = () => {
+    if (!isHintsCardVisible) {
+      if (hintsMode === 'off') setHintsMode('hud_only');
+      setIsHintsCardVisible(true);
+      setIsHintsCardCollapsed(false);
+      showToast('💡 Podpowiedzi kompletności na ekranie: WŁ.');
+    } else {
+      setIsHintsCardVisible(false);
+      showToast('💡 Ukryto kartę podpowiedzi (możesz włączyć w każdej chwili)');
+    }
+  };
+
+  const toggleVoiceHintsInSession = () => {
+    const nextMode: LiveHintsMode = hintsMode === 'voice_and_hud' ? 'hud_only' : 'voice_and_hud';
+    setHintsMode(nextMode);
+    showToast(
+      nextMode === 'voice_and_hud'
+        ? '🔊 Podpowiedzi głosowe kompletności: WŁ.'
+        : '🤫 Tryb cichy: podpowiedzi tylko na ekranie'
+    );
+    if (sessionRef.current && connState === 'live') {
+      try {
+        sessionRef.current.sendRealtimeInput({
+          text:
+            nextMode === 'voice_and_hud'
+              ? 'Zmiana ustawienia: włączono krótkie głosowe przypomnienia o brakujących elementach w bieżącej strefie (1 zdanie w przerwie rozmowy).'
+              : 'Zmiana ustawienia: przełączono na tryb cichy podpowiedzi. Wywołuj set_active_inspection_zone na ekranie, ale nie przerywaj głosem przypomnieniami, chyba że wyraźnie zapytam.',
+        });
+      } catch {}
+    }
   };
 
   // ─── Zakończenie sesji, upload archiwum wideo i zapis Protokołu ──────────
@@ -1174,10 +1386,31 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
         });
       }
 
+      const enrichedChecklist = checklist.map((item) => {
+        const checkedIds = checkedSubItems[item.id] || [];
+        if (checkedIds.length === 0) return item;
+        const subLabels = getSubItemsForChecklistId(item.id)
+          .filter((s) => checkedIds.includes(s.id))
+          .map((s) => s.label);
+        if (subLabels.length === 0) return item;
+        const suffix = `Sprawdzone elementy: ${subLabels.join('; ')}`;
+        const existingNotes = (item.notes || '').trim();
+        const mergedNotes = existingNotes
+          ? existingNotes.includes('Sprawdzone elementy:')
+            ? existingNotes
+            : `${existingNotes} | ${suffix}`
+          : suffix;
+        return {
+          ...item,
+          status: item.status === 'pending' ? 'ok' : item.status,
+          notes: mergedNotes,
+        };
+      });
+
       await saveLiveInspectionReport({
         property_label: propertyLabel.trim(),
         inspection_type: inspectionType,
-        checklist,
+        checklist: enrichedChecklist,
         defects,
         photos,
         transcript: finalTranscript,
@@ -1190,6 +1423,8 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
 
       // Reset stanu na następną sesję
       setChecklist(cloneDefaultChecklist(inspectionType));
+      setActiveZone(null);
+      setCheckedSubItems({});
       setDefects([]);
       setPhotos([]);
       setTranscript([]);
@@ -1227,7 +1462,19 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
   if (!isOpen) return null;
 
   const checkedCount = checklist.filter((c) => c.status !== 'pending').length;
+  const pendingCount = checklist.length - checkedCount;
+  const completenessPercent =
+    checklist.length > 0 ? Math.round((checkedCount / checklist.length) * 100) : 0;
   const totalEvidenceCount = defects.length + photos.length;
+  const activeZoneItem = activeZone
+    ? checklist.find((c) => c.id === activeZone.checklistItemId) || null
+    : null;
+  const activeZoneSubItems = activeZone
+    ? getSubItemsForChecklistId(activeZone.checklistItemId)
+    : [];
+  const activeZoneCheckedIds = activeZone
+    ? checkedSubItems[activeZone.checklistItemId] || []
+    : [];
 
   return (
     <div className="fixed inset-0 z-[120] bg-black flex flex-col justify-between overflow-hidden font-sans text-white select-none">
@@ -1288,6 +1535,24 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
         <div className="flex items-center gap-1.5 shrink-0">
           {connState !== 'setup' && (
             <>
+              <button
+                type="button"
+                onClick={toggleLiveHintsOverlay}
+                className={`px-2 py-1.5 rounded-full text-xs font-bold flex items-center gap-1 backdrop-blur-md transition-all ${
+                  isHintsCardVisible
+                    ? 'bg-amber-400 text-slate-950'
+                    : 'bg-white/15 text-white hover:bg-white/25'
+                }`}
+                title={
+                  isHintsCardVisible
+                    ? 'Ukryj kontekstowe podpowiedzi strefowe'
+                    : 'Pokaż kontekstowe podpowiedzi strefowe'
+                }
+              >
+                <Lightbulb className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Podpowiedzi</span>
+              </button>
+
               <button
                 type="button"
                 onClick={() =>
@@ -1499,6 +1764,44 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
                 <span className="font-bold shrink-0 ml-2">{proactiveVideo ? 'WŁ.' : 'WYŁ.'}</span>
               </button>
 
+              {/* Opcjonalny Asystent Kompletności i Podpowiedzi Strefowych */}
+              <div className="rounded-xl border border-amber-500/35 bg-amber-950/25 p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5 text-xs font-bold text-amber-200">
+                    <Lightbulb className="w-4 h-4 text-amber-400 shrink-0" />
+                    <span>Podpowiedzi kompletności (opcjonalne)</span>
+                  </span>
+                </div>
+                <p className="text-[10px] text-slate-300 leading-snug">
+                  AI rozpoznaje miejsce na kamerze (np. dach, komin, balkon) i przypomina, co tu sprawdzić (np. obróbki blacharskie, rynny).
+                </p>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      ['voice_and_hud', 'Ekran + głos'],
+                      ['hud_only', 'Tylko ekran'],
+                      ['off', 'Wyłączone'],
+                    ] as [LiveHintsMode, string][]
+                  ).map(([modeVal, modeLabel]) => (
+                    <button
+                      key={modeVal}
+                      type="button"
+                      onClick={() => {
+                        setHintsMode(modeVal);
+                        setIsHintsCardVisible(modeVal !== 'off');
+                      }}
+                      className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border transition-all ${
+                        hintsMode === modeVal
+                          ? 'bg-amber-400 border-amber-300 text-slate-950 shadow-sm'
+                          : 'bg-slate-900/70 border-slate-700 text-slate-300 hover:border-slate-500'
+                      }`}
+                    >
+                      {modeLabel}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <button
                 type="button"
                 onClick={() => setMarkAsRealEstate((v) => !v)}
@@ -1599,6 +1902,251 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
           </div>
         )}
 
+        {/* ── Opcjonalna karta HUD: Podpowiedzi strefowe i kompletność przeglądu ── */}
+        {connState === 'live' &&
+          activeDrawer === 'none' &&
+          !isSavingReport &&
+          isHintsCardVisible && (
+            <div className="absolute top-3 left-3 right-3 sm:left-auto sm:right-3 sm:w-[340px] z-25">
+              {!activeZone ? (
+                <div className="bg-slate-950/80 backdrop-blur-md border border-amber-400/35 rounded-2xl px-3 py-2.5 shadow-xl flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Lightbulb className="w-4 h-4 text-amber-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-bold text-amber-100 truncate">
+                        Asystent kompletności ({checkedCount}/{checklist.length})
+                      </div>
+                      <div className="text-[10px] text-slate-300 truncate">
+                        Pokaż miejsce kamerą — podpowiem, co sprawdzić
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleAskHintsHere}
+                      className="px-2.5 py-1 rounded-full bg-amber-400 hover:bg-amber-300 text-slate-950 text-[10px] font-extrabold transition-colors"
+                      title="Zapytaj AI o podpowiedzi dla aktualnego kadru"
+                    >
+                      Co tu sprawdzić?
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsHintsCardVisible(false)}
+                      className="p-1 rounded-full text-slate-400 hover:text-white"
+                      title="Ukryj kartę podpowiedzi"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ) : isHintsCardCollapsed ? (
+                <div className="bg-slate-950/80 backdrop-blur-md border border-emerald-400/40 rounded-full px-3 py-1.5 shadow-xl flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsHintsCardCollapsed(false)}
+                    className="flex items-center gap-1.5 min-w-0 flex-1 text-left"
+                  >
+                    <MapPin className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span className="text-[11px] font-bold text-white truncate">
+                      {activeZoneItem?.section || activeZone.detectedLocation}
+                    </span>
+                    {activeZoneSubItems.length > 0 && (
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 shrink-0">
+                        {activeZoneCheckedIds.length}/{activeZoneSubItems.length}
+                      </span>
+                    )}
+                    <ChevronDown className="w-3.5 h-3.5 text-slate-300 shrink-0 ml-auto" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleAskHintsHere}
+                    className="px-2 py-0.5 rounded-full bg-amber-400/90 text-slate-950 text-[10px] font-extrabold shrink-0"
+                    title="Zapytaj AI o podpowiedzi dla tego kadru"
+                  >
+                    Podpowiedz
+                  </button>
+                </div>
+              ) : (
+                <div className="bg-slate-950/84 backdrop-blur-md border border-emerald-400/40 rounded-2xl shadow-2xl overflow-hidden">
+                  {/* Nagłówek strefy */}
+                  <div className="px-3 py-2 bg-emerald-950/50 border-b border-white/10 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <MapPin className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-extrabold text-white truncate flex items-center gap-1.5">
+                          <span className="truncate">
+                            {activeZoneItem?.section || activeZone.detectedLocation}
+                          </span>
+                          {activeZoneSubItems.length > 0 && (
+                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-emerald-500/25 text-emerald-200 shrink-0">
+                              {activeZoneCheckedIds.length}/{activeZoneSubItems.length}
+                            </span>
+                          )}
+                        </div>
+                        {activeZone.detectedLocation &&
+                          activeZone.detectedLocation !== activeZoneItem?.section && (
+                            <div className="text-[10px] text-emerald-200/80 truncate">
+                              W kadrze: {activeZone.detectedLocation}
+                            </div>
+                          )}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={toggleVoiceHintsInSession}
+                        className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold border transition-colors ${
+                          hintsMode === 'voice_and_hud'
+                            ? 'bg-emerald-500/25 border-emerald-400/50 text-emerald-200'
+                            : 'bg-white/10 border-white/15 text-slate-300'
+                        }`}
+                        title={
+                          hintsMode === 'voice_and_hud'
+                            ? 'AI podpowiada także głosem (kliknij, aby przełączyć na tryb cichy)'
+                            : 'Tryb cichy — tylko ekran (kliknij, aby włączyć głosowe podpowiedzi)'
+                        }
+                      >
+                        {hintsMode === 'voice_and_hud' ? 'Głos WŁ' : 'Cichy'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIsHintsCardCollapsed(true)}
+                        className="p-1 rounded-full hover:bg-white/15 text-slate-300"
+                        title="Zwiń do paska"
+                      >
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIsHintsCardVisible(false)}
+                        className="p-1 rounded-full hover:bg-white/15 text-slate-300"
+                        title="Ukryj podpowiedzi"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Treść: podpowiedzi AI + interaktywna mini-checklista strefy */}
+                  <div className="px-3 py-2 max-h-[34vh] overflow-y-auto space-y-2">
+                    {activeZone.priorityHints.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1">
+                          <Sparkles className="w-3 h-3" />
+                          <span>Podpowiedź AI — sprawdź tutaj:</span>
+                        </div>
+                        <ul className="space-y-1">
+                          {activeZone.priorityHints.map((hint, idx) => (
+                            <li
+                              key={idx}
+                              className="text-[11px] leading-snug text-amber-100 bg-amber-500/10 border border-amber-400/20 rounded-lg px-2 py-1"
+                            >
+                              • {hint}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {activeZoneSubItems.length > 0 && (
+                      <div className="space-y-1 pt-1 border-t border-white/10">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                          Elementy w tej strefie (kliknij, aby odhaczyć):
+                        </div>
+                        <div className="space-y-1">
+                          {activeZoneSubItems.map((sub) => {
+                            const isChecked = activeZoneCheckedIds.includes(sub.id);
+                            return (
+                              <button
+                                key={sub.id}
+                                type="button"
+                                onClick={() =>
+                                  toggleSubItemChecked(activeZone.checklistItemId, sub.id)
+                                }
+                                className={`w-full text-left flex items-start gap-2 px-2 py-1.5 rounded-lg text-[11px] transition-all border ${
+                                  isChecked
+                                    ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200 line-through opacity-80'
+                                    : 'bg-white/5 border-white/10 text-slate-100 hover:bg-white/10'
+                                }`}
+                              >
+                                <span
+                                  className={`mt-0.5 w-3.5 h-3.5 rounded flex items-center justify-center shrink-0 border ${
+                                    isChecked
+                                      ? 'bg-emerald-500 border-emerald-400 text-slate-950'
+                                      : 'border-slate-400'
+                                  }`}
+                                >
+                                  {isChecked && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                                </span>
+                                <span className="leading-snug">{sub.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Szybkie akcje na dole karty HUD */}
+                  <div className="px-3 py-2 bg-black/40 border-t border-white/10 flex items-center justify-between gap-1.5 flex-wrap">
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleMarkActiveZoneStatus(activeZone.checklistItemId, 'ok')
+                        }
+                        className={`px-2 py-1 rounded-lg text-[10px] font-extrabold transition-colors ${
+                          activeZoneItem?.status === 'ok'
+                            ? 'bg-emerald-500 text-slate-950'
+                            : 'bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-200'
+                        }`}
+                      >
+                        ✅ Sekcja OK
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleMarkActiveZoneStatus(activeZone.checklistItemId, 'issue')
+                        }
+                        className={`px-2 py-1 rounded-lg text-[10px] font-extrabold transition-colors ${
+                          activeZoneItem?.status === 'issue'
+                            ? 'bg-rose-500 text-white'
+                            : 'bg-rose-500/20 hover:bg-rose-500/35 text-rose-200'
+                        }`}
+                      >
+                        ⚠️ Uwagi
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={handleAskHintsHere}
+                        className="px-2 py-1 rounded-lg bg-amber-400/90 hover:bg-amber-300 text-slate-950 text-[10px] font-extrabold transition-colors"
+                        title="Zapytaj AI o dodatkowe podpowiedzi dla tego miejsca"
+                      >
+                        Co tu jeszcze?
+                      </button>
+                      {pendingCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setChecklistFilter('pending');
+                            setActiveDrawer('checklist');
+                          }}
+                          className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 text-[10px] font-bold transition-colors"
+                          title="Pokaż jeszcze niesprawdzone sekcje"
+                        >
+                          Braki ({pendingCount})
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
         {/* Napisy na żywo + wskaźnik mówienia/słuchania */}
         {connState === 'live' && activeDrawer === 'none' && !isSavingReport && (
           <div className="absolute bottom-3 left-4 right-4 z-20 space-y-2 pointer-events-none">
@@ -1662,60 +2210,157 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
         {/* ── Szuflada: Checklista Przeglądu Technicznego ─────────────────────── */}
         {activeDrawer === 'checklist' && (
           <div className="absolute inset-x-3 top-3 bottom-3 z-30 bg-slate-950/92 backdrop-blur-xl border border-white/15 rounded-3xl flex flex-col overflow-hidden">
-            <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between">
-              <div>
-                <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
-                  <ClipboardCheck className="w-4 h-4 text-emerald-400" />
-                  Checklista Przeglądu ({checkedCount}/{checklist.length})
-                </h3>
-                <p className="text-[11px] text-slate-400">
-                  AI aktualizuje punkty na żywo — możesz też kliknąć punkt ręcznie.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setActiveDrawer('none')}
-                className="p-1.5 rounded-full bg-white/10 hover:bg-white/20"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="flex-1 overflow-y-auto p-3 space-y-2">
-              {checklist.map((item) => (
+            <div className="px-4 py-3 border-b border-white/10 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
+                    <ClipboardCheck className="w-4 h-4 text-emerald-400" />
+                    Kompletność przeglądu ({checkedCount}/{checklist.length} • {completenessPercent}%)
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    Wybierz strefę, aby włączyć podpowiedzi na ekranie, albo kliknij status punktu.
+                  </p>
+                </div>
                 <button
-                  key={item.id}
                   type="button"
-                  onClick={() => cycleChecklistStatus(item.id)}
-                  className={`w-full text-left p-3 rounded-2xl border transition-all ${
-                    item.status === 'ok'
-                      ? 'bg-emerald-950/60 border-emerald-500/40'
-                      : item.status === 'issue'
-                        ? 'bg-rose-950/60 border-rose-500/50'
-                        : item.status === 'na'
-                          ? 'bg-slate-900/60 border-slate-700 opacity-60'
-                          : 'bg-slate-900/80 border-white/10'
-                  }`}
+                  onClick={() => setActiveDrawer('none')}
+                  className="p-1.5 rounded-full bg-white/10 hover:bg-white/20"
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="text-xs font-bold text-white">{item.section}</div>
-                      <div className="text-[11px] text-slate-300 mt-0.5">{item.label}</div>
-                      {item.notes && (
-                        <div className="text-[11px] text-amber-300 mt-1 italic">{item.notes}</div>
-                      )}
-                    </div>
-                    <span className="text-xs font-bold shrink-0 px-2 py-0.5 rounded-full bg-black/40">
-                      {item.status === 'ok'
-                        ? '✅ OK'
-                        : item.status === 'issue'
-                          ? '⚠️ Uwagi'
-                          : item.status === 'na'
-                            ? '➖ N/D'
-                            : '⬜ Oczekuje'}
-                    </span>
-                  </div>
+                  <X className="w-4 h-4" />
                 </button>
-              ))}
+              </div>
+
+              {/* Pasek kompletności + filtr */}
+              <div className="space-y-2">
+                <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-emerald-500 to-teal-400 transition-all duration-300"
+                    style={{ width: `${completenessPercent}%` }}
+                  />
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setChecklistFilter('all')}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-bold transition-colors ${
+                      checklistFilter === 'all'
+                        ? 'bg-emerald-500 text-slate-950'
+                        : 'bg-white/10 text-slate-300 hover:bg-white/20'
+                    }`}
+                  >
+                    Wszystkie ({checklist.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setChecklistFilter('pending')}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-bold transition-colors ${
+                      checklistFilter === 'pending'
+                        ? 'bg-amber-400 text-slate-950'
+                        : 'bg-white/10 text-slate-300 hover:bg-white/20'
+                    }`}
+                  >
+                    Do sprawdzenia ({pendingCount})
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
+              {checklist
+                .filter((item) => (checklistFilter === 'pending' ? item.status === 'pending' : true))
+                .map((item) => {
+                  const subItems = getSubItemsForChecklistId(item.id);
+                  const checkedIds = checkedSubItems[item.id] || [];
+                  const isCurrentZone = activeZone?.checklistItemId === item.id;
+                  return (
+                    <div
+                      key={item.id}
+                      className={`w-full text-left p-3 rounded-2xl border transition-all space-y-2 ${
+                        isCurrentZone
+                          ? 'ring-1 ring-amber-400/70 bg-slate-900/95 border-amber-400/50'
+                          : item.status === 'ok'
+                            ? 'bg-emerald-950/60 border-emerald-500/40'
+                            : item.status === 'issue'
+                              ? 'bg-rose-950/60 border-rose-500/50'
+                              : item.status === 'na'
+                                ? 'bg-slate-900/60 border-slate-700 opacity-60'
+                                : 'bg-slate-900/80 border-white/10'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-white flex items-center gap-1.5 flex-wrap">
+                            <span>{item.section}</span>
+                            {isCurrentZone && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-400/20 text-amber-300 font-bold">
+                                Aktywna strefa
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-300 mt-0.5">{item.label}</div>
+                          {item.notes && (
+                            <div className="text-[11px] text-amber-300 mt-1 italic">
+                              {item.notes}
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => cycleChecklistStatus(item.id)}
+                          className="text-xs font-bold shrink-0 px-2.5 py-1 rounded-full bg-black/45 hover:bg-black/70 border border-white/10 cursor-pointer"
+                          title="Kliknij, aby zmienić status (Oczekuje → OK → Uwagi → N/D)"
+                        >
+                          {item.status === 'ok'
+                            ? '✅ OK'
+                            : item.status === 'issue'
+                              ? '⚠️ Uwagi'
+                              : item.status === 'na'
+                                ? '➖ N/D'
+                                : '⬜ Oczekuje'}
+                        </button>
+                      </div>
+
+                      {subItems.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {subItems.map((sub) => {
+                            const done = checkedIds.includes(sub.id);
+                            return (
+                              <button
+                                key={sub.id}
+                                type="button"
+                                onClick={() => toggleSubItemChecked(item.id, sub.id)}
+                                className={`text-[10px] px-2 py-1 rounded-lg border text-left transition-colors ${
+                                  done
+                                    ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200 line-through'
+                                    : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
+                                }`}
+                              >
+                                {done ? '✓ ' : '• '}
+                                {sub.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      <div className="flex justify-end pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => selectManualInspectionZone(item)}
+                          className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-300 hover:text-amber-200 px-2 py-1 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 transition-colors"
+                        >
+                          <MapPin className="w-3 h-3" />
+                          <span>Jestem tutaj — pokaż podpowiedzi</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              {checklistFilter === 'pending' && pendingCount === 0 && (
+                <div className="text-center py-8 text-xs text-emerald-300 font-semibold">
+                  ✅ Wszystkie punkty checklisty zostały sprawdzone! Przegląd jest kompletny.
+                </div>
+              )}
             </div>
           </div>
         )}
