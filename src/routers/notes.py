@@ -7,7 +7,15 @@ import urllib.request
 import urllib.error
 from datetime import datetime, timezone
 from typing import List
-from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Form, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status, UploadFile, File, Form, BackgroundTasks
+from fastapi.responses import StreamingResponse
+from starlette.background import BackgroundTask
+from src.services.export_service import (
+    build_note_zip_tempfile,
+    collect_note_allowed_urls,
+    fetch_media_bytes,
+    sanitize_filename,
+)
 from src.auth import verify_token
 from src.config import settings
 from src.database import get_db
@@ -1034,6 +1042,113 @@ def send_note_to_agentos(
         )
     )
     return updated
+
+
+@router.get("/{note_id}/export-zip")
+def export_note_zip(
+    note_id: str,
+    include_media: bool = Query(default=True, description="Czy dołączyć surowe nagranie wideo/audio"),
+    user: dict = Depends(verify_token),
+    db = Depends(get_db),
+):
+    """
+    Generuje i strumieniuje kompletną paczkę .ZIP dla notatki/zlecenia:
+    protokoły (HTML/MD), transkrypcja, wszystkie zdjęcia, opcjonalnie wideo/audio oraz załączniki.
+    Całkowicie darmowe (nie obciąża limitów AI).
+    """
+    uid = user["uid"]
+    note = get_note(db, uid, note_id)
+    if not note:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"message": f"Notatka o ID {note_id} nie została znaleziona."},
+        )
+
+    tmp_path, zip_filename = build_note_zip_tempfile(
+        db=db,
+        uid=uid,
+        note_id=note_id,
+        note=note,
+        include_media=include_media,
+    )
+
+    def _iter_file(path: str, chunk_size: int = 1024 * 1024):
+        with open(path, "rb") as f:
+            while True:
+                chunk = f.read(chunk_size)
+                if not chunk:
+                    break
+                yield chunk
+
+    def _cleanup(path: str):
+        try:
+            if os.path.exists(path):
+                os.unlink(path)
+        except Exception:
+            pass
+
+    return StreamingResponse(
+        _iter_file(tmp_path),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{zip_filename}"',
+            "Cache-Control": "no-store",
+        },
+        background=BackgroundTask(_cleanup, tmp_path),
+    )
+
+
+@router.get("/{note_id}/download-media")
+def download_note_media(
+    note_id: str,
+    url: str = Query(..., description="URL pliku należącego do notatki"),
+    filename: str = Query(default="", description="Opcjonalna nazwa pliku do zapisu"),
+    user: dict = Depends(verify_token),
+    db = Depends(get_db),
+):
+    """
+    Wymusza bezpośrednie pobranie pojedynczego pliku (wideo/audio/zdjęcie/załącznik) na dysk
+    z nagłówkiem Content-Disposition: attachment (omija blokadę cross-origin w przeglądarce).
+    """
+    uid = user["uid"]
+    note = get_note(db, uid, note_id)
+    if not note:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"message": f"Notatka o ID {note_id} nie została znaleziona."},
+        )
+
+    clean_url = (url or "").strip()
+    allowed = collect_note_allowed_urls(db, uid, note, note_id)
+    if clean_url not in allowed:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"message": "Ten plik nie należy do wybranej notatki."},
+        )
+
+    data, ct = fetch_media_bytes(clean_url)
+    if not data:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"message": "Nie udało się odczytać pliku z magazynu."},
+        )
+
+    base_name = filename.strip() or (note.get("title") or "material")
+    if "." in base_name and len(base_name.rsplit(".", 1)[-1]) <= 5:
+        stem, ext = base_name.rsplit(".", 1)
+        safe_name = f"{sanitize_filename(stem, max_len=60)}.{sanitize_filename(ext, max_len=6)}"
+    else:
+        ext_guess = ".mp4" if "video" in ct else ".m4a" if "audio" in ct else ".jpg" if "image" in ct else ".bin"
+        safe_name = f"{sanitize_filename(base_name, max_len=60)}{ext_guess}"
+
+    return Response(
+        content=data,
+        media_type=ct or "application/octet-stream",
+        headers={
+            "Content-Disposition": f'attachment; filename="{safe_name}"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @public_router.post("/{share_token}/complete")

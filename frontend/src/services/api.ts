@@ -1831,3 +1831,83 @@ export async function matchProtocolPhotoTopics(
 }
 
 
+
+function triggerBlobDownload(blob: Blob, filename: string) {
+  const objectUrl = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = objectUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 10000);
+}
+
+function parseFilenameFromDisposition(
+  header: string | null,
+  fallback: string
+): string {
+  if (!header) return fallback;
+  const match = header.match(/filename\*?=(?:UTF-8''|")?([^";\n]+)/i);
+  if (match?.[1]) {
+    try {
+      return decodeURIComponent(match[1].replace(/"/g, "").trim());
+    } catch {
+      return match[1].replace(/"/g, "").trim();
+    }
+  }
+  return fallback;
+}
+
+export async function downloadNoteZip(
+  noteId: string,
+  includeMedia = true,
+  fallbackTitle = "KeepGoals_Paczka"
+): Promise<void> {
+  const headers = await getAuthHeaders();
+  const res = await fetch(
+    `${API_URL}/api/v1/notes/${encodeURIComponent(noteId)}/export-zip?include_media=${includeMedia ? "true" : "false"}`,
+    { method: "GET", headers }
+  );
+  if (!res.ok) {
+    throw new Error(`Nie udało się wygenerować paczki ZIP (${res.status})`);
+  }
+  const blob = await res.blob();
+  const safeFallback = `${fallbackTitle.replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 50) || "KeepGoals_Paczka"}.zip`;
+  const filename = parseFilenameFromDisposition(
+    res.headers.get("content-disposition"),
+    safeFallback
+  );
+  triggerBlobDownload(blob, filename);
+}
+
+export async function downloadNoteMediaFile(
+  noteId: string,
+  url: string,
+  filename?: string
+): Promise<void> {
+  if (url.startsWith("data:")) {
+    const res = await fetch(url);
+    const blob = await res.blob();
+    triggerBlobDownload(blob, filename || "material");
+    return;
+  }
+
+  const headers = await getAuthHeaders();
+  const params = new URLSearchParams({ url });
+  if (filename) params.set("filename", filename);
+
+  const res = await fetch(
+    `${API_URL}/api/v1/notes/${encodeURIComponent(noteId)}/download-media?${params.toString()}`,
+    { method: "GET", headers }
+  );
+  if (!res.ok) {
+    throw new Error(`Nie udało się pobrać pliku (${res.status})`);
+  }
+  const blob = await res.blob();
+  const resolvedName = parseFilenameFromDisposition(
+    res.headers.get("content-disposition"),
+    filename || "material"
+  );
+  triggerBlobDownload(blob, resolvedName);
+}

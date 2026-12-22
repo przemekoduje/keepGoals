@@ -85,6 +85,8 @@ import {
   renderProtocolFloorPlanVisual,
   saveProtocolFloorPlanPng,
   deleteGeneratedDocument,
+  downloadNoteZip,
+  downloadNoteMediaFile,
 } from "../services/api";
 import type {
   Note,
@@ -228,6 +230,32 @@ export const NoteModal: React.FC<NoteModalProps> = ({
   const [recipientEmail, setRecipientEmail] = useState(user?.email || "");
   const [isSendingEmail, setIsSendingEmail] = useState(false);
   const [emailStatusMessage, setEmailStatusMessage] = useState<string | null>(null);
+  const [isExportingZip, setIsExportingZip] = useState(false);
+  const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
+  const [isDownloadingMedia, setIsDownloadingMedia] = useState(false);
+
+  const handleDownloadZip = async (includeMedia: boolean) => {
+    setIsExportMenuOpen(false);
+    setIsExportingZip(true);
+    try {
+      await downloadNoteZip(note.id, includeMedia, note.title || "KeepGoals_Paczka");
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Nie udało się pobrać paczki ZIP.");
+    } finally {
+      setIsExportingZip(false);
+    }
+  };
+
+  const handleDownloadSingleMedia = async (url: string, title?: string) => {
+    setIsDownloadingMedia(true);
+    try {
+      await downloadNoteMediaFile(note.id, url, title || note.title || "material");
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Nie udało się pobrać pliku.");
+    } finally {
+      setIsDownloadingMedia(false);
+    }
+  };
 
   // Extracted content metadata
   const extractedImages = useMemo(() => extractMarkdownImages(note.content), [note.content]);
@@ -1244,6 +1272,55 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                 <span>Edytuj</span>
               </button>
             )}
+
+            {/* Pobierz paczkę .ZIP (pełna lub lekka) */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setIsExportMenuOpen((v) => !v)}
+                disabled={isExportingZip}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-ws-surface-lowest dark:bg-neutral-900 border border-ws-outline-variant dark:border-neutral-700 text-xs sm:text-sm font-medium text-ws-on-surface dark:text-neutral-100 hover:bg-ws-surface-low dark:hover:bg-neutral-800 transition-colors cursor-pointer disabled:opacity-60"
+                title="Pobierz wszystkie materiały (protokół, zdjęcia, wideo) jako paczkę .ZIP"
+              >
+                {isExportingZip ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                <span className="hidden sm:inline">
+                  {isExportingZip ? "Pakowanie..." : "Pobierz .ZIP"}
+                </span>
+              </button>
+
+              {isExportMenuOpen && (
+                <div className="absolute right-0 top-full mt-2 w-64 rounded-2xl bg-ws-surface-lowest dark:bg-neutral-900 border border-ws-outline-variant dark:border-neutral-700 shadow-xl py-1.5 z-50">
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadZip(true)}
+                    className="w-full px-3.5 py-2.5 text-left hover:bg-ws-surface-low dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+                  >
+                    <div className="text-xs font-semibold text-ws-on-surface dark:text-neutral-100">
+                      Pełna paczka (.ZIP)
+                    </div>
+                    <div className="text-[11px] text-ws-on-surface-variant dark:text-neutral-400">
+                      Protokoły, notatka, zdjęcia + surowe wideo/audio
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadZip(false)}
+                    className="w-full px-3.5 py-2.5 text-left hover:bg-ws-surface-low dark:hover:bg-neutral-800 transition-colors cursor-pointer border-t border-ws-outline-variant/40 dark:border-neutral-800"
+                  >
+                    <div className="text-xs font-semibold text-ws-on-surface dark:text-neutral-100">
+                      Lekka paczka do maila (.ZIP)
+                    </div>
+                    <div className="text-[11px] text-ws-on-surface-variant dark:text-neutral-400">
+                      Protokoły, zdjęcia i transkrypcja (bez wideo)
+                    </div>
+                  </button>
+                </div>
+              )}
+            </div>
 
             <button
               type="button"
@@ -2279,16 +2356,25 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                     <span>{isFloatingMediaOpen ? "Dokuj" : "Powiększ"}</span>
                   </button>
 
-                  <a
-                    href={activeViewerMedia.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-ws-surface-low dark:bg-neutral-800 border border-ws-outline-variant dark:border-neutral-700 text-xs font-medium text-ws-on-surface-variant dark:text-neutral-300 hover:bg-ws-surface-container dark:hover:bg-neutral-700 transition-colors"
-                    title="Pobierz lub otwórz oryginalny plik"
+                  <button
+                    type="button"
+                    disabled={isDownloadingMedia}
+                    onClick={() =>
+                      void handleDownloadSingleMedia(
+                        activeViewerMedia.url,
+                        activeViewerMedia.title
+                      )
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-ws-surface-low dark:bg-neutral-800 border border-ws-outline-variant dark:border-neutral-700 text-xs font-medium text-ws-on-surface-variant dark:text-neutral-300 hover:bg-ws-surface-container dark:hover:bg-neutral-700 transition-colors cursor-pointer disabled:opacity-60"
+                    title="Pobierz oryginalny plik na komputer"
                   >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Plik</span>
-                  </a>
+                    {isDownloadingMedia ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Download className="w-3.5 h-3.5" />
+                    )}
+                    <span>{isDownloadingMedia ? "Pobieram..." : "Pobierz"}</span>
+                  </button>
                 </div>
               </div>
 
