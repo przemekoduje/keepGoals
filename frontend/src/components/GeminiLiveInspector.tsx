@@ -59,6 +59,7 @@ import {
   ChevronDown,
   ChevronUp,
   Check,
+  Download,
 } from 'lucide-react';
 
 interface GeminiLiveInspectorProps {
@@ -214,6 +215,9 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
   const [inputText, setInputText] = useState('');
   const [isSavingReport, setIsSavingReport] = useState(false);
   const [savingStatusText, setSavingStatusText] = useState('Zapisywanie protokołu...');
+  const [uploadProgressPercent, setUploadProgressPercent] = useState<number | null>(null);
+  const [failedVideoBlob, setFailedVideoBlob] = useState<Blob | null>(null);
+  const [failedVideoError, setFailedVideoError] = useState<string | null>(null);
 
   // ─── Dane przeglądu technicznego ─────────────────────────────────────────
   const [checklist, setChecklist] = useState<LiveChecklistItemPayload[]>(cloneDefaultChecklist);
@@ -293,7 +297,7 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
 
         const mrOptions: MediaRecorderOptions = {};
         if (mime) mrOptions.mimeType = mime;
-        mrOptions.videoBitsPerSecond = 1_200_000; // ~9 MB/min — dobra jakość i szybki upload z telefonu
+        mrOptions.videoBitsPerSecond = 850_000; // ~6,5 MB/min — dobra jakość i szybki upload z telefonu
 
         let mr: MediaRecorder;
         try {
@@ -524,6 +528,9 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
       setCheckedSubItems({});
       setIsHintsCardCollapsed(false);
       setChecklistFilter('all');
+      setUploadProgressPercent(null);
+      setFailedVideoBlob(null);
+      setFailedVideoError(null);
       setRecElapsedSec(0);
       setUsageSummary({
         input_tokens: 0,
@@ -1334,19 +1341,39 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
     }
   };
 
-  // ─── Zakończenie sesji, upload archiwum wideo i zapis Protokołu ──────────
-  const handleSaveReport = async () => {
+  // ─── Zakończenie sesji, paczkowany upload archiwum wideo i zapis Protokołu ─
+  const handleDownloadFailedVideo = () => {
+    if (!failedVideoBlob) return;
+    const cleanMime = (failedVideoBlob.type || 'video/mp4').split(';')[0].trim();
+    const ext = cleanMime.includes('webm') ? 'webm' : cleanMime.includes('quicktime') ? 'mov' : 'mp4';
+    const url = URL.createObjectURL(failedVideoBlob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `keepgoals_przeglad_${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.${ext}`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    showToast('💾 Pobrano kopię wideo na urządzenie');
+  };
+
+  const handleSaveReport = async (opts?: { skipVideoUpload?: boolean; retryBlob?: Blob | null }) => {
+    const skipVideoUpload = Boolean(opts?.skipVideoUpload);
     setIsSavingReport(true);
-    setSavingStatusText('Zamykanie nagrania wideo...');
+    setUploadProgressPercent(null);
+    setFailedVideoError(null);
     setErrorMsg(null);
     isClosingRef.current = true;
     flushDraftTranscripts('both');
 
-    let archiveBlob: Blob | null = null;
-    try {
-      archiveBlob = await stopArchiveRecordingAndCollectBlob();
-    } catch (recErr) {
-      console.warn('Ostrzeżenie podczas finalizacji archiwum wideo:', recErr);
+    let archiveBlob: Blob | null = opts?.retryBlob ?? failedVideoBlob ?? null;
+    if (!archiveBlob && !skipVideoUpload) {
+      setSavingStatusText('Zamykanie nagrania wideo...');
+      try {
+        archiveBlob = await stopArchiveRecordingAndCollectBlob();
+      } catch (recErr) {
+        console.warn('Ostrzeżenie podczas finalizacji archiwum wideo:', recErr);
+      }
     }
 
     teardownLiveSession(false, false);
@@ -1355,19 +1382,35 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
       let mediaUrl: string | undefined;
       let mediaType: string | undefined;
 
-      if (archiveBlob && archiveBlob.size > 0) {
+      if (!skipVideoUpload && archiveBlob && archiveBlob.size > 0) {
         const sizeMb = (archiveBlob.size / (1024 * 1024)).toFixed(1);
-        setSavingStatusText(`Wysyłanie archiwum wideo (${sizeMb} MB)...`);
+        setUploadProgressPercent(0);
+        setSavingStatusText(`Wysyłanie archiwum wideo (${sizeMb} MB): 0%...`);
         try {
-          const uploadedVideo = await uploadLiveArchiveVideo(archiveBlob);
+          const uploadedVideo = await uploadLiveArchiveVideo(archiveBlob, (prog) => {
+            if (!isMountedRef.current) return;
+            setUploadProgressPercent(prog.percent);
+            setSavingStatusText(
+              `Wysyłanie wideo (${sizeMb} MB): ${prog.percent}% (paczka ${prog.chunkIndex}/${prog.totalChunks})`
+            );
+          });
           mediaUrl = uploadedVideo.media_url;
           mediaType = uploadedVideo.media_type;
+          setFailedVideoBlob(null);
         } catch (vidErr: any) {
           console.error('Błąd uploadu archiwalnego wideo:', vidErr);
-          showToast('⚠️ Nie udało się wysłać wideo — zapisuję protokół ze zdjęciami.');
+          // NIE tracimy nagrania wideo — zatrzymujemy zamykanie i dajemy użytkownikowi wybór (ponów / pobierz / zapisz bez wideo)
+          setFailedVideoBlob(archiveBlob);
+          setFailedVideoError(
+            vidErr?.message || 'Przerwane połączenie podczas wysyłania wideo do chmury.'
+          );
+          setUploadProgressPercent(null);
+          setIsSavingReport(false);
+          return;
         }
       }
 
+      setUploadProgressPercent(null);
       setSavingStatusText('Zapisywanie protokołu...');
 
       const finalTranscript: LiveTranscriptTurnPayload[] = [...transcript];
@@ -1425,6 +1468,9 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
       setChecklist(cloneDefaultChecklist(inspectionType));
       setActiveZone(null);
       setCheckedSubItems({});
+      setFailedVideoBlob(null);
+      setFailedVideoError(null);
+      setUploadProgressPercent(null);
       setDefects([]);
       setPhotos([]);
       setTranscript([]);
@@ -1838,20 +1884,72 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
 
         {/* Stan łączenia lub zapisywania raportu/wideo */}
         {(connState === 'connecting' || connState === 'reconnecting' || isSavingReport) && (
-          <div className="relative z-40 flex flex-col items-center gap-3 bg-black/80 backdrop-blur-md px-6 py-5 rounded-3xl border border-emerald-500/30">
+          <div className="relative z-40 w-72 max-w-[90vw] flex flex-col items-center gap-3 bg-black/85 backdrop-blur-md px-6 py-5 rounded-3xl border border-emerald-500/30">
             <Loader2 className="w-8 h-8 text-emerald-400 animate-spin" />
-            <span className="text-sm font-bold text-white text-center">
+            <span className="text-xs sm:text-sm font-bold text-white text-center leading-snug">
               {isSavingReport
                 ? savingStatusText
                 : connState === 'reconnecting'
                   ? 'Wznawianie połączenia Gemini 4 Live...'
                   : 'Łączenie z Gemini 4 Live...'}
             </span>
+            {isSavingReport && uploadProgressPercent !== null && (
+              <div className="w-full space-y-1">
+                <div className="w-full h-2 rounded-full bg-white/15 overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-emerald-500 to-teal-300 transition-all duration-200"
+                    style={{ width: `${uploadProgressPercent}%` }}
+                  />
+                </div>
+                <div className="text-[10px] text-slate-300 text-center">
+                  Nie zamykaj przeglądarki — wysyłanie w paczkach po 4 MB
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Ekran ratowania wideo po przerwaniu połączenia (np. w garażu / piwnicy) */}
+        {failedVideoBlob && !isSavingReport && (
+          <div className="relative z-40 max-w-sm mx-4 bg-slate-900/95 border border-amber-400/50 rounded-3xl p-5 text-center space-y-3.5 backdrop-blur-xl shadow-2xl">
+            <AlertTriangle className="w-8 h-8 text-amber-400 mx-auto" />
+            <div className="space-y-1">
+              <h3 className="text-sm font-extrabold text-white">
+                Nie udało się wysłać wideo ({(failedVideoBlob.size / (1024 * 1024)).toFixed(1)} MB)
+              </h3>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                {failedVideoError || 'Połączenie zostało przerwane.'} Nagranie jest nadal bezpieczne w pamięci przeglądarki.
+              </p>
+            </div>
+            <div className="flex flex-col gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => handleSaveReport({ retryBlob: failedVideoBlob })}
+                className="w-full py-2.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold transition-colors"
+              >
+                🔄 Spróbuj wysłać wideo ponownie
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadFailedVideo}
+                className="w-full py-2.5 px-4 rounded-xl bg-blue-600/90 hover:bg-blue-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+              >
+                <Download className="w-4 h-4" />
+                <span>Zapisz kopię wideo na urządzenie</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSaveReport({ skipVideoUpload: true })}
+                className="w-full py-2 px-4 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 text-xs font-semibold transition-colors"
+              >
+                Zapisz sam protokół ze zdjęciami (bez wideo)
+              </button>
+            </div>
           </div>
         )}
 
         {/* Stan rozłączenia lub błędu */}
-        {(connState === 'disconnected' || connState === 'error') && !isSavingReport && (
+        {(connState === 'disconnected' || connState === 'error') && !isSavingReport && !failedVideoBlob && (
           <div className="relative z-20 max-w-sm mx-4 bg-slate-900/95 border border-amber-500/40 rounded-3xl p-5 text-center space-y-3 backdrop-blur-xl">
             <AlertTriangle className="w-8 h-8 text-amber-400 mx-auto" />
             <p className="text-xs text-slate-200 leading-relaxed">
@@ -1867,7 +1965,7 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
               </button>
               <button
                 type="button"
-                onClick={handleSaveReport}
+                onClick={() => handleSaveReport()}
                 disabled={isSavingReport}
                 className="px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold"
               >
@@ -1894,316 +1992,317 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
           </div>
         )}
 
-        {/* Baner: Kamera wstrzymana dla AI (oszczędzanie tokenów) */}
-        {connState === 'live' && isCameraPausedForAI && activeDrawer === 'none' && (
-          <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20 bg-amber-950/85 border border-amber-500/50 text-amber-200 px-3.5 py-1.5 rounded-full text-[11px] font-bold backdrop-blur-md flex items-center gap-1.5">
-            <VideoOff className="w-3.5 h-3.5 text-amber-400" />
-            <span>Kamera wstrzymana dla AI (tylko głos)</span>
-          </div>
-        )}
+        {/* ── Wspólna nakładka flex (góra: karta HUD, dół: status i napisy) — zero nakładania na iPhonie ── */}
+        {connState === 'live' && activeDrawer === 'none' && !isSavingReport && !failedVideoBlob && (
+          <div className="absolute inset-0 z-20 flex flex-col justify-between p-3 gap-2 pointer-events-none">
+            {/* Górna strefa: baner pauzy kamery + opcjonalna karta HUD (automatycznie dopasowuje wysokość do dostępnego miejsca) */}
+            <div className="min-h-0 flex-1 flex flex-col items-stretch sm:items-end gap-1.5 overflow-hidden">
+              {isCameraPausedForAI && (
+                <div className="self-center bg-amber-950/85 border border-amber-500/50 text-amber-200 px-3 py-1 rounded-full text-[11px] font-bold backdrop-blur-md flex items-center gap-1.5 shrink-0">
+                  <VideoOff className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Kamera wstrzymana dla AI (tylko głos)</span>
+                </div>
+              )}
 
-        {/* ── Opcjonalna karta HUD: Podpowiedzi strefowe i kompletność przeglądu ── */}
-        {connState === 'live' &&
-          activeDrawer === 'none' &&
-          !isSavingReport &&
-          isHintsCardVisible && (
-            <div className="absolute top-3 left-3 right-3 sm:left-auto sm:right-3 sm:w-[340px] z-25">
-              {!activeZone ? (
-                <div className="bg-slate-950/80 backdrop-blur-md border border-amber-400/35 rounded-2xl px-3 py-2.5 shadow-xl flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <Lightbulb className="w-4 h-4 text-amber-400 shrink-0" />
-                    <div className="min-w-0">
-                      <div className="text-[11px] font-bold text-amber-100 truncate">
-                        Asystent kompletności ({checkedCount}/{checklist.length})
+              {isHintsCardVisible && (
+                <div className="pointer-events-auto w-full sm:w-[340px] max-h-full flex flex-col overflow-hidden">
+                  {!activeZone ? (
+                    <div className="bg-slate-950/80 backdrop-blur-md border border-amber-400/35 rounded-2xl px-3 py-2 shadow-xl flex items-center justify-between gap-2 shrink-0">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Lightbulb className="w-4 h-4 text-amber-400 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-bold text-amber-100 truncate">
+                            Asystent kompletności ({checkedCount}/{checklist.length})
+                          </div>
+                          <div className="text-[10px] text-slate-300 truncate">
+                            Pokaż miejsce kamerą — podpowiem, co sprawdzić
+                          </div>
+                        </div>
                       </div>
-                      <div className="text-[10px] text-slate-300 truncate">
-                        Pokaż miejsce kamerą — podpowiem, co sprawdzić
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={handleAskHintsHere}
+                          className="px-2.5 py-1 rounded-full bg-amber-400 hover:bg-amber-300 text-slate-950 text-[10px] font-extrabold transition-colors"
+                          title="Zapytaj AI o podpowiedzi dla aktualnego kadru"
+                        >
+                          Co tu sprawdzić?
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setIsHintsCardVisible(false)}
+                          className="p-1 rounded-full text-slate-400 hover:text-white"
+                          title="Ukryj kartę podpowiedzi"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={handleAskHintsHere}
-                      className="px-2.5 py-1 rounded-full bg-amber-400 hover:bg-amber-300 text-slate-950 text-[10px] font-extrabold transition-colors"
-                      title="Zapytaj AI o podpowiedzi dla aktualnego kadru"
-                    >
-                      Co tu sprawdzić?
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setIsHintsCardVisible(false)}
-                      className="p-1 rounded-full text-slate-400 hover:text-white"
-                      title="Ukryj kartę podpowiedzi"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ) : isHintsCardCollapsed ? (
-                <div className="bg-slate-950/80 backdrop-blur-md border border-emerald-400/40 rounded-full px-3 py-1.5 shadow-xl flex items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setIsHintsCardCollapsed(false)}
-                    className="flex items-center gap-1.5 min-w-0 flex-1 text-left"
-                  >
-                    <MapPin className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    <span className="text-[11px] font-bold text-white truncate">
-                      {activeZoneItem?.section || activeZone.detectedLocation}
-                    </span>
-                    {activeZoneSubItems.length > 0 && (
-                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 shrink-0">
-                        {activeZoneCheckedIds.length}/{activeZoneSubItems.length}
-                      </span>
-                    )}
-                    <ChevronDown className="w-3.5 h-3.5 text-slate-300 shrink-0 ml-auto" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleAskHintsHere}
-                    className="px-2 py-0.5 rounded-full bg-amber-400/90 text-slate-950 text-[10px] font-extrabold shrink-0"
-                    title="Zapytaj AI o podpowiedzi dla tego kadru"
-                  >
-                    Podpowiedz
-                  </button>
-                </div>
-              ) : (
-                <div className="bg-slate-950/84 backdrop-blur-md border border-emerald-400/40 rounded-2xl shadow-2xl overflow-hidden">
-                  {/* Nagłówek strefy */}
-                  <div className="px-3 py-2 bg-emerald-950/50 border-b border-white/10 flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <MapPin className="w-4 h-4 text-emerald-400 shrink-0" />
-                      <div className="min-w-0">
-                        <div className="text-xs font-extrabold text-white truncate flex items-center gap-1.5">
-                          <span className="truncate">
-                            {activeZoneItem?.section || activeZone.detectedLocation}
+                  ) : isHintsCardCollapsed ? (
+                    <div className="bg-slate-950/80 backdrop-blur-md border border-emerald-400/40 rounded-full px-3 py-1.5 shadow-xl flex items-center justify-between gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setIsHintsCardCollapsed(false)}
+                        className="flex items-center gap-1.5 min-w-0 flex-1 text-left"
+                      >
+                        <MapPin className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        <span className="text-[11px] font-bold text-white truncate">
+                          {activeZoneItem?.section || activeZone.detectedLocation}
+                        </span>
+                        {activeZoneSubItems.length > 0 && (
+                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 shrink-0">
+                            {activeZoneCheckedIds.length}/{activeZoneSubItems.length}
                           </span>
-                          {activeZoneSubItems.length > 0 && (
-                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-emerald-500/25 text-emerald-200 shrink-0">
-                              {activeZoneCheckedIds.length}/{activeZoneSubItems.length}
-                            </span>
-                          )}
-                        </div>
-                        {activeZone.detectedLocation &&
-                          activeZone.detectedLocation !== activeZoneItem?.section && (
-                            <div className="text-[10px] text-emerald-200/80 truncate">
-                              W kadrze: {activeZone.detectedLocation}
-                            </div>
-                          )}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={toggleVoiceHintsInSession}
-                        className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold border transition-colors ${
-                          hintsMode === 'voice_and_hud'
-                            ? 'bg-emerald-500/25 border-emerald-400/50 text-emerald-200'
-                            : 'bg-white/10 border-white/15 text-slate-300'
-                        }`}
-                        title={
-                          hintsMode === 'voice_and_hud'
-                            ? 'AI podpowiada także głosem (kliknij, aby przełączyć na tryb cichy)'
-                            : 'Tryb cichy — tylko ekran (kliknij, aby włączyć głosowe podpowiedzi)'
-                        }
-                      >
-                        {hintsMode === 'voice_and_hud' ? 'Głos WŁ' : 'Cichy'}
+                        )}
+                        <ChevronDown className="w-3.5 h-3.5 text-slate-300 shrink-0 ml-auto" />
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setIsHintsCardCollapsed(true)}
-                        className="p-1 rounded-full hover:bg-white/15 text-slate-300"
-                        title="Zwiń do paska"
-                      >
-                        <ChevronUp className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setIsHintsCardVisible(false)}
-                        className="p-1 rounded-full hover:bg-white/15 text-slate-300"
-                        title="Ukryj podpowiedzi"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Treść: podpowiedzi AI + interaktywna mini-checklista strefy */}
-                  <div className="px-3 py-2 max-h-[34vh] overflow-y-auto space-y-2">
-                    {activeZone.priorityHints.length > 0 && (
-                      <div className="space-y-1">
-                        <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1">
-                          <Sparkles className="w-3 h-3" />
-                          <span>Podpowiedź AI — sprawdź tutaj:</span>
-                        </div>
-                        <ul className="space-y-1">
-                          {activeZone.priorityHints.map((hint, idx) => (
-                            <li
-                              key={idx}
-                              className="text-[11px] leading-snug text-amber-100 bg-amber-500/10 border border-amber-400/20 rounded-lg px-2 py-1"
-                            >
-                              • {hint}
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-
-                    {activeZoneSubItems.length > 0 && (
-                      <div className="space-y-1 pt-1 border-t border-white/10">
-                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                          Elementy w tej strefie (kliknij, aby odhaczyć):
-                        </div>
-                        <div className="space-y-1">
-                          {activeZoneSubItems.map((sub) => {
-                            const isChecked = activeZoneCheckedIds.includes(sub.id);
-                            return (
-                              <button
-                                key={sub.id}
-                                type="button"
-                                onClick={() =>
-                                  toggleSubItemChecked(activeZone.checklistItemId, sub.id)
-                                }
-                                className={`w-full text-left flex items-start gap-2 px-2 py-1.5 rounded-lg text-[11px] transition-all border ${
-                                  isChecked
-                                    ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200 line-through opacity-80'
-                                    : 'bg-white/5 border-white/10 text-slate-100 hover:bg-white/10'
-                                }`}
-                              >
-                                <span
-                                  className={`mt-0.5 w-3.5 h-3.5 rounded flex items-center justify-center shrink-0 border ${
-                                    isChecked
-                                      ? 'bg-emerald-500 border-emerald-400 text-slate-950'
-                                      : 'border-slate-400'
-                                  }`}
-                                >
-                                  {isChecked && <Check className="w-2.5 h-2.5 stroke-[3]" />}
-                                </span>
-                                <span className="leading-snug">{sub.label}</span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Szybkie akcje na dole karty HUD */}
-                  <div className="px-3 py-2 bg-black/40 border-t border-white/10 flex items-center justify-between gap-1.5 flex-wrap">
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleMarkActiveZoneStatus(activeZone.checklistItemId, 'ok')
-                        }
-                        className={`px-2 py-1 rounded-lg text-[10px] font-extrabold transition-colors ${
-                          activeZoneItem?.status === 'ok'
-                            ? 'bg-emerald-500 text-slate-950'
-                            : 'bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-200'
-                        }`}
-                      >
-                        ✅ Sekcja OK
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleMarkActiveZoneStatus(activeZone.checklistItemId, 'issue')
-                        }
-                        className={`px-2 py-1 rounded-lg text-[10px] font-extrabold transition-colors ${
-                          activeZoneItem?.status === 'issue'
-                            ? 'bg-rose-500 text-white'
-                            : 'bg-rose-500/20 hover:bg-rose-500/35 text-rose-200'
-                        }`}
-                      >
-                        ⚠️ Uwagi
-                      </button>
-                    </div>
-                    <div className="flex items-center gap-1">
                       <button
                         type="button"
                         onClick={handleAskHintsHere}
-                        className="px-2 py-1 rounded-lg bg-amber-400/90 hover:bg-amber-300 text-slate-950 text-[10px] font-extrabold transition-colors"
-                        title="Zapytaj AI o dodatkowe podpowiedzi dla tego miejsca"
+                        className="px-2 py-0.5 rounded-full bg-amber-400/90 text-slate-950 text-[10px] font-extrabold shrink-0"
+                        title="Zapytaj AI o podpowiedzi dla tego kadru"
                       >
-                        Co tu jeszcze?
+                        Podpowiedz
                       </button>
-                      {pendingCount > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setChecklistFilter('pending');
-                            setActiveDrawer('checklist');
-                          }}
-                          className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 text-[10px] font-bold transition-colors"
-                          title="Pokaż jeszcze niesprawdzone sekcje"
-                        >
-                          Braki ({pendingCount})
-                        </button>
-                      )}
                     </div>
-                  </div>
+                  ) : (
+                    <div className="bg-slate-950/84 backdrop-blur-md border border-emerald-400/40 rounded-2xl shadow-2xl flex flex-col max-h-full overflow-hidden">
+                      {/* Nagłówek strefy */}
+                      <div className="px-3 py-1.5 bg-emerald-950/55 border-b border-white/10 flex items-center justify-between gap-2 shrink-0">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <MapPin className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                          <div className="min-w-0">
+                            <div className="text-xs font-extrabold text-white truncate flex items-center gap-1.5">
+                              <span className="truncate">
+                                {activeZoneItem?.section || activeZone.detectedLocation}
+                              </span>
+                              {activeZoneSubItems.length > 0 && (
+                                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-emerald-500/25 text-emerald-200 shrink-0">
+                                  {activeZoneCheckedIds.length}/{activeZoneSubItems.length}
+                                </span>
+                              )}
+                            </div>
+                            {activeZone.detectedLocation &&
+                              activeZone.detectedLocation !== activeZoneItem?.section && (
+                                <div className="text-[10px] text-emerald-200/80 truncate">
+                                  W kadrze: {activeZone.detectedLocation}
+                                </div>
+                              )}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={toggleVoiceHintsInSession}
+                            className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold border transition-colors ${
+                              hintsMode === 'voice_and_hud'
+                                ? 'bg-emerald-500/25 border-emerald-400/50 text-emerald-200'
+                                : 'bg-white/10 border-white/15 text-slate-300'
+                            }`}
+                            title={
+                              hintsMode === 'voice_and_hud'
+                                ? 'AI podpowiada także głosem (kliknij, aby przełączyć na tryb cichy)'
+                                : 'Tryb cichy — tylko ekran (kliknij, aby włączyć głosowe podpowiedzi)'
+                            }
+                          >
+                            {hintsMode === 'voice_and_hud' ? 'Głos WŁ' : 'Cichy'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setIsHintsCardCollapsed(true)}
+                            className="p-1 rounded-full hover:bg-white/15 text-slate-300"
+                            title="Zwiń do paska"
+                          >
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setIsHintsCardVisible(false)}
+                            className="p-1 rounded-full hover:bg-white/15 text-slate-300"
+                            title="Ukryj podpowiedzi"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Przewijalna treść — elastycznie kurczy się na mniejszych ekranach bez nachodzenia na napisy */}
+                      <div className="px-3 py-1.5 min-h-0 flex-1 overflow-y-auto space-y-1.5">
+                        {activeZone.priorityHints.length > 0 && (
+                          <div className="space-y-1">
+                            <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1">
+                              <Sparkles className="w-3 h-3" />
+                              <span>Podpowiedź AI — sprawdź tutaj:</span>
+                            </div>
+                            <ul className="space-y-1">
+                              {activeZone.priorityHints.map((hint, idx) => (
+                                <li
+                                  key={idx}
+                                  className="text-[11px] leading-snug text-amber-100 bg-amber-500/10 border border-amber-400/20 rounded-lg px-2 py-1"
+                                >
+                                  • {hint}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+
+                        {activeZoneSubItems.length > 0 && (
+                          <div className="space-y-1 pt-1 border-t border-white/10">
+                            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                              Elementy w tej strefie (kliknij, aby odhaczyć):
+                            </div>
+                            <div className="space-y-1">
+                              {activeZoneSubItems.map((sub) => {
+                                const isChecked = activeZoneCheckedIds.includes(sub.id);
+                                return (
+                                  <button
+                                    key={sub.id}
+                                    type="button"
+                                    onClick={() =>
+                                      toggleSubItemChecked(activeZone.checklistItemId, sub.id)
+                                    }
+                                    className={`w-full text-left flex items-start gap-2 px-2 py-1 rounded-lg text-[11px] transition-all border ${
+                                      isChecked
+                                        ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200 line-through opacity-80'
+                                        : 'bg-white/5 border-white/10 text-slate-100 hover:bg-white/10'
+                                    }`}
+                                  >
+                                    <span
+                                      className={`mt-0.5 w-3.5 h-3.5 rounded flex items-center justify-center shrink-0 border ${
+                                        isChecked
+                                          ? 'bg-emerald-500 border-emerald-400 text-slate-950'
+                                          : 'border-slate-400'
+                                      }`}
+                                    >
+                                      {isChecked && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                                    </span>
+                                    <span className="leading-snug">{sub.label}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Szybkie akcje na dole karty HUD (zawsze widoczne, niezasłonięte) */}
+                      <div className="px-2.5 py-1.5 bg-black/50 border-t border-white/10 flex items-center justify-between gap-1 flex-wrap shrink-0">
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleMarkActiveZoneStatus(activeZone.checklistItemId, 'ok')
+                            }
+                            className={`px-2 py-1 rounded-lg text-[10px] font-extrabold transition-colors ${
+                              activeZoneItem?.status === 'ok'
+                                ? 'bg-emerald-500 text-slate-950'
+                                : 'bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-200'
+                            }`}
+                          >
+                            ✅ Sekcja OK
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleMarkActiveZoneStatus(activeZone.checklistItemId, 'issue')
+                            }
+                            className={`px-2 py-1 rounded-lg text-[10px] font-extrabold transition-colors ${
+                              activeZoneItem?.status === 'issue'
+                                ? 'bg-rose-500 text-white'
+                                : 'bg-rose-500/20 hover:bg-rose-500/35 text-rose-200'
+                            }`}
+                          >
+                            ⚠️ Uwagi
+                          </button>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={handleAskHintsHere}
+                            className="px-2 py-1 rounded-lg bg-amber-400/90 hover:bg-amber-300 text-slate-950 text-[10px] font-extrabold transition-colors"
+                            title="Zapytaj AI o dodatkowe podpowiedzi dla tego miejsca"
+                          >
+                            Co tu jeszcze?
+                          </button>
+                          {pendingCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setChecklistFilter('pending');
+                                setActiveDrawer('checklist');
+                              }}
+                              className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 text-[10px] font-bold transition-colors"
+                              title="Pokaż jeszcze niesprawdzone sekcje"
+                            >
+                              Braki ({pendingCount})
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
-          )}
 
-        {/* Napisy na żywo + wskaźnik mówienia/słuchania */}
-        {connState === 'live' && activeDrawer === 'none' && !isSavingReport && (
-          <div className="absolute bottom-3 left-4 right-4 z-20 space-y-2 pointer-events-none">
-            <div className="flex items-center justify-center">
-              <div
-                className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full backdrop-blur-md border text-[11px] font-bold transition-all ${
-                  isSpeaking
-                    ? 'bg-cyan-950/80 border-cyan-400/60 text-cyan-200 shadow-[0_0_24px_rgba(34,211,238,0.35)]'
-                    : isMicMuted
-                      ? 'bg-rose-950/75 border-rose-500/50 text-rose-200'
-                      : 'bg-black/65 border-emerald-400/40 text-emerald-200'
-                }`}
-              >
-                {isSpeaking ? (
-                  <>
-                    <Volume2 className="w-3.5 h-3.5 animate-pulse text-cyan-300" />
-                    <span>Gemini mówi (możesz przerwać głosem)</span>
-                  </>
-                ) : isMicMuted ? (
-                  <>
-                    <MicOff className="w-3.5 h-3.5 text-rose-300" />
-                    <span>Mikrofon wyciszony</span>
-                  </>
-                ) : (
-                  <>
-                    <span className="flex items-end gap-0.5 h-3">
-                      {[0.4, 0.9, 1, 0.7].map((f, idx) => (
-                        <span
-                          key={idx}
-                          style={{
-                            height: `${Math.max(3, Math.round((micLevel / 100) * 12 * f))}px`,
-                          }}
-                          className="w-1 bg-emerald-400 rounded-full transition-all duration-75"
-                        />
-                      ))}
-                    </span>
-                    <span>
-                      {isCameraPausedForAI
-                        ? 'Słucham (wideo AI wstrzymane)...'
-                        : 'Słucham i obserwuję (0,5 fps)...'}
-                    </span>
-                  </>
-                )}
+            {/* Dolna strefa: wskaźnik mówienia/słuchania + napisy (nigdy nie nachodzi na kartę HUD) */}
+            <div className="shrink-0 space-y-1.5">
+              <div className="flex items-center justify-center">
+                <div
+                  className={`inline-flex items-center gap-2 px-3.5 py-1 rounded-full backdrop-blur-md border text-[11px] font-bold transition-all ${
+                    isSpeaking
+                      ? 'bg-cyan-950/80 border-cyan-400/60 text-cyan-200 shadow-[0_0_24px_rgba(34,211,238,0.35)]'
+                      : isMicMuted
+                        ? 'bg-rose-950/75 border-rose-500/50 text-rose-200'
+                        : 'bg-black/65 border-emerald-400/40 text-emerald-200'
+                  }`}
+                >
+                  {isSpeaking ? (
+                    <>
+                      <Volume2 className="w-3.5 h-3.5 animate-pulse text-cyan-300" />
+                      <span>Gemini mówi (możesz przerwać głosem)</span>
+                    </>
+                  ) : isMicMuted ? (
+                    <>
+                      <MicOff className="w-3.5 h-3.5 text-rose-300" />
+                      <span>Mikrofon wyciszony</span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="flex items-end gap-0.5 h-3">
+                        {[0.4, 0.9, 1, 0.7].map((f, idx) => (
+                          <span
+                            key={idx}
+                            style={{
+                              height: `${Math.max(3, Math.round((micLevel / 100) * 12 * f))}px`,
+                            }}
+                            className="w-1 bg-emerald-400 rounded-full transition-all duration-75"
+                          />
+                        ))}
+                      </span>
+                      <span>
+                        {isCameraPausedForAI
+                          ? 'Słucham (wideo AI wstrzymane)...'
+                          : 'Słucham i obserwuję (0,5 fps)...'}
+                      </span>
+                    </>
+                  )}
+                </div>
               </div>
+
+              {liveUserSubtitle && (
+                <div className="bg-black/70 backdrop-blur-md border border-white/10 px-3 py-1.5 rounded-2xl text-xs text-amber-200 font-medium line-clamp-2">
+                  <strong className="text-amber-300">Ty:</strong> {liveUserSubtitle}
+                </div>
+              )}
+
+              {liveAiSubtitle && (
+                <div className="bg-slate-900/85 backdrop-blur-md border border-cyan-500/35 px-3 py-2 rounded-2xl text-xs sm:text-sm text-cyan-100 font-medium shadow-xl line-clamp-2">
+                  <strong className="text-cyan-300">Gemini Live:</strong> {liveAiSubtitle}
+                </div>
+              )}
             </div>
-
-            {liveUserSubtitle && (
-              <div className="bg-black/70 backdrop-blur-md border border-white/10 px-3.5 py-2 rounded-2xl text-xs text-amber-200 font-medium line-clamp-2">
-                <strong className="text-amber-300">Ty:</strong> {liveUserSubtitle}
-              </div>
-            )}
-
-            {liveAiSubtitle && (
-              <div className="bg-slate-900/85 backdrop-blur-md border border-cyan-500/35 px-3.5 py-2.5 rounded-2xl text-xs sm:text-sm text-cyan-100 font-medium shadow-xl line-clamp-3">
-                <strong className="text-cyan-300">Gemini Live:</strong> {liveAiSubtitle}
-              </div>
-            )}
           </div>
         )}
 
@@ -2581,7 +2680,7 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
             {/* Zakończ i Zapisz Protokół + archiwum wideo */}
             <button
               type="button"
-              onClick={handleSaveReport}
+              onClick={() => handleSaveReport()}
               disabled={isSavingReport}
               className="flex-1 py-2.5 px-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs flex items-center justify-center gap-1.5 shadow-lg active:scale-95 transition-all disabled:opacity-50"
             >

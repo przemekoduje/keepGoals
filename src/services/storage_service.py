@@ -178,6 +178,33 @@ def generate_signed_upload_url(filename: str, content_type: str) -> tuple[str, s
     return signed_url, public_url, blob_path
 
 
+def create_resumable_upload_session_url(
+    filename: str,
+    content_type: str,
+    origin: str | None = None,
+) -> tuple[str, str, str]:
+    """
+    Tworzy sesję GCS Resumable Upload po stronie backendu (z przekazanym Origin dla CORS),
+    dzięki czemu przeglądarka mobilna (iOS/Android) może wysyłać duże pliki wideo w małych
+    paczkach po 4 MB (PUT z Content-Range) bez 90-sekundowego timeoutu pojedynczego żądania.
+    Zwraca (resumable_session_url, public_url, blob_path).
+    """
+    bucket = _get_bucket()
+    if not bucket:
+        raise RuntimeError("Firebase Storage bucket nie jest skonfigurowany.")
+
+    clean_mime = (content_type or "video/mp4").split(";")[0].strip() or "video/mp4"
+    blob_path = f"uploads/{filename}"
+    blob = bucket.blob(blob_path)
+    session_url = blob.create_resumable_upload_session(
+        content_type=clean_mime,
+        origin=origin if origin else None,
+        timeout=30,
+    )
+    public_url = f"https://storage.googleapis.com/{bucket.name}/{blob_path}"
+    return session_url, public_url, blob_path
+
+
 def finalize_cloud_upload(blob_path: str, local_filename: str) -> tuple[str, str, bytes]:
     """
     Upublicznia plik wrzucony bezpośrednio przez Signed URL i pobiera go lokalnie do analizy AI.

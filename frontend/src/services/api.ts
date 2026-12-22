@@ -997,8 +997,182 @@ export async function uploadLiveInspectionPhoto(
   return response.json();
 }
 
+export interface VideoUploadProgress {
+  loadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  chunkIndex: number;
+  totalChunks: number;
+}
+
+function putChunkWithXhr(
+  url: string,
+  chunk: Blob | null,
+  headers: Record<string, string>,
+  timeoutMs: number,
+  onChunkProgress?: (loadedInChunk: number) => void
+): Promise<{ status: number; rangeHeader: string | null }> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", url, true);
+    xhr.timeout = timeoutMs;
+    Object.entries(headers).forEach(([k, v]) => xhr.setRequestHeader(k, v));
+
+    if (onChunkProgress && xhr.upload) {
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable) {
+          onChunkProgress(ev.loaded);
+        }
+      };
+    }
+
+    xhr.onload = () => {
+      let rangeHeader: string | null = null;
+      try {
+        rangeHeader = xhr.getResponseHeader("Range");
+      } catch {}
+      resolve({ status: xhr.status, rangeHeader });
+    };
+    xhr.onerror = () => reject(new Error("Przerwane połączenie sieciowe podczas wysyłania wideo."));
+    xhr.ontimeout = () => reject(new Error("Przekroczono czas wysyłania paczki wideo (timeout)."));
+    xhr.onabort = () => reject(new Error("Wysyłanie wideo zostało przerwane."));
+
+    xhr.send(chunk);
+  });
+}
+
+function parseCommittedEndByte(rangeHeader: string | null): number | null {
+  if (!rangeHeader) return null;
+  const match = rangeHeader.match(/bytes=\d+-(\d+)/i);
+  if (!match) return null;
+  const val = Number(match[1]);
+  return Number.isFinite(val) ? val : null;
+}
+
+async function uploadBlobToGcsResumable(
+  sessionUrl: string,
+  file: Blob,
+  contentType: string,
+  onProgress?: (progress: VideoUploadProgress) => void
+): Promise<void> {
+  // 4 MiB = dokładna wielokrotność wymaganych przez GCS 256 KiB; odporna na wolny upload mobilny i limity iOS
+  const CHUNK_SIZE = 4 * 1024 * 1024;
+  const totalBytes = file.size;
+  const totalChunks = Math.max(1, Math.ceil(totalBytes / CHUNK_SIZE));
+  let offset = 0;
+
+  while (offset < totalBytes) {
+    const end = Math.min(offset + CHUNK_SIZE, totalBytes);
+    const chunk = file.slice(offset, end, contentType);
+    const chunkIndex = Math.min(totalChunks, Math.floor(offset / CHUNK_SIZE) + 1);
+
+    let chunkDone = false;
+    let lastError: Error | null = null;
+
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        const res = await putChunkWithXhr(
+          sessionUrl,
+          chunk,
+          {
+            "Content-Type": contentType,
+            "Content-Range": `bytes ${offset}-${end - 1}/${totalBytes}`,
+          },
+          60_000,
+          (loadedInChunk) => {
+            if (!onProgress) return;
+            const loaded = Math.min(totalBytes, offset + loadedInChunk);
+            onProgress({
+              loadedBytes: loaded,
+              totalBytes,
+              percent: Math.min(99, Math.round((loaded / totalBytes) * 100)),
+              chunkIndex,
+              totalChunks,
+            });
+          }
+        );
+
+        if (res.status === 200 || res.status === 201) {
+          offset = totalBytes;
+          onProgress?.({
+            loadedBytes: totalBytes,
+            totalBytes,
+            percent: 100,
+            chunkIndex: totalChunks,
+            totalChunks,
+          });
+          chunkDone = true;
+          break;
+        }
+
+        if (res.status === 308) {
+          const committedEnd = parseCommittedEndByte(res.rangeHeader);
+          offset = committedEnd !== null ? committedEnd + 1 : end;
+          onProgress?.({
+            loadedBytes: offset,
+            totalBytes,
+            percent: Math.min(99, Math.round((offset / totalBytes) * 100)),
+            chunkIndex,
+            totalChunks,
+          });
+          chunkDone = true;
+          break;
+        }
+
+        const retryable = res.status >= 500 || res.status === 429 || res.status === 408;
+        lastError = new Error(`Błąd serwera chmury podczas wysyłania wideo (HTTP ${res.status}).`);
+        if (!retryable) {
+          throw lastError;
+        }
+      } catch (err: any) {
+        lastError = err instanceof Error ? err : new Error(String(err));
+      }
+
+      // Krótka pauza z wykładniczym backoffem + zapytanie GCS o faktycznie zapisany bajt
+      if (attempt < 3) {
+        await new Promise((r) => window.setTimeout(r, 1200 * (attempt + 1)));
+        try {
+          const probe = await putChunkWithXhr(
+            sessionUrl,
+            null,
+            { "Content-Range": `bytes */${totalBytes}` },
+            15_000
+          );
+          if (probe.status === 200 || probe.status === 201) {
+            offset = totalBytes;
+            onProgress?.({
+              loadedBytes: totalBytes,
+              totalBytes,
+              percent: 100,
+              chunkIndex: totalChunks,
+              totalChunks,
+            });
+            chunkDone = true;
+            break;
+          }
+          if (probe.status === 308) {
+            const committedEnd = parseCommittedEndByte(probe.rangeHeader);
+            if (committedEnd !== null && committedEnd + 1 >= end) {
+              offset = committedEnd + 1;
+              chunkDone = true;
+              break;
+            }
+          }
+        } catch {
+          // Jeśli sonda również się nie powiodła, ponawiamy całą bieżącą paczkę
+        }
+      }
+    }
+
+    if (!chunkDone) {
+      throw lastError || new Error("Nie udało się przesłać paczki wideo po kilku próbach.");
+    }
+  }
+}
+
 export async function uploadLiveArchiveVideo(
-  file: Blob
+  file: Blob,
+  onProgress?: (progress: VideoUploadProgress) => void
 ): Promise<{ media_url: string; media_type: string }> {
   if (!file || file.size === 0) {
     throw new Error("Archiwalny plik wideo jest pusty (0 B).");
@@ -1007,8 +1181,9 @@ export async function uploadLiveArchiveVideo(
   const ext = cleanMime.includes("webm") ? "webm" : cleanMime.includes("quicktime") ? "mov" : "mp4";
   const fileName = `live_inspection_${Date.now()}.${ext}`;
 
-  // Dla nagrań >20 MB używamy bezpośredniego Signed PUT URL do Firebase Storage (omija limit 32 MiB Cloud Run)
-  if (file.size > 20 * 1024 * 1024) {
+  // Dla nagrań >4 MB używamy paczkowanego GCS Resumable Upload (4 MB/paczka + retry + pasek %),
+  // co omija limit 32 MiB Cloud Run oraz 90-sekundowy timeout iOS Safari dla dużych plików.
+  if (file.size > 4 * 1024 * 1024) {
     const jsonHeaders = await getAuthHeaders(false);
     const urlResp = await fetch(`${API_URL}/api/v1/notes/video/upload-url`, {
       method: "POST",
@@ -1016,23 +1191,35 @@ export async function uploadLiveArchiveVideo(
       body: JSON.stringify({ filename: fileName, content_type: cleanMime }),
     });
     if (!urlResp.ok) {
-      throw new Error(`Nie udało się przygotować zapisu dużego archiwum wideo (${urlResp.status}).`);
+      throw new Error(`Nie udało się przygotować zapisu archiwum wideo (${urlResp.status}).`);
     }
-    const { upload_url, blob_path, content_type } = await urlResp.json();
+    const { upload_url, resumable_upload_url, blob_path, content_type } = await urlResp.json();
+    const resolvedMime = content_type || cleanMime;
 
-    const putResp = await fetch(upload_url, {
-      method: "PUT",
-      headers: { "Content-Type": content_type || cleanMime },
-      body: file,
-    });
-    if (!putResp.ok) {
-      throw new Error(`Błąd wysyłania archiwalnego wideo do chmury (${putResp.status}).`);
+    if (resumable_upload_url) {
+      await uploadBlobToGcsResumable(resumable_upload_url, file, resolvedMime, onProgress);
+    } else {
+      const putResp = await fetch(upload_url, {
+        method: "PUT",
+        headers: { "Content-Type": resolvedMime },
+        body: file,
+      });
+      if (!putResp.ok) {
+        throw new Error(`Błąd wysyłania archiwalnego wideo do chmury (${putResp.status}).`);
+      }
+      onProgress?.({
+        loadedBytes: file.size,
+        totalBytes: file.size,
+        percent: 100,
+        chunkIndex: 1,
+        totalChunks: 1,
+      });
     }
 
     const pubResp = await fetch(`${API_URL}/api/v1/live/video-public`, {
       method: "POST",
       headers: jsonHeaders,
-      body: JSON.stringify({ blob_path, content_type: content_type || cleanMime }),
+      body: JSON.stringify({ blob_path, content_type: resolvedMime }),
     });
     if (!pubResp.ok) {
       throw new Error(`Błąd finalizacji archiwalnego wideo (${pubResp.status}).`);
@@ -1057,6 +1244,13 @@ export async function uploadLiveArchiveVideo(
     } catch {}
     throw new Error(detail);
   }
+  onProgress?.({
+    loadedBytes: file.size,
+    totalBytes: file.size,
+    percent: 100,
+    chunkIndex: 1,
+    totalChunks: 1,
+  });
   return response.json();
 }
 

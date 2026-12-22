@@ -7,7 +7,7 @@ import urllib.request
 import urllib.error
 from datetime import datetime, timezone
 from typing import List
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status, UploadFile, File, Form, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status, UploadFile, File, Form, BackgroundTasks
 from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 from src.services.export_service import (
@@ -29,6 +29,7 @@ from src.services.storage_service import (
     upload_photo_to_cloud_sync,
     format_captured_photos_markdown,
     generate_signed_upload_url,
+    create_resumable_upload_session_url,
     finalize_cloud_upload,
     sync_media_to_cloud_bg,
     process_media_and_cloud_sync_bg,
@@ -119,6 +120,7 @@ class VideoFromUrlRequest(BaseModel):
 @router.post("/video/upload-url")
 async def request_video_upload_url(
     req: SignedVideoUploadRequest,
+    request: Request,
     user: dict = Depends(verify_token),
 ):
     ext = req.filename.rsplit(".", 1)[-1].lower() if "." in req.filename else "mp4"
@@ -126,6 +128,8 @@ async def request_video_upload_url(
         ext = "mp4"
     filename = f"{uuid.uuid4()}.{ext}"
     clean_mime = (req.content_type or "video/mp4").split(";")[0].strip() or "video/mp4"
+    origin = request.headers.get("origin")
+    resumable_url = None
     try:
         signed_url, public_url, blob_path = generate_signed_upload_url(filename, clean_mime)
     except Exception as e:
@@ -133,8 +137,13 @@ async def request_video_upload_url(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail={"message": f"Nie udało się wygenerować adresu uploadu wideo: {str(e)}"},
         )
+    try:
+        resumable_url, _, _ = create_resumable_upload_session_url(filename, clean_mime, origin=origin)
+    except Exception as e:
+        print(f"[Video Upload URL] Ostrzeżenie: nie udało się utworzyć sesji resumable (fallback na signed PUT): {e}")
     return {
         "upload_url": signed_url,
+        "resumable_upload_url": resumable_url,
         "public_url": public_url,
         "blob_path": blob_path,
         "filename": filename,
