@@ -200,7 +200,7 @@ export const Settings: React.FC = () => {
                     href="mailto:przemek.rakotny@gmail.com?subject=KeepGoals%20Plan%20Pro"
                     className="text-[#005BBF] font-semibold hover:underline"
                   >
-                    przemokoduje@gmail.com
+                    przemek.rakotny@gmail.com
                   </a>
                   .
                 </p>
