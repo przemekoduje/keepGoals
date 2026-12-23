@@ -1211,8 +1211,8 @@ export const NoteModal: React.FC<NoteModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-ws-surface dark:bg-[#13151A] text-ws-on-surface dark:text-neutral-100 font-body antialiased overflow-hidden animate-in fade-in duration-150">
       {/* Sticky Hairline-Ruled Google Workspace Top Bar */}
-      <header className="shrink-0 px-4 sm:px-6 py-2.5 border-b border-ws-outline-variant/70 dark:border-neutral-800 bg-ws-surface-lowest dark:bg-[#1B1D22] z-30">
-        <div className="max-w-[1600px] mx-auto w-full flex items-center justify-between gap-3">
+      <header className="shrink-0 px-3 sm:px-6 py-2.5 border-b border-ws-outline-variant/70 dark:border-neutral-800 bg-ws-surface-lowest dark:bg-[#1B1D22] z-30">
+        <div className="max-w-[1600px] mx-auto w-full flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-3">
           {/* Left: Back pill + inline breadcrumb */}
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -1639,6 +1639,60 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                 </div>
               )}
             </div>
+
+            {/* Kontekstowy pasek typu notatki (Przegląd / Notatka głosowa-wideo / Notatka) */}
+            {(() => {
+              const titleLow = (note.title || "").toLowerCase();
+              const isInspectionView =
+                Boolean(note.inspection_type) ||
+                titleLow.includes("przegląd") ||
+                titleLow.includes("odbiór") ||
+                titleLow.includes("protokół");
+              const isVoiceView = !isInspectionView && (isAudio || isVideo);
+
+              if (isInspectionView) {
+                return (
+                  <div className="mb-4 px-3.5 py-2.5 rounded-2xl bg-slate-100/90 dark:bg-neutral-900 border border-slate-200/80 dark:border-neutral-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-slate-800 dark:text-slate-200">
+                      Widok przeglądu / odbioru technicznego
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab("document")}
+                        className="px-2.5 py-1 rounded-full bg-white dark:bg-neutral-800 border border-slate-200 dark:border-neutral-700 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-slate-400 cursor-pointer"
+                      >
+                        Protokół
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDownloadZip(false)}
+                        className="px-2.5 py-1 rounded-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-[11px] font-medium hover:opacity-90 cursor-pointer"
+                      >
+                        Pobierz PDF + zdjęcia (.ZIP)
+                      </button>
+                    </div>
+                  </div>
+                );
+              }
+
+              if (isVoiceView) {
+                return (
+                  <div className="mb-4 px-3.5 py-2.5 rounded-2xl bg-slate-100/90 dark:bg-neutral-900 border border-slate-200/80 dark:border-neutral-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-slate-800 dark:text-slate-200">
+                      {isVideo ? "Widok notatki wideo" : "Widok notatki głosowej"} · skrót na górze, pełna treść i transkrypcja poniżej
+                    </span>
+                    {note.raw_transcript && (
+                      <span className="text-[11px] text-slate-600 dark:text-slate-400">
+                        Transkrypcja gotowa
+                      </span>
+                    )}
+                  </div>
+                );
+              }
+
+              return null;
+            })()}
 
             {/* Clean Editorial Title (Inline Editable) */}
             {isEditingTitle ? (
@@ -2745,15 +2799,15 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                         <span className="inline-flex items-center gap-1 text-[11px] text-neutral-500">
                           {selectedDelegation.delegation_status === "done" ? (
                             <>
-                              <CheckCircle2 className="w-3 h-3 text-emerald-500" /> Załatwione
+                              <CheckCircle2 className="w-3 h-3 text-slate-700 dark:text-slate-300" /> Załatwione
                             </>
                           ) : selectedDelegation.delegation_status === "viewed" ? (
                             <>
-                              <Eye className="w-3 h-3 text-blue-500" /> Wyświetlone
+                              <Eye className="w-3 h-3 text-slate-700 dark:text-slate-300" /> Wyświetlone
                             </>
                           ) : (
                             <>
-                              <Clock className="w-3 h-3 text-amber-500" /> Przekazane
+                              <Clock className="w-3 h-3 text-slate-700 dark:text-slate-300" /> Przekazane
                             </>
                           )}
                         </span>

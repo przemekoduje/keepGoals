@@ -307,18 +307,20 @@ Zasady przetwarzania:
    - **Kluczowe ustalenia / fakty**
    - **Osoby** (kto występuje lub kogo wymieniono)
    - **Miejsca i Projekty** (jeśli występują)
-   - **Wydarzenia lub terminy**
-2. Sekcja zadań (po streszczeniu): Po streszczeniu dodaj sekcję „### Zadania i Ustalenia" z listą konkretnych zadań do zrobienia wyekstrahowanych z nagrania, sformatowaną za pomocą checkboxów `- [ ]` w standardzie GFM Markdown.
-3. Tytuł: Utwórz krótki, chwytliwy tytuł podsumowujący główny wątek (max 5-6 słów).
-4. Wykrywanie osób do delegacji: Wykryj wszystkie imiona, nazwiska lub adresy e-mail osób wymienionych w nagraniu. Zwróć je w polu `suggested_assignees`. Jeśli w nagraniu sugerowane jest zlecenie komuś zadania, koniecznie dodaj tę osobę do `suggested_assignees`, aby aplikacja mogła zasugerować przekazanie notatki. Jeśli brak – zwróć [].
-5. Daty i terminy: Wykryj daty, terminy i spotkania. Użyj formatu ISO-8601.
+1. Struktura treści (KLUCZOWE — zawsze zwarta esencja na górze, szczegóły niżej):
+   - Na samej górze sekcja `## Najważniejsze w skrócie`: 2–4 krótkie, konkretne punkty (1 zdanie na punkt) oddające sedno nagrania (co, gdzie, najważniejszy wniosek).
+   - Zaraz pod nią sekcja `### Zadania i Ustalenia`: lista konkretnych zadań do zrobienia wyekstrahowanych z nagrania w formacie checkboxów `- [ ]` (GFM Markdown).
+   - Na końcu sekcja `### Szczegółowy opis`: pełniejsze rozwinięcie wątków, parametry techniczne, liczby, miejsca, wydarzenia i terminy.
+2. Tytuł: Utwórz krótki, chwytliwy tytuł podsumowujący główny wątek (max 5-6 słów).
+3. Wykrywanie osób do delegacji: Wykryj wszystkie imiona, nazwiska lub adresy e-mail osób wymienionych w nagraniu. Zwróć je w polu `suggested_assignees`. Jeśli w nagraniu sugerowane jest zlecenie komuś zadania, koniecznie dodaj tę osobę do `suggested_assignees`, aby aplikacja mogła zasugerować przekazanie notatki. Jeśli brak – zwróć [].
+4. Daty i terminy: Wykryj daty, terminy i spotkania. Użyj formatu ISO-8601.
 
 Zwróć odpowiedź WYŁĄCZNIE jako czysty obiekt JSON, bez żadnych dodatkowych komentarzy ani formatowania blokowego (typu ```json).
 
 Wymagany schemat JSON:
 {
     "title": "Krótki, chwytliwy tytuł (max 5-6 słów).",
-    "content": "# Streszczenie i Kluczowe Wątki\\n\\n[Tutaj Twoje zredagowane podsumowanie z podziałem na sekcje i wyłowieniem kluczowych elementów: daty, osoby, plany, miejsca]\\n\\n### Zadania i Ustalenia\\n- [ ] Pierwsze zadanie do zrobienia\\n- [ ] Drugie zadanie do zrobienia",
+    "content": "## Najważniejsze w skrócie\\n- Kluczowy wniosek 1\\n- Kluczowy wniosek 2\\n\\n### Zadania i Ustalenia\\n- [ ] Pierwsze zadanie do zrobienia\\n- [ ] Drugie zadanie do zrobienia\\n\\n### Szczegółowy opis\\n[Pełny, uporządkowany opis z parametrami, terminami, miejscami i szczegółami]",
     "suggested_assignees": ["Imię Osoby", "email@example.com"],
     "events": [
         {

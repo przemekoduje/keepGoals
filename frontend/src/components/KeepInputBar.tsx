@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from "react";
-import { Building2, Camera, ClipboardPlus, X } from "lucide-react";
+import { AlertTriangle, Building2, Camera, ClipboardPlus, X } from "lucide-react";
 import { createNote, uploadAudio, uploadVideo, uploadNotePhotos } from "../services/api";
 import type { Note } from "../services/api";
 import { GeminiLiveInspector } from "./GeminiLiveInspector";
@@ -688,7 +688,7 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
                 e.stopPropagation();
                 setIsManualInspectionOpen(true);
               }}
-              className="w-9 h-9 inline-flex items-center justify-center text-ws-primary dark:text-blue-400 hover:bg-ws-primary-container dark:hover:bg-[#005BBF]/25 rounded-full transition-colors cursor-pointer"
+              className="w-10 h-10 sm:w-9 sm:h-9 inline-flex items-center justify-center text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-neutral-800 rounded-full transition-colors cursor-pointer"
               title="Własna notatka z przeglądu budowlanego (transkrypcja, wideo, zdjęcia — bez AI)"
             >
               <ClipboardPlus className="w-5 h-5" />
@@ -700,7 +700,7 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
                 e.stopPropagation();
                 setIsLiveInspectorOpen(true);
               }}
-              className="w-9 h-9 inline-flex items-center justify-center text-ws-success dark:text-emerald-400 hover:bg-ws-success-container dark:hover:bg-emerald-950/40 rounded-full transition-colors cursor-pointer"
+              className="w-10 h-10 sm:w-9 sm:h-9 inline-flex items-center justify-center text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-neutral-800 rounded-full transition-colors cursor-pointer"
               title="Gemini Live • Inspekcja Wideo na żywo"
             >
               <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.8} stroke="currentColor" className="w-5 h-5">
@@ -717,7 +717,7 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
           {error && (
             <div className="bg-rose-50 dark:bg-rose-950/30 border-b border-rose-100 dark:border-rose-900/50 px-4 py-3 text-xs font-semibold text-rose-600 dark:text-rose-400">
               <div className="flex flex-col space-y-2">
-                <span>⚠️ {error}</span>
+                <span className="inline-flex items-center gap-1.5"><AlertTriangle className="w-3.5 h-3.5 shrink-0" />{error}</span>
                 {failedBlob && (
                   <div className="flex flex-wrap gap-2 pt-1">
                     <button
@@ -967,7 +967,7 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
                         onClick={capturePhotoDuringVideo}
                         className="px-4 py-2.5 bg-white text-slate-900 rounded-full text-xs font-bold shadow-lg flex items-center gap-2 active:scale-95 transition-transform"
                       >
-                        <Camera className="w-4 h-4 text-blue-600" />
+                        <Camera className="w-4 h-4 text-slate-700 dark:text-slate-300" />
                         <span>Zdjęcie{capturedPhotos.length > 0 ? ` (${capturedPhotos.length})` : ""}</span>
                       </button>
                       <button
@@ -1010,14 +1010,14 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
           )}
 
           {/* FOOTER ACTIONS */}
-          <div className="border-t border-slate-100 dark:border-slate-700 px-4 py-2 flex items-center justify-between bg-slate-50/50 dark:bg-slate-800/50">
-            <div className="flex items-center space-x-1">
+          <div className="border-t border-slate-100 dark:border-slate-700 px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2 bg-slate-50/50 dark:bg-slate-800/50">
+            <div className="flex flex-wrap items-center gap-1">
               {recordStatus === "inactive" ? (
                 <>
                   {/* Mode selectors */}
                   <button
                     onClick={() => setInputMode("text")}
-                    className={`p-2 rounded-full transition-colors ${inputMode === "text" ? "text-blue-500 bg-blue-50 dark:bg-slate-700" : "text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700"}`}
+                    className={`p-2.5 sm:p-2 rounded-full transition-colors cursor-pointer ${inputMode === "text" ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900" : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700"}`}
                     title="Tekst"
                   >
                     <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-4 h-4">
@@ -1026,7 +1026,7 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
                   </button>
                   <button
                     onClick={() => setInputMode("list")}
-                    className={`p-2 rounded-full transition-colors ${inputMode === "list" ? "text-blue-500 bg-blue-50 dark:bg-slate-700" : "text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700"}`}
+                    className={`p-2.5 sm:p-2 rounded-full transition-colors cursor-pointer ${inputMode === "list" ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900" : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700"}`}
                     title="Checklista"
                   >
                     <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-4 h-4">
@@ -1035,7 +1035,7 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
                   </button>
                   <button
                     onClick={() => setInputMode("drawing")}
-                    className={`p-2 rounded-full transition-colors ${inputMode === "drawing" ? "text-blue-500 bg-blue-50 dark:bg-slate-700" : "text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700"}`}
+                    className={`p-2.5 sm:p-2 rounded-full transition-colors cursor-pointer ${inputMode === "drawing" ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900" : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700"}`}
                     title="Rysunek"
                   >
                     <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-4 h-4">
@@ -1045,11 +1045,11 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
                   </button>
                   <button
                     onClick={() => fileInputRef.current?.click()}
-                    className={`p-2 rounded-full transition-colors ${inputMode === "image" ? "text-blue-500 bg-blue-50 dark:bg-slate-700" : "text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700"}`}
+                    className={`p-2.5 sm:p-2 rounded-full transition-colors cursor-pointer ${inputMode === "image" ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900" : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700"}`}
                     title="Dodaj obraz"
                   >
                     <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-4 h-4">
-                      <path strokeLinecap="round" strokeLinejoin="round" d="m2.25 15.75 5.159-5.159a2.25 2.25 0 0 1 3.182 0l5.159 5.159m-1.5-1.5 1.409-1.409a2.25 2.25 0 0 1 3.182 0l2.909 2.909m-18 3.75h16.5a1.5 1.5 0 0 0 1.5-1.5V6a1.5 1.5 0 0 0-1.5-1.5H3.75A1.5 1.5 0 0 0 2.25 6v12a1.5 1.5 0 0 0 1.5 1.5Zm10.5-11.25h.008v.008h-.008V8.25Zm.375 0a.375.375 0 1 1-.75 0 .375.375 0 0 1 .75 0Z" />
+                      <path strokeLinecap="round" strokeLinejoin="round" d="m2.25 15.75 5.159-5.159a2.25 2.25 0 0 1 3.182 0l5.159 5.159m-1.5-1.5 1.409-1.409a2.25 2.25 0 0 1 3.182 0l2.909 2.909m-18 3.75h16.5a1.5 1.5 0 0 0 1.5-1.5V6a1.5 1.5 0 0 0-1.5-1.5H3.75A1.5 1.5 0 0 0 2.25 6v12a1.5 1.5 0 0 0 1.5 1.5Zm10.5-11.25h.008v.008h-.008V8.25Zm.375 0a.375 0 1 1-.75 0 .375 0 0 1 .75 0Z" />
                     </svg>
                   </button>
 
@@ -1059,13 +1059,13 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
                     onClick={() => setIsRealEstate((v) => !v)}
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer border ${
                       isRealEstate
-                        ? "bg-gradient-to-r from-blue-600 to-indigo-600 text-white border-blue-600 shadow-sm shadow-blue-500/30"
-                        : "bg-blue-50/70 dark:bg-slate-800 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800/60 hover:bg-blue-100"
+                        ? "bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white shadow-sm"
+                        : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700"
                     }`}
                     title="Oznacz notatkę jako Pośrednictwo Nieruchomości (po zapisaniu zatwierdzisz transfer do AgentOS)"
                   >
                     <Building2 className="w-3.5 h-3.5" />
-                    <span>{isRealEstate ? "Nieruchomość ✓" : "Nieruchomość"}</span>
+                    <span>{isRealEstate ? "Nieruchomość" : "Nieruchomość"}</span>
                   </button>
 
                   {/* Audio/Video recorders (mobile only shortcut) */}
@@ -1099,7 +1099,7 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
                       className="px-3 py-1.5 bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 text-slate-800 dark:text-white rounded-xl text-xs font-bold transition-all flex items-center space-x-1.5 shadow-sm active:scale-95"
                       title="Zrób zdjęcie bez przerywania nagrywania wideo"
                     >
-                      <Camera className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                      <Camera className="w-3.5 h-3.5 text-slate-700 dark:text-slate-300" />
                       <span>Zdjęcie{capturedPhotos.length > 0 ? ` (${capturedPhotos.length})` : ""}</span>
                     </button>
                   )}

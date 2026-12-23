@@ -9,6 +9,7 @@ import { AgentOSExportModal } from "./AgentOSExportModal";
 import { resolveAgentOSPropertyUrl, updateNote, uploadNotePhotos } from "../services/api";
 import type { Note, Project } from "../services/api";
 import { useAuth } from "../context/AuthContext";
+import { useUserProfiles } from "../contexts/UserProfilesContext";
 
 interface NoteCardColorOption {
   id: string;
@@ -151,6 +152,7 @@ export const NoteCard: React.FC<NoteCardProps> = ({
   const isAudio = Boolean(note.media_type?.startsWith("audio") || note.media_url?.startsWith("data:audio"));
   const isVideo = Boolean(note.media_type?.startsWith("video") || note.media_url?.startsWith("data:video"));
   const { user } = useAuth();
+  const { profiles, getProfileName } = useUserProfiles();
   const [activePopup, setActivePopup] = useState<null | "menu" | "color" | "reminder">(null);
   const [popupPos, setPopupPos] = useState<{ top: number; left: number; placement: "top" | "bottom" } | null>(null);
   const [isProjectModalOpen, setIsProjectModalOpen] = useState(false);
@@ -452,9 +454,58 @@ export const NoteCard: React.FC<NoteCardProps> = ({
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: note.id });
   const style = {
     transform: CSS.Transform.toString(transform),
-    transition,
+    transition: transition || "transform 240ms cubic-bezier(0.22, 1, 0.36, 1)",
     zIndex: isDragging ? 50 : activePopup ? 30 : "auto",
-    opacity: isDragging ? 0.3 : undefined,
+    opacity: isDragging ? 0.35 : undefined,
+  };
+
+  // Kółeczka awatarów użytkowników (delegacje + przypisane osoby)
+  const avatarBadges = (() => {
+    const items: Array<{ key: string; name: string; photoUrl?: string | null; status?: string }> = [];
+    const seen = new Set<string>();
+    const addPerson = (rawId: string, explicitName?: string, status?: string) => {
+      const cleanKey = (rawId || explicitName || "").trim().toLowerCase();
+      if (!cleanKey || seen.has(cleanKey)) return;
+      seen.add(cleanKey);
+      const profile = profiles[rawId] as { email?: string; display_name?: string; photo_url?: string } | undefined;
+      const resolvedName =
+        explicitName?.trim() ||
+        profile?.display_name?.trim() ||
+        getProfileName(rawId) ||
+        rawId;
+      const isSelf =
+        user &&
+        (rawId === user.uid ||
+          (user.email && rawId.toLowerCase() === user.email.toLowerCase()));
+      items.push({
+        key: cleanKey,
+        name: resolvedName,
+        photoUrl: profile?.photo_url || (isSelf ? user?.photoURL : null) || null,
+        status,
+      });
+    };
+
+    (note.delegations || []).forEach((d) => {
+      addPerson(d.delegated_to_email || d.delegated_to_name || d.id, d.delegated_to_name, d.delegation_status);
+    });
+    if (note.delegated_to_name || note.delegated_to_email) {
+      addPerson(
+        note.delegated_to_email || note.delegated_to_name || "",
+        note.delegated_to_name || note.delegated_to_email || "",
+        note.delegation_status
+      );
+    }
+    (note.assigned_user_ids || []).forEach((uid) => {
+      addPerson(uid);
+    });
+    return items;
+  })();
+
+  const getInitials = (name: string) => {
+    const clean = name.replace(/@.*/, "").trim();
+    const parts = clean.split(/[\s._-]+/).filter(Boolean);
+    if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+    return clean.slice(0, 2).toUpperCase() || "U";
   };
 
   return (
@@ -464,9 +515,9 @@ export const NoteCard: React.FC<NoteCardProps> = ({
       onClick={() => onClick?.(note.id)}
       className={`group relative rounded-[24px] border font-body ${activeColorOption.cardBg} ${
         isRealEstate
-          ? "border-ws-primary/50 hover:border-ws-primary shadow-xs"
-          : `${isDragging ? "border-ws-primary shadow-xl" : "border-ws-outline-variant/75 dark:border-neutral-800 hover:border-ws-primary/50"}`
-      } transition-colors duration-150 p-5 text-ws-on-surface dark:text-slate-100 flex flex-col justify-between gap-3 h-full w-full ${onClick ? 'cursor-pointer' : ''}`}
+          ? "border-slate-400/70 hover:border-slate-700 dark:border-neutral-600 shadow-xs"
+          : `${isDragging ? "border-slate-900 dark:border-white shadow-xl scale-[1.01]" : "border-ws-outline-variant/75 dark:border-neutral-800 hover:border-slate-400 dark:hover:border-neutral-600"}`
+      } transition-[border-color,box-shadow,background-color] duration-200 p-5 text-ws-on-surface dark:text-slate-100 flex flex-col justify-between gap-3 h-auto w-full ${onClick ? 'cursor-pointer' : ''}`}
     >
       {/* Ukryty input do szybkiego dodawania zdjęć z poziomu kafelki */}
       <input
@@ -582,7 +633,7 @@ export const NoteCard: React.FC<NoteCardProps> = ({
                 className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-medium bg-ws-primary-container dark:bg-blue-900/50 text-ws-on-primary-container dark:text-blue-200 border border-ws-primary/25 hover:bg-ws-surface-high transition-colors cursor-pointer"
                 title="Kliknij, aby zatwierdzić i przesłać całą notatkę do AgentOS"
               >
-                <Building2 className="w-3.5 h-3.5 text-ws-primary dark:text-blue-300" />
+                <Building2 className="w-3.5 h-3.5 text-slate-700 dark:text-slate-300" />
                 <span>Pośrednictwo · Zatwierdź → AgentOS</span>
               </button>
             )}
@@ -805,7 +856,7 @@ export const NoteCard: React.FC<NoteCardProps> = ({
               </>
             ) : isAudio ? (
               <>
-                <Headphones className="w-3 h-3 text-ws-primary" />
+                <Headphones className="w-3 h-3 text-slate-600 dark:text-slate-300" />
                 <span>Audio</span>
               </>
             ) : (
@@ -813,6 +864,41 @@ export const NoteCard: React.FC<NoteCardProps> = ({
             )}
           </span>
         </div>
+
+        {/* Kółeczka ze zdjęciami / inicjałami użytkowników dla delegowanych i przypisanych zadań */}
+        {avatarBadges.length > 0 && (
+          <div className="flex items-center justify-between gap-2 pt-0.5">
+            <div className="flex items-center -space-x-2">
+              {avatarBadges.slice(0, 5).map((person) => (
+                <div
+                  key={person.key}
+                  title={`${person.name}${person.status ? ` (${person.status === "done" ? "Załatwione" : person.status === "viewed" ? "Wyświetlone" : "Przekazane"})` : ""}`}
+                  className="relative w-7 h-7 rounded-full ring-2 ring-white dark:ring-[#1B1D22] bg-slate-800 dark:bg-slate-200 text-white dark:text-slate-900 flex items-center justify-center text-[10px] font-bold overflow-hidden shrink-0 shadow-xs"
+                >
+                  {person.photoUrl ? (
+                    <img
+                      src={person.photoUrl}
+                      alt={person.name}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <span>{getInitials(person.name)}</span>
+                  )}
+                </div>
+              ))}
+              {avatarBadges.length > 5 && (
+                <div className="w-7 h-7 rounded-full ring-2 ring-white dark:ring-[#1B1D22] bg-slate-200 dark:bg-neutral-700 text-slate-700 dark:text-slate-200 flex items-center justify-center text-[10px] font-semibold">
+                  +{avatarBadges.length - 5}
+                </div>
+              )}
+            </div>
+            <span className="text-[11px] text-ws-on-surface-variant dark:text-slate-400 truncate max-w-[140px]">
+              {avatarBadges.length === 1
+                ? avatarBadges[0].name
+                : `${avatarBadges.length} os. przypisane`}
+            </span>
+          </div>
+        )}
 
         {cardStatusMsg && (
           <div className="text-[11px] font-medium text-ws-primary dark:text-blue-300 bg-ws-primary-container/60 dark:bg-[#005BBF]/25 px-2.5 py-1 rounded-full w-fit">
@@ -1215,7 +1301,7 @@ export const NoteCard: React.FC<NoteCardProps> = ({
             >
               <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
                 <div className="flex items-center space-x-2">
-                  <FolderKanban className="w-5 h-5 text-blue-500" />
+                  <FolderKanban className="w-5 h-5 text-slate-700 dark:text-slate-300" />
                   <h4 className="font-bold text-sm text-slate-900 dark:text-white">Przypisz do projektów</h4>
                 </div>
                 <button
@@ -1239,7 +1325,7 @@ export const NoteCard: React.FC<NoteCardProps> = ({
                   }`}
                 >
                   <span>Brak projektów (odepnij wszystkie)</span>
-                  {currentProjectIds.length === 0 && <Check className="w-4 h-4 text-blue-500" />}
+                  {currentProjectIds.length === 0 && <Check className="w-4 h-4 text-slate-700 dark:text-slate-300" />}
                 </button>
 
                 {projects.map((p) => {
@@ -1269,7 +1355,7 @@ export const NoteCard: React.FC<NoteCardProps> = ({
                         <span className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ backgroundColor: p.color || "#3b82f6" }}></span>
                         <span className="truncate">{p.name}</span>
                       </div>
-                      {isSelected && <Check className="w-4 h-4 text-blue-500" />}
+                      {isSelected && <Check className="w-4 h-4 text-slate-700 dark:text-slate-300" />}
                     </button>
                   );
                 })}

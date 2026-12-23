@@ -60,9 +60,17 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
 
         {/* Avatar */}
         <div className="flex-shrink-0">
-          <div className="w-8 h-8 rounded-full bg-ws-primary-container text-ws-on-primary-container flex items-center justify-center font-semibold text-xs border border-ws-primary/20">
-            {user?.email ? user.email.charAt(0).toUpperCase() : <User className="w-4 h-4" />}
-          </div>
+          {user?.photoURL ? (
+            <img
+              src={user.photoURL}
+              alt={user.displayName || user.email || "Użytkownik"}
+              className="w-8 h-8 rounded-full object-cover border border-slate-200 dark:border-neutral-700"
+            />
+          ) : (
+            <div className="w-8 h-8 rounded-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 flex items-center justify-center font-semibold text-xs border border-slate-200 dark:border-neutral-700">
+              {user?.email ? user.email.charAt(0).toUpperCase() : <User className="w-4 h-4" />}
+            </div>
+          )}
         </div>
       </div>
     </div>

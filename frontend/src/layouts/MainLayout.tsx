@@ -68,7 +68,7 @@ export const MainLayout: React.FC = () => {
   };
 
   return (
-    <div className="flex h-screen overflow-hidden bg-ws-surface dark:bg-[#13151A] font-body text-ws-on-surface dark:text-slate-100 antialiased">
+    <div className="flex h-[100dvh] overflow-hidden bg-ws-surface dark:bg-[#13151A] font-body text-ws-on-surface dark:text-slate-100 antialiased">
       {/* Desktop Sidebar */}
       <div
         className={`hidden md:block h-full flex-shrink-0 relative z-40 overflow-visible ${

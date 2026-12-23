@@ -334,12 +334,18 @@ async def upload_note_photos(
             parsed_timestamps = []
 
     existing_photos = list(note.get("captured_photos") or [])
+    if len(files) > 20:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"message": "Możesz przesłać maksymalnie 20 zdjęć w jednym żądaniu."},
+        )
     new_entries = []
 
     for idx, upload in enumerate(files):
         file_bytes = await upload.read()
         if not file_bytes:
             continue
+        enforce_media_limits(db, user, file_bytes, "photo")
         mime = (upload.content_type or "image/jpeg").split(";")[0].strip() or "image/jpeg"
         ext = "png" if "png" in mime else "webp" if "webp" in mime else "jpg"
         filename = f"{note_id}_{uuid.uuid4().hex[:8]}.{ext}"
@@ -663,6 +669,19 @@ def ai_chat_note(
     user: dict = Depends(verify_token),
     db = Depends(get_db)
 ):
+    if not chat_request.messages:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"message": "Wiadomość do asystenta AI nie może być pusta."},
+        )
+    last_msg = chat_request.messages[-1]
+    last_text = getattr(last_msg, "content", "") or ""
+    if len(last_text) > 4000:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"message": "Wiadomość do AI jest zbyt długa (maks. 4000 znaków)."},
+        )
+    trimmed_history = chat_request.messages[-30:]
     enforce_ai_quota(db, user, category="llm", feature="note_ai_chat")
     uid = user["uid"]
     note = get_note(db, uid, note_id)
@@ -677,7 +696,7 @@ def ai_chat_note(
 
     ai_response = chat_with_ai_about_note(
         note_content=note["content"], 
-        chat_history=chat_request.messages,
+        chat_history=trimmed_history,
         media_url=note.get("media_url"),
         media_type=note.get("media_type"),
         events=note.get("events"),

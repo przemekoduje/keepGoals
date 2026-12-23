@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { NavLink } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { FolderKanban, Globe, Target, UserCircle2, LogOut, ShieldCheck, Crown, Sparkles } from 'lucide-react';
+import { FolderKanban, Globe, Target, UserCircle2, LogOut, ShieldCheck, Shield, Sparkles } from 'lucide-react';
 import { KeepGoalsMark } from './KeepGoalsLogo';
 import { fetchUserQuota, type UserQuotaStatus } from '../services/api';
 
@@ -234,7 +234,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ onNavigate, isCollapsed = fals
           >
             <span className="w-11 h-9 flex items-center justify-center shrink-0">
               {quota.plan === 'pro' ? (
-                <Crown className="w-4 h-4 shrink-0 text-indigo-600" />
+                <Shield className="w-4 h-4 shrink-0 text-slate-700 dark:text-slate-300" />
               ) : (
                 <Sparkles className="w-4 h-4 shrink-0 text-[#005BBF]" />
               )}

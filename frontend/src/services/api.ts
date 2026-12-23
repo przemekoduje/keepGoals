@@ -909,6 +909,7 @@ export interface LiveTokenResponse {
   model: string;
   expires_at: string;
   new_session_expires_at: string;
+  max_duration_seconds?: number;
 }
 
 export interface LiveChecklistItemPayload {

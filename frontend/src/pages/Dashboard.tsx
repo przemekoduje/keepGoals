@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useOutletContext } from "react-router-dom";
-import { ArrowUpDown, Building2, Video, Mic, Image as ImageIcon, LayoutGrid, RefreshCw, Sparkles, X, Archive, ClipboardCheck, KeyRound } from "lucide-react";
+import { ArrowUpDown, Building2, Video, Mic, Image as ImageIcon, RefreshCw, Sparkles, X, Archive, ClipboardCheck, KeyRound, SlidersHorizontal, Check, ChevronDown } from "lucide-react";
 import { fetchNotes, fetchProjects, updateNote, deleteNote, restoreNote, reorderNotes, reanalyzeNote } from "../services/api";
 import type { Note, Project } from "../services/api";
 import { DndContext, closestCenter, PointerSensor, KeyboardSensor, useSensor, useSensors, DragOverlay } from "@dnd-kit/core";
@@ -14,7 +14,17 @@ import { useUserProfiles } from "../contexts/UserProfilesContext";
 import { buildNotesFingerprint, useAutoSync } from "../hooks/useAutoSync";
 
 type SortOption = "newest" | "oldest" | "updated" | "title_asc" | "title_desc" | "custom";
-type FilterOption = "all" | "inspections" | "handovers" | "real_estate" | "video" | "audio" | "photos" | "archived";
+type FilterKey = "inspections" | "handovers" | "real_estate" | "video" | "audio" | "photos" | "archived";
+
+const FILTER_OPTIONS: { key: FilterKey; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+  { key: "inspections", label: "Przeglądy", icon: ClipboardCheck },
+  { key: "handovers", label: "Odbiory", icon: KeyRound },
+  { key: "real_estate", label: "Nieruchomości", icon: Building2 },
+  { key: "video", label: "Wideo", icon: Video },
+  { key: "audio", label: "Audio", icon: Mic },
+  { key: "photos", label: "Ze zdjęciami", icon: ImageIcon },
+  { key: "archived", label: "Archiwum", icon: Archive },
+];
 
 function isHandoverNote(n: Note): boolean {
   const insp = (n.inspection_type || "").toLowerCase();
@@ -92,7 +102,26 @@ export const Dashboard: React.FC = () => {
     } catch {}
     return "newest";
   });
-  const [filterBy, setFilterBy] = useState<FilterOption>("all");
+  const [selectedFilters, setSelectedFilters] = useState<FilterKey[]>([]);
+  const [isFilterOpen, setIsFilterOpen] = useState(false);
+  const filterDropdownRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!isFilterOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (filterDropdownRef.current && !filterDropdownRef.current.contains(e.target as Node)) {
+        setIsFilterOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleOutside);
+    return () => document.removeEventListener("mousedown", handleOutside);
+  }, [isFilterOpen]);
+
+  const toggleFilter = (key: FilterKey) => {
+    setSelectedFilters((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+    );
+  };
   const [syncNotice, setSyncNotice] = useState<{
     message: string;
     noteId?: string;
@@ -472,19 +501,29 @@ export const Dashboard: React.FC = () => {
     return { all: activeAll, inspections, handovers, real_estate: realEstate, video, audio, photos, archived };
   }, [quickNotes]);
 
-  // Apply search query, category filter, and selected sort order
+  // Apply search query, multiselect category filters, and selected sort order
   const filteredNotes = useMemo(() => {
+    const wantsArchived = selectedFilters.includes("archived");
+    const categoryFilters = selectedFilters.filter((f) => f !== "archived");
+
     const matched = quickNotes.filter((n) => {
-      if (filterBy === "archived") {
+      if (wantsArchived) {
         if (!n.is_archived) return false;
       } else {
         if (n.is_archived) return false;
-        if (filterBy === "inspections" && !isInspectionNote(n)) return false;
-        if (filterBy === "handovers" && !isHandoverNote(n)) return false;
-        if (filterBy === "real_estate" && !(n.is_real_estate || n.agentos_property_url)) return false;
-        if (filterBy === "video" && !n.media_type?.startsWith("video")) return false;
-        if (filterBy === "audio" && !n.media_type?.startsWith("audio")) return false;
-        if (filterBy === "photos" && !/!\[[^\]]*\]\([^)]+\)/.test(n.content || "")) return false;
+      }
+
+      if (categoryFilters.length > 0) {
+        const matchesAny = categoryFilters.some((f) => {
+          if (f === "inspections") return isInspectionNote(n);
+          if (f === "handovers") return isHandoverNote(n);
+          if (f === "real_estate") return Boolean(n.is_real_estate || n.agentos_property_url);
+          if (f === "video") return Boolean(n.media_type?.startsWith("video"));
+          if (f === "audio") return Boolean(n.media_type?.startsWith("audio"));
+          if (f === "photos") return /!\[[^\]]*\]\([^)]+\)/.test(n.content || "");
+          return false;
+        });
+        if (!matchesAny) return false;
       }
 
       if (!searchQuery.trim()) return true;
@@ -519,7 +558,7 @@ export const Dashboard: React.FC = () => {
           return 0;
       }
     });
-  }, [quickNotes, filterBy, searchQuery, sortBy]);
+  }, [quickNotes, selectedFilters, searchQuery, sortBy]);
 
   // Separate pinned and unpinned notes
   const pinnedNotes = filteredNotes.filter((n) => n.is_pinned);
@@ -544,6 +583,13 @@ export const Dashboard: React.FC = () => {
     setActiveId(null);
     const { active, over } = event;
     if (!over || active.id === over.id) return;
+
+    if (sortBy !== "custom") {
+      setSortBy("custom");
+      try {
+        localStorage.setItem(SORT_STORAGE_KEY, "custom");
+      } catch {}
+    }
 
     setNotes((prevNotes) => {
       const oldIndex = prevNotes.findIndex((n) => n.id === active.id);
@@ -579,113 +625,101 @@ export const Dashboard: React.FC = () => {
       {/* Pasek filtrowania i sortowania nad notatkami */}
       {!loading && !error && quickNotes.length > 0 && (
         <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
-          {/* Szybkie filtry typu notatek */}
+          {/* Rozwijana lista filtrów z multizaznaczeniem */}
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setFilterBy("all")}
-              className={`shrink-0 inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-medium transition-colors cursor-pointer ${
-                filterBy === "all"
-                  ? "bg-ws-primary text-white"
-                  : "bg-ws-surface-lowest dark:bg-[#1B1D22] border border-ws-outline-variant dark:border-neutral-700 text-ws-on-surface dark:text-slate-200 hover:bg-ws-surface-low dark:hover:bg-neutral-800"
-              }`}
-            >
-              <LayoutGrid className="w-4 h-4" />
-              <span>Wszystkie ({filterCounts.all})</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setFilterBy("inspections")}
-              className={`shrink-0 inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-medium transition-colors cursor-pointer ${
-                filterBy === "inspections"
-                  ? "bg-ws-primary text-white"
-                  : "bg-ws-surface-lowest dark:bg-[#1B1D22] border border-ws-outline-variant dark:border-neutral-700 text-ws-on-surface dark:text-slate-200 hover:bg-ws-surface-low dark:hover:bg-neutral-800"
-              }`}
-            >
-              <ClipboardCheck className={`w-4 h-4 ${filterBy === "inspections" ? "text-white" : "text-ws-primary"}`} />
-              <span>Przeglądy ({filterCounts.inspections})</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setFilterBy("handovers")}
-              className={`shrink-0 inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-medium transition-colors cursor-pointer ${
-                filterBy === "handovers"
-                  ? "bg-ws-primary text-white"
-                  : "bg-ws-surface-lowest dark:bg-[#1B1D22] border border-ws-outline-variant dark:border-neutral-700 text-ws-on-surface dark:text-slate-200 hover:bg-ws-surface-low dark:hover:bg-neutral-800"
-              }`}
-            >
-              <KeyRound className={`w-4 h-4 ${filterBy === "handovers" ? "text-white" : "text-ws-primary"}`} />
-              <span>Odbiory ({filterCounts.handovers})</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setFilterBy("real_estate")}
-              className={`shrink-0 inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-medium transition-colors cursor-pointer ${
-                filterBy === "real_estate"
-                  ? "bg-ws-primary text-white"
-                  : "bg-ws-surface-lowest dark:bg-[#1B1D22] border border-ws-outline-variant dark:border-neutral-700 text-ws-on-surface dark:text-slate-200 hover:bg-ws-surface-low dark:hover:bg-neutral-800"
-              }`}
-            >
-              <Building2 className={`w-4 h-4 ${filterBy === "real_estate" ? "text-white" : "text-ws-primary"}`} />
-              <span>Nieruchomości ({filterCounts.real_estate})</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setFilterBy("video")}
-              className={`shrink-0 inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-medium transition-colors cursor-pointer ${
-                filterBy === "video"
-                  ? "bg-ws-primary text-white"
-                  : "bg-ws-surface-lowest dark:bg-[#1B1D22] border border-ws-outline-variant dark:border-neutral-700 text-ws-on-surface dark:text-slate-200 hover:bg-ws-surface-low dark:hover:bg-neutral-800"
-              }`}
-            >
-              <Video className={`w-4 h-4 ${filterBy === "video" ? "text-white" : "text-ws-on-surface-variant"}`} />
-              <span>Wideo ({filterCounts.video})</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setFilterBy("audio")}
-              className={`shrink-0 inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-medium transition-colors cursor-pointer ${
-                filterBy === "audio"
-                  ? "bg-ws-primary text-white"
-                  : "bg-ws-surface-lowest dark:bg-[#1B1D22] border border-ws-outline-variant dark:border-neutral-700 text-ws-on-surface dark:text-slate-200 hover:bg-ws-surface-low dark:hover:bg-neutral-800"
-              }`}
-            >
-              <Mic className={`w-4 h-4 ${filterBy === "audio" ? "text-white" : "text-ws-on-surface-variant"}`} />
-              <span>Audio ({filterCounts.audio})</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setFilterBy("photos")}
-              className={`shrink-0 inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-medium transition-colors cursor-pointer ${
-                filterBy === "photos"
-                  ? "bg-ws-primary text-white"
-                  : "bg-ws-surface-lowest dark:bg-[#1B1D22] border border-ws-outline-variant dark:border-neutral-700 text-ws-on-surface dark:text-slate-200 hover:bg-ws-surface-low dark:hover:bg-neutral-800"
-              }`}
-            >
-              <ImageIcon className={`w-4 h-4 ${filterBy === "photos" ? "text-white" : "text-ws-on-surface-variant"}`} />
-              <span>Ze zdjęciami ({filterCounts.photos})</span>
-            </button>
-
-            {(filterCounts.archived > 0 || filterBy === "archived") && (
+            <div className="relative" ref={filterDropdownRef}>
               <button
                 type="button"
-                onClick={() => setFilterBy("archived")}
-                className={`shrink-0 inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-medium transition-colors cursor-pointer ${
-                  filterBy === "archived"
-                    ? "bg-ws-primary text-white"
-                    : "bg-ws-surface-lowest dark:bg-[#1B1D22] border border-ws-outline-variant dark:border-neutral-700 text-ws-on-surface dark:text-slate-200 hover:bg-ws-surface-low dark:hover:bg-neutral-800"
+                onClick={() => setIsFilterOpen((v) => !v)}
+                className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-medium transition-colors cursor-pointer border ${
+                  selectedFilters.length > 0
+                    ? "bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white"
+                    : "bg-ws-surface-lowest dark:bg-[#1B1D22] border-ws-outline-variant dark:border-neutral-700 text-ws-on-surface dark:text-slate-200 hover:bg-ws-surface-low dark:hover:bg-neutral-800"
                 }`}
               >
-                <Archive className={`w-4 h-4 ${filterBy === "archived" ? "text-white" : "text-ws-on-surface-variant"}`} />
-                <span>Archiwum ({filterCounts.archived})</span>
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>
+                  {selectedFilters.length > 0
+                    ? `Filtry (${selectedFilters.length})`
+                    : `Wszystkie (${filterCounts.all})`}
+                </span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                    isFilterOpen ? "rotate-180" : ""
+                  }`}
+                />
               </button>
-            )}
+
+              {isFilterOpen && (
+                <div className="absolute left-0 top-full mt-2 w-64 rounded-2xl bg-ws-surface-lowest dark:bg-[#1E2028] border border-ws-outline-variant dark:border-neutral-700 shadow-xl py-2 z-50 animate-in fade-in zoom-in-95 duration-100">
+                  <div className="px-3.5 py-1.5 flex items-center justify-between border-b border-ws-outline-variant/50 dark:border-neutral-800 mb-1">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-ws-on-surface-variant dark:text-slate-400">
+                      Wybierz kategorie
+                    </span>
+                    {selectedFilters.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedFilters([])}
+                        className="text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:underline cursor-pointer"
+                      >
+                        Wyczyść
+                      </button>
+                    )}
+                  </div>
+
+                  {FILTER_OPTIONS.map((opt) => {
+                    const count = filterCounts[opt.key] ?? 0;
+                    const checked = selectedFilters.includes(opt.key);
+                    const IconComp = opt.icon;
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() => toggleFilter(opt.key)}
+                        className="w-full px-3.5 py-2 flex items-center justify-between gap-2 text-left text-xs hover:bg-ws-surface-low dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+                      >
+                        <span className="flex items-center gap-2.5 text-ws-on-surface dark:text-slate-200">
+                          <span
+                            className={`w-4 h-4 rounded flex items-center justify-center border transition-colors ${
+                              checked
+                                ? "bg-slate-900 border-slate-900 text-white dark:bg-white dark:border-white dark:text-slate-900"
+                                : "border-slate-300 dark:border-neutral-600"
+                            }`}
+                          >
+                            {checked && <Check className="w-3 h-3" />}
+                          </span>
+                          <IconComp className="w-3.5 h-3.5 text-slate-600 dark:text-slate-400" />
+                          <span className={checked ? "font-semibold" : "font-normal"}>
+                            {opt.label}
+                          </span>
+                        </span>
+                        <span className="text-[11px] tabular-nums text-ws-on-surface-variant dark:text-slate-400">
+                          {count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Aktywne chipy filtrów do szybkiego odklikania */}
+            {selectedFilters.map((key) => {
+              const opt = FILTER_OPTIONS.find((o) => o.key === key);
+              if (!opt) return null;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => toggleFilter(key)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium bg-slate-100 dark:bg-neutral-800 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-neutral-700 hover:bg-slate-200 dark:hover:bg-neutral-700 transition-colors cursor-pointer"
+                  title="Usuń filtr"
+                >
+                  <span>{opt.label}</span>
+                  <X className="w-3 h-3 text-slate-500" />
+                </button>
+              );
+            })}
           </div>
 
           {/* Sortowanie wyświetlania + status auto-synchronizacji */}
@@ -749,15 +783,15 @@ export const Dashboard: React.FC = () => {
             <path strokeLinecap="round" strokeLinejoin="round" d="M12 6.042A8.967 8.967 0 0 0 6 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 0 1 6 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 0 1 6-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0 0 18 18a8.967 8.967 0 0 0-6 2.292m0-14.25v14.25" />
           </svg>
           <p className="font-headline text-lg font-semibold text-ws-on-surface dark:text-slate-100">
-            {searchQuery || filterBy !== "all"
-              ? "Brak notatek pasujących do wybranego filtra."
+            {searchQuery || selectedFilters.length > 0
+              ? "Brak notatek pasujących do wybranych filtrów."
               : "Brak notatek. Wpisz coś powyżej, aby utworzyć szybką notatkę."}
           </p>
-          {filterBy !== "all" && (
+          {selectedFilters.length > 0 && (
             <button
               type="button"
-              onClick={() => setFilterBy("all")}
-              className="mt-4 px-5 py-2 rounded-full bg-ws-primary hover:bg-[#004A9F] text-white text-xs font-medium cursor-pointer transition-colors"
+              onClick={() => setSelectedFilters([])}
+              className="mt-4 px-5 py-2 rounded-full bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium cursor-pointer transition-colors"
             >
               Pokaż wszystkie notatki
             </button>
@@ -790,7 +824,7 @@ export const Dashboard: React.FC = () => {
                 </div>
                 <SortableContext items={pinnedNotes.map((n) => n.id)} strategy={rectSortingStrategy}>
                   {isGridView ? (
-                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 items-stretch w-full">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 items-start w-full">
                       {pinnedNotes.map((note) => (
                         <NoteCard
                           key={note.id}
@@ -858,7 +892,7 @@ export const Dashboard: React.FC = () => {
                 )}
                 <SortableContext items={otherNotes.map((n) => n.id)} strategy={rectSortingStrategy}>
                   {isGridView ? (
-                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 items-stretch w-full">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 items-start w-full">
                       {otherNotes.map((note) => (
                         <NoteCard
                           key={note.id}

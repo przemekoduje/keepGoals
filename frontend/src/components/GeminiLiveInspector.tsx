@@ -198,6 +198,7 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [maxDurationSec, setMaxDurationSec] = useState<number | null>(null);
   const [recState, setRecState] = useState<ArchiveRecState>('idle');
   const [recElapsedSec, setRecElapsedSec] = useState(0);
   const [usageSummary, setUsageSummary] = useState<LiveUsageSummary>({
@@ -234,6 +235,9 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
   const audioEngineRef = useRef<LiveAudioEngine | null>(null);
   const frameIntervalRef = useRef<number | null>(null);
   const timerIntervalRef = useRef<number | null>(null);
+  const maxDurationSecRef = useRef<number | null>(null);
+  const autoLimitTriggeredRef = useRef<boolean>(false);
+  const handleSaveReportRef = useRef<(() => void) | null>(null);
   const resumptionHandleRef = useRef<string | null>(null);
   const isClosingRef = useRef<boolean>(false);
   const isMountedRef = useRef<boolean>(true);
@@ -888,6 +892,17 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
 
         // 3. Pobierz jednorazowy Ephemeral Token z backendu KeepGoals
         const tokenResp = await fetchLiveToken();
+        const serverLimitSec =
+          typeof tokenResp.max_duration_seconds === 'number' && tokenResp.max_duration_seconds > 0
+            ? tokenResp.max_duration_seconds
+            : null;
+        maxDurationSecRef.current = serverLimitSec;
+        if (!isReconnect) {
+          autoLimitTriggeredRef.current = false;
+        }
+        if (isMountedRef.current) {
+          setMaxDurationSec(serverLimitSec);
+        }
 
         // 4. Połącz z Gemini 4 Live (v1beta + ciasna kompresja okna dla oszczędności kosztów)
         const ai = new GoogleGenAI({
@@ -1098,7 +1113,21 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
         }
         timerIntervalRef.current = window.setInterval(() => {
           if (!isMountedRef.current) return;
-          setElapsedSec((prev) => prev + 1);
+          setElapsedSec((prev) => {
+            const next = prev + 1;
+            const limit = maxDurationSecRef.current;
+            if (limit && next === limit - 60) {
+              showToast('Pozostała 1 minuta sesji Live dla Twojego planu.');
+            }
+            if (limit && next >= limit && !autoLimitTriggeredRef.current) {
+              autoLimitTriggeredRef.current = true;
+              showToast('Osiągnięto maksymalny czas sesji Live — zapisywanie protokołu...');
+              window.setTimeout(() => {
+                handleSaveReportRef.current?.();
+              }, 300);
+            }
+            return next;
+          });
           if (recStateRef.current === 'recording') {
             setRecElapsedSec((prev) => prev + 1);
           }
@@ -1139,16 +1168,20 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
         showToast('Kamera jeszcze się uruchamia — spróbuj za sekundę.');
         return;
       }
-      const caption = `Zdjęcie z przeglądu (${formatDuration(elapsedSec)})`;
+      // Synchronizacja czasowa: preferujemy dokładny timecode aktywnego nagrania wideo (recElapsedSec)
+      // zamiast ogólnego zegara sesji (który uwzględnia pauzy i czas przed startem nagrywania).
+      const syncSec = recState === 'recording' || recElapsedSec > 0 ? recElapsedSec : elapsedSec;
+      const syncTimecode = formatDuration(syncSec);
+      const caption = `Zdjęcie z przeglądu (${syncTimecode})`;
       const uploaded = await uploadLiveInspectionPhoto(blob, caption);
       const item: LiveEvidencePhotoPayload = {
         id: `ph_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         caption,
         url: uploaded.url,
-        timestamp: nowTimeStr(),
+        timestamp: syncTimecode,
       };
       setPhotos((prev) => [item, ...prev]);
-      showToast('📸 Zapisano zdjęcie dowodowe w chmurze');
+      showToast(`Zapisano zdjęcie dowodowe (${syncTimecode})`);
     } catch (err: any) {
       setErrorMsg(err?.message || 'Nie udało się zapisać zdjęcia dowodowego.');
     }
@@ -1490,6 +1523,10 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
     }
   };
 
+  handleSaveReportRef.current = () => {
+    void handleSaveReport();
+  };
+
   const handleClose = () => {
     if (
       (defects.length > 0 ||
@@ -1540,8 +1577,20 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
             <div className="text-xs font-extrabold uppercase tracking-wider text-emerald-400 flex flex-wrap items-center gap-1.5">
               <span>Live</span>
               {connState === 'live' && (
-                <span className="font-mono text-[11px] text-white/85 bg-white/10 px-1.5 py-0.5 rounded">
+                <span
+                  className={`font-mono text-[11px] px-1.5 py-0.5 rounded ${
+                    maxDurationSec && maxDurationSec - elapsedSec <= 60
+                      ? 'bg-rose-600/90 text-white font-bold'
+                      : 'text-white/85 bg-white/10'
+                  }`}
+                  title={
+                    maxDurationSec
+                      ? `Limit czasu sesji dla planu: ${formatDuration(maxDurationSec)}`
+                      : undefined
+                  }
+                >
                   {formatDuration(elapsedSec)}
+                  {maxDurationSec ? ` / ${formatDuration(maxDurationSec)}` : ''}
                 </span>
               )}
               {/* Wskaźnik archiwalnego nagrania REC / PAUZA */}
