@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { useNavigate, Navigate, useSearchParams } from "react-router-dom";
+import { AlertTriangle } from "lucide-react";
 import { useAuth, SOCIAL_AUTH_CONFIG } from "../context/AuthContext";
 import { KeepGoalsLogo } from "../components/KeepGoalsLogo";
 import { isDemoMode } from "../config/firebase";
@@ -270,8 +271,9 @@ export const Login: React.FC = () => {
         </div>
 
         {error && (
-          <div className="text-xs text-rose-600 dark:text-rose-400 mt-5 font-medium bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 py-2.5 px-4 rounded-xl w-full text-left">
-            ⚠️ {error}
+          <div className="text-xs text-rose-600 dark:text-rose-400 mt-5 font-medium bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 py-2.5 px-4 rounded-xl w-full text-left flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" strokeWidth={1.75} />
+            <span>{error}</span>
           </div>
         )}
 

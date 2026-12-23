@@ -610,7 +610,7 @@ export const ManualInspectionModal: React.FC<ManualInspectionModalProps> = ({
               <Building2 className="w-3.5 h-3.5" />
               <span>
                 {isRealEstate
-                  ? "Oznaczono jako Pośrednictwo (AgentOS) ✓"
+                  ? "Oznaczono jako Pośrednictwo (AgentOS)"
                   : "Oznacz jako Pośrednictwo (opcjonalnie)"}
               </span>
             </button>

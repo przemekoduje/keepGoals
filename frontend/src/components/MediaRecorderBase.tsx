@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { uploadAudio, uploadVideo, uploadNotePhotos } from '../services/api';
-import { Loader2, Video, Eye, Camera, X } from 'lucide-react';
+import { Loader2, Video, Eye, Camera, X, Maximize2, Minimize2, Mic, Upload } from 'lucide-react';
 import { GeminiLiveInspector } from './GeminiLiveInspector';
 
 type MediaType = 'audio' | 'video';
@@ -567,9 +567,7 @@ export const MediaRecorderBase: React.FC<MediaRecorderBaseProps> = ({
               {mode === 'audio' ? 'Nagranie Głosowe' : 'Notatka Wideo'}
             </span>
             <button onClick={cancelRecording} className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-300">
-              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M6 18 18 6M6 6l12 12" />
-              </svg>
+              <X className="w-5 h-5" strokeWidth={1.75} />
             </button>
           </div>
 
@@ -619,13 +617,9 @@ export const MediaRecorderBase: React.FC<MediaRecorderBaseProps> = ({
                   className={`absolute ${isVideoExpanded ? 'top-4 right-4' : 'top-2 right-2'} z-20 bg-black/50 p-2 rounded-full text-white hover:bg-black/70 transition-colors`}
                 >
                   {isVideoExpanded ? (
-                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5">
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M9 9V4.5M9 9H4.5M9 9L3.75 3.75M9 15v4.5M9 15H4.5M9 15l-5.25 5.25M15 9h4.5M15 9V4.5M15 9l5.25-5.25M15 15h4.5M15 15v4.5m0-4.5l5.25 5.25" />
-                    </svg>
+                    <Minimize2 className="w-5 h-5" strokeWidth={1.75} />
                   ) : (
-                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5">
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 3.75v4.5m0-4.5h4.5m-4.5 0L9 9M3.75 20.25v-4.5m0 4.5h4.5m-4.5 0L9 15M20.25 3.75h-4.5m4.5 0v4.5m0-4.5L15 9m5.25 11.25h-4.5m4.5 0v-4.5m0 4.5L15 15" />
-                    </svg>
+                    <Maximize2 className="w-5 h-5" strokeWidth={1.75} />
                   )}
                 </button>
                 {/* Pasek miniaturek zrobionych zdjęć na dole podglądu */}
@@ -694,9 +688,7 @@ export const MediaRecorderBase: React.FC<MediaRecorderBaseProps> = ({
             )}
 
             {mode === 'audio' && recordState === 'inactive' && (
-              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1} stroke="currentColor" className="w-12 h-12 text-slate-300 dark:text-slate-700">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M12 18.75a6 6 0 0 0 6-6v-1.5m-6 7.5a6 6 0 0 1-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 0 1-3-3V4.5a3 3 0 1 1 6 0v8.25a3 3 0 0 1-3 3Z" />
-              </svg>
+              <Mic className="w-12 h-12 text-slate-300 dark:text-slate-700" strokeWidth={1.25} />
             )}
 
             {recordState === 'uploading' && (
@@ -748,9 +740,7 @@ export const MediaRecorderBase: React.FC<MediaRecorderBaseProps> = ({
                 onClick={() => fileInputRef.current?.click()}
                 className="w-full py-2.5 bg-[#EFEFEF] hover:bg-[#D0D6B3]/40 dark:bg-slate-700 dark:hover:bg-slate-600 text-[#143109] dark:text-slate-200 rounded-xl text-xs font-semibold transition-colors flex items-center justify-center space-x-2 border border-[#AAAE7F]/30"
               >
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-4 h-4">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5m-13.5-9L12 3m0 0 12 4.5M12 3v13.5" />
-                </svg>
+                <Upload className="w-4 h-4" strokeWidth={1.75} />
                 <span>Wybierz plik z telefonu</span>
               </button>
               <input
@@ -811,9 +801,7 @@ export const MediaRecorderBase: React.FC<MediaRecorderBaseProps> = ({
           onClick={() => { setIsOpen(true); setMode('audio'); }}
           className="w-14 h-14 bg-[#143109] text-[#F7F7F7] hover:scale-105 transition-transform duration-200 rounded-full shadow-lg flex items-center justify-center border-2 border-white dark:border-slate-800"
         >
-          <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-6 h-6">
-            <path strokeLinecap="round" strokeLinejoin="round" d="M12 18.75a6 6 0 0 0 6-6v-1.5m-6 7.5a6 6 0 0 1-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 0 1-3-3V4.5a3 3 0 1 1 6 0v8.25a3 3 0 0 1-3 3Z" />
-          </svg>
+          <Mic className="w-6 h-6" strokeWidth={1.75} />
         </button>
       )}
     </div>

@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from "react";
-import { Plus, X, RotateCcw, Cloud, Check, ArrowLeft } from "lucide-react";
+import { Plus, X, RotateCcw, Cloud, Check, ArrowLeft, Sparkles } from "lucide-react";
 import { fetchAxisTiles, saveAxisTiles, fetchAiTileSuggestions, type AxisTile, type Goal } from "../services/api";
 import { GoalAIChat } from "./GoalAIChat";
 
@@ -448,7 +448,8 @@ export const GoalDiagram: React.FC<GoalDiagramProps> = ({ goal, onBack }) => {
       >
         <div className="p-4 flex items-center justify-between border-b border-slate-100 dark:border-slate-800 shrink-0 mt-12 sm:mt-0">
           <h3 className="font-bold text-sm text-slate-800 dark:text-slate-100 flex items-center gap-2">
-            <span className="text-amber-500">✨</span> Sugestie AI
+            <Sparkles className="w-4 h-4 text-slate-600 dark:text-slate-300" strokeWidth={1.75} />
+            <span>Sugestie AI</span>
           </h3>
           <button 
             onClick={() => setIsSuggestionsPanelOpen(false)} 

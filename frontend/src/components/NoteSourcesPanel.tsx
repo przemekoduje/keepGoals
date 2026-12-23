@@ -776,8 +776,9 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
                 </span>
               </div>
               {activeTemplate ? (
-                <div className="text-xs text-ws-primary dark:text-blue-300 font-medium truncate">
-                  ✓ Wzór: {activeTemplate.name}
+                <div className="inline-flex items-center gap-1 text-xs text-ws-primary dark:text-blue-300 font-medium truncate">
+                  <Check className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Wzór: {activeTemplate.name}</span>
                 </div>
               ) : (
                 <div className="text-[11px] text-ws-on-surface-variant/80">

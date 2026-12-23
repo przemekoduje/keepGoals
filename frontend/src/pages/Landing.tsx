@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { trackEvent } from "../utils/analytics";
 import {
   ArrowRight,
+  Check,
   ClipboardCheck,
   FolderKanban,
   Mic,
@@ -232,7 +233,7 @@ export const Landing: React.FC = () => {
                     </h3>
                     <ul className="text-xs text-slate-600 space-y-1.5">
                       <li className="flex items-start gap-1.5">
-                        <span className="text-emerald-600 font-bold">✓</span>
+                        <Check className="w-3.5 h-3.5 text-slate-600 shrink-0 mt-0.5" strokeWidth={2} />
                         <span>Rysa na szybie balkonu (3 zdjęcia)</span>
                       </li>
                       <li className="flex items-start gap-1.5">

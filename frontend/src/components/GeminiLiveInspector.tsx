@@ -60,6 +60,8 @@ import {
   ChevronUp,
   Check,
   Download,
+  Minus,
+  Square,
 } from 'lucide-react';
 
 interface GeminiLiveInspectorProps {
@@ -368,7 +370,7 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
     if (!mr || mr.state === 'inactive') {
       if (streamRef.current) {
         startArchiveRecording(streamRef.current, audioEngineRef.current);
-        showToast('🔴 Wznowiono archiwalne nagrywanie wideo');
+        showToast('Wznowiono archiwalne nagrywanie wideo');
       }
       return;
     }
@@ -377,19 +379,19 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
       try {
         mr.pause();
         setRecState('paused');
-        showToast('⏸ Wstrzymano nagrywanie archiwum wideo');
+        showToast('Wstrzymano nagrywanie archiwum wideo');
       } catch {
         // Fallback dla starszego Safari bez pause(): zamknij bieżący segment
         void stopArchiveRecordingAndCollectBlob().then(() => {
           setRecState('paused');
-          showToast('⏸ Wstrzymano nagrywanie archiwum wideo');
+          showToast('Wstrzymano nagrywanie archiwum wideo');
         });
       }
     } else if (mr.state === 'paused') {
       try {
         mr.resume();
         setRecState('recording');
-        showToast('🔴 Wznowiono nagrywanie archiwum wideo');
+        showToast('Wznowiono nagrywanie archiwum wideo');
       } catch {
         if (streamRef.current) {
           startArchiveRecording(streamRef.current, audioEngineRef.current);
@@ -647,7 +649,7 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
             setActiveZone((prev) => {
               const changedZone = prev?.checklistItemId !== matchedItem.id;
               if (changedZone && hintsModeRef.current !== 'off') {
-                showToast(`📍 Strefa: ${matchedItem.section} — podpowiedzi kompletności`);
+                showToast(`Strefa: ${matchedItem.section} — podpowiedzi kompletności`);
               }
               return {
                 checklistItemId: matchedItem.id,
@@ -729,8 +731,8 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
             setDefects((prev) => [newDefect, ...prev]);
             showToast(
               photoUrl
-                ? `⚠️ Zarejestrowano usterkę + zdjęcie: ${title}`
-                : `⚠️ Zarejestrowano usterkę: ${title}`
+                ? `Zarejestrowano usterkę + zdjęcie: ${title}`
+                : `Zarejestrowano usterkę: ${title}`
             );
           }
 
@@ -771,10 +773,10 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
             );
             showToast(
               nextStatus === 'ok'
-                ? `✅ Checklista: ${matchedLabel} — bez uwag`
+                ? `Checklista: ${matchedLabel} — bez uwag`
                 : nextStatus === 'issue'
-                  ? `⚠️ Checklista: ${matchedLabel} — wykryto uwagi`
-                  : `📋 Checklista zaktualizowana: ${matchedLabel}`
+                  ? `Checklista: ${matchedLabel} — wykryto uwagi`
+                  : `Checklista zaktualizowana: ${matchedLabel}`
             );
           }
 
@@ -813,7 +815,7 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
               timestamp: ts,
             };
             setPhotos((prev) => [photoItem, ...prev]);
-            showToast(`📸 Zapisano zdjęcie: ${caption}`);
+            showToast(`Zapisano zdjęcie: ${caption}`);
           }
 
           responses.push({
@@ -992,7 +994,7 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
               // GoAway -> płynne wznowienie sesji
               if (message.goAway) {
                 console.info('[Gemini 4 Live] Otrzymano GoAway, wznawianie sesji...', message.goAway);
-                showToast('🔄 Płynne przedłużanie sesji Gemini Live...');
+                showToast('Płynne przedłużanie sesji Gemini Live...');
                 window.setTimeout(() => {
                   if (!isClosingRef.current && isMountedRef.current) {
                     startLiveSession({ isReconnect: true });
@@ -1248,8 +1250,8 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
     setIsCameraPausedForAI(next);
     showToast(
       next
-        ? '📷 Wideo dla AI wstrzymane (oszczędzanie tokenów)'
-        : '📷 Wznowiono podgląd kamery dla AI (0,5 fps)'
+        ? 'Wideo dla AI wstrzymane (oszczędzanie tokenów)'
+        : 'Wznowiono podgląd kamery dla AI (0,5 fps)'
     );
   };
 
@@ -1288,7 +1290,7 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
     setIsHintsCardVisible(true);
     setIsHintsCardCollapsed(false);
     setActiveDrawer('none');
-    showToast(`📍 Aktywna strefa: ${item.section}`);
+    showToast(`Aktywna strefa: ${item.section}`);
 
     if (sessionRef.current && connState === 'live') {
       try {
@@ -1317,7 +1319,7 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
           pendingList ? ` Niesprawdzone sekcje: ${pendingList}.` : ''
         }`,
       });
-      showToast('💡 Pytam Gemini o podpowiedzi dla tego miejsca...');
+      showToast('Pytam Gemini o podpowiedzi dla tego miejsca...');
     } catch {}
   };
 
@@ -1328,8 +1330,8 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
     );
     showToast(
       nextStatus === 'ok'
-        ? `✅ Oznaczono jako OK: ${targetItem?.section || itemId}`
-        : `⚠️ Oznaczono z uwagami: ${targetItem?.section || itemId}`
+        ? `Oznaczono jako OK: ${targetItem?.section || itemId}`
+        : `Oznaczono z uwagami: ${targetItem?.section || itemId}`
     );
     if (sessionRef.current && connState === 'live' && targetItem) {
       try {
@@ -1347,10 +1349,10 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
       if (hintsMode === 'off') setHintsMode('hud_only');
       setIsHintsCardVisible(true);
       setIsHintsCardCollapsed(false);
-      showToast('💡 Podpowiedzi kompletności na ekranie: WŁ.');
+      showToast('Podpowiedzi kompletności na ekranie: WŁ.');
     } else {
       setIsHintsCardVisible(false);
-      showToast('💡 Ukryto kartę podpowiedzi (możesz włączyć w każdej chwili)');
+      showToast('Ukryto kartę podpowiedzi (możesz włączyć w każdej chwili)');
     }
   };
 
@@ -1359,8 +1361,8 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
     setHintsMode(nextMode);
     showToast(
       nextMode === 'voice_and_hud'
-        ? '🔊 Podpowiedzi głosowe kompletności: WŁ.'
-        : '🤫 Tryb cichy: podpowiedzi tylko na ekranie'
+        ? 'Podpowiedzi głosowe kompletności: WŁ.'
+        : 'Tryb cichy: podpowiedzi tylko na ekranie'
     );
     if (sessionRef.current && connState === 'live') {
       try {
@@ -1387,7 +1389,7 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
     a.click();
     document.body.removeChild(a);
     window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
-    showToast('💾 Pobrano kopię wideo na urządzenie');
+    showToast('Pobrano kopię wideo na urządzenie');
   };
 
   const handleSaveReport = async (opts?: { skipVideoUpload?: boolean; retryBlob?: Blob | null }) => {
@@ -1974,9 +1976,10 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
               <button
                 type="button"
                 onClick={() => handleSaveReport({ retryBlob: failedVideoBlob })}
-                className="w-full py-2.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold transition-colors"
+                className="w-full py-2.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors"
               >
-                🔄 Spróbuj wysłać wideo ponownie
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Spróbuj wysłać wideo ponownie</span>
               </button>
               <button
                 type="button"
@@ -2027,7 +2030,7 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
         {/* Komunikat błędu na górze podczas aktywnej sesji */}
         {errorMsg && connState === 'live' && (
           <div className="absolute top-3 left-4 right-4 z-30 bg-rose-900/90 border border-rose-500 text-rose-100 px-3.5 py-2.5 rounded-2xl text-xs font-semibold backdrop-blur-md flex items-center justify-between gap-2">
-            <span>⚠️ {errorMsg}</span>
+            <span className="inline-flex items-center gap-1.5"><AlertTriangle className="w-4 h-4 shrink-0" />{errorMsg}</span>
             <button type="button" onClick={() => setErrorMsg(null)}>
               <X className="w-4 h-4" />
             </button>
@@ -2243,26 +2246,28 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
                             onClick={() =>
                               handleMarkActiveZoneStatus(activeZone.checklistItemId, 'ok')
                             }
-                            className={`px-2 py-1 rounded-lg text-[10px] font-extrabold transition-colors ${
+                            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-extrabold transition-colors ${
                               activeZoneItem?.status === 'ok'
                                 ? 'bg-emerald-500 text-slate-950'
                                 : 'bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-200'
                             }`}
                           >
-                            ✅ Sekcja OK
+                            <CheckCircle2 className="w-3 h-3 shrink-0" />
+                            <span>Sekcja OK</span>
                           </button>
                           <button
                             type="button"
                             onClick={() =>
                               handleMarkActiveZoneStatus(activeZone.checklistItemId, 'issue')
                             }
-                            className={`px-2 py-1 rounded-lg text-[10px] font-extrabold transition-colors ${
+                            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-extrabold transition-colors ${
                               activeZoneItem?.status === 'issue'
                                 ? 'bg-rose-500 text-white'
                                 : 'bg-rose-500/20 hover:bg-rose-500/35 text-rose-200'
                             }`}
                           >
-                            ⚠️ Uwagi
+                            <AlertTriangle className="w-3 h-3 shrink-0" />
+                            <span>Uwagi</span>
                           </button>
                         </div>
                         <div className="flex items-center gap-1">
@@ -2455,16 +2460,30 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
                         <button
                           type="button"
                           onClick={() => cycleChecklistStatus(item.id)}
-                          className="text-xs font-bold shrink-0 px-2.5 py-1 rounded-full bg-black/45 hover:bg-black/70 border border-white/10 cursor-pointer"
+                          className="inline-flex items-center gap-1 text-xs font-bold shrink-0 px-2.5 py-1 rounded-full bg-black/45 hover:bg-black/70 border border-white/10 cursor-pointer"
                           title="Kliknij, aby zmienić status (Oczekuje → OK → Uwagi → N/D)"
                         >
-                          {item.status === 'ok'
-                            ? '✅ OK'
-                            : item.status === 'issue'
-                              ? '⚠️ Uwagi'
-                              : item.status === 'na'
-                                ? '➖ N/D'
-                                : '⬜ Oczekuje'}
+                          {item.status === 'ok' ? (
+                            <>
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                              <span>OK</span>
+                            </>
+                          ) : item.status === 'issue' ? (
+                            <>
+                              <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />
+                              <span>Uwagi</span>
+                            </>
+                          ) : item.status === 'na' ? (
+                            <>
+                              <Minus className="w-3.5 h-3.5 text-slate-400" />
+                              <span>N/D</span>
+                            </>
+                          ) : (
+                            <>
+                              <Square className="w-3.5 h-3.5 text-slate-400" />
+                              <span>Oczekuje</span>
+                            </>
+                          )}
                         </button>
                       </div>
 
@@ -2477,14 +2496,14 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
                                 key={sub.id}
                                 type="button"
                                 onClick={() => toggleSubItemChecked(item.id, sub.id)}
-                                className={`text-[10px] px-2 py-1 rounded-lg border text-left transition-colors ${
+                                className={`inline-flex items-center gap-1 text-[10px] px-2 py-1 rounded-lg border text-left transition-colors ${
                                   done
                                     ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200 line-through'
                                     : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
                                 }`}
                               >
-                                {done ? '✓ ' : '• '}
-                                {sub.label}
+                                {done && <Check className="w-3 h-3 shrink-0" />}
+                                <span>{sub.label}</span>
                               </button>
                             );
                           })}
@@ -2505,8 +2524,9 @@ export const GeminiLiveInspector: React.FC<GeminiLiveInspectorProps> = ({
                   );
                 })}
               {checklistFilter === 'pending' && pendingCount === 0 && (
-                <div className="text-center py-8 text-xs text-emerald-300 font-semibold">
-                  ✅ Wszystkie punkty checklisty zostały sprawdzone! Przegląd jest kompletny.
+                <div className="flex items-center justify-center gap-1.5 py-8 text-xs text-emerald-300 font-semibold">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>Wszystkie punkty checklisty zostały sprawdzone! Przegląd jest kompletny.</span>
                 </div>
               )}
             </div>

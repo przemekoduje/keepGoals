@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from "react";
-import { Sparkles, Send, ChevronUp, ChevronDown, Plus, Check, Bot, User, Trash2 } from "lucide-react";
+import { Sparkles, Send, ChevronUp, ChevronDown, Plus, Check, Bot, User, Trash2, Scale, Rocket } from "lucide-react";
 import { chatAboutGoals, type ChatMessage, type AxisTile } from "../services/api";
 
 interface GoalAIChatProps {
@@ -10,9 +10,9 @@ interface GoalAIChatProps {
 const CHAT_STORAGE_KEY = "keepgoals_goals_chat_history_v1";
 
 const QUICK_PROMPTS = [
-  { label: "✨ Zaproponuj kolejny kafelek", query: "Jaki powinien być mój kolejny kafelek na osi 2D w oparciu o obecne cele i rozproszenia?" },
-  { label: "⚖️ Jak zrównoważyć rozproszenia?", query: "Jak mogę zredukować kafelki po lewej stronie (brak realizacji) i przenieść energię na cele?" },
-  { label: "🚀 Następny krok w celach", query: "Który cel z prawej strony osi powinien mieć teraz najwyższy priorytet i dlaczego?" },
+  { icon: Sparkles, label: "Zaproponuj kolejny kafelek", query: "Jaki powinien być mój kolejny kafelek na osi 2D w oparciu o obecne cele i rozproszenia?" },
+  { icon: Scale, label: "Jak zrównoważyć rozproszenia?", query: "Jak mogę zredukować kafelki po lewej stronie (brak realizacji) i przenieść energię na cele?" },
+  { icon: Rocket, label: "Następny krok w celach", query: "Który cel z prawej strony osi powinien mieć teraz najwyższy priorytet i dlaczego?" },
 ];
 
 export const GoalAIChat: React.FC<GoalAIChatProps> = ({ currentTiles, onAddTile }) => {
@@ -275,16 +275,20 @@ export const GoalAIChat: React.FC<GoalAIChatProps> = ({ currentTiles, onAddTile 
 
       {/* Szybkie pigułki z pytaniami (gdy brak wiadomości lub czat otwarty) */}
       <div className="px-3 pt-2 pb-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-        {QUICK_PROMPTS.map((qp, idx) => (
-          <button
-            key={idx}
-            onClick={() => handleSend(qp.query)}
-            disabled={isLoading}
-            className="text-[11px] whitespace-nowrap px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800/80 hover:bg-amber-100 dark:hover:bg-amber-950/50 text-slate-600 dark:text-slate-300 hover:text-amber-900 dark:hover:text-amber-200 border border-slate-200/60 dark:border-slate-700/60 transition-colors"
-          >
-            {qp.label}
-          </button>
-        ))}
+        {QUICK_PROMPTS.map((qp, idx) => {
+          const PromptIcon = qp.icon;
+          return (
+            <button
+              key={idx}
+              onClick={() => handleSend(qp.query)}
+              disabled={isLoading}
+              className="inline-flex items-center gap-1.5 text-[11px] whitespace-nowrap px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800/80 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200/60 dark:border-slate-700/60 transition-colors"
+            >
+              <PromptIcon className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" strokeWidth={1.75} />
+              <span>{qp.label}</span>
+            </button>
+          );
+        })}
       </div>
 
       {/* Pasek wprowadzania tekstu w stylu Gemini / ChatGPT */}

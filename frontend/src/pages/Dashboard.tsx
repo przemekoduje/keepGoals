@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useOutletContext } from "react-router-dom";
-import { ArrowUpDown, Building2, Video, Mic, Image as ImageIcon, RefreshCw, Sparkles, X, Archive, ClipboardCheck, KeyRound, SlidersHorizontal, Check, ChevronDown } from "lucide-react";
+import { ArrowUpDown, BookOpen, Building2, Video, Mic, Image as ImageIcon, RefreshCw, Sparkles, X, Archive, ClipboardCheck, KeyRound, SlidersHorizontal, Check, ChevronDown } from "lucide-react";
 import { fetchNotes, fetchProjects, updateNote, deleteNote, restoreNote, reorderNotes, reanalyzeNote } from "../services/api";
 import type { Note, Project } from "../services/api";
 import { DndContext, closestCenter, PointerSensor, KeyboardSensor, useSensor, useSensors, DragOverlay } from "@dnd-kit/core";
@@ -779,9 +779,7 @@ export const Dashboard: React.FC = () => {
         </div>
       ) : filteredNotes.length === 0 ? (
         <div className="bg-ws-surface-lowest dark:bg-[#1B1D22] rounded-[24px] p-12 border border-ws-outline-variant/70 dark:border-neutral-800 text-center text-ws-on-surface-variant mt-8">
-          <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1} stroke="currentColor" className="w-12 h-12 mx-auto mb-4 opacity-50">
-            <path strokeLinecap="round" strokeLinejoin="round" d="M12 6.042A8.967 8.967 0 0 0 6 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 0 1 6 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 0 1 6-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0 0 18 18a8.967 8.967 0 0 0-6 2.292m0-14.25v14.25" />
-          </svg>
+          <BookOpen className="w-11 h-11 mx-auto mb-4 text-slate-400" strokeWidth={1.5} />
           <p className="font-headline text-lg font-semibold text-ws-on-surface dark:text-slate-100">
             {searchQuery || selectedFilters.length > 0
               ? "Brak notatek pasujących do wybranych filtrów."
