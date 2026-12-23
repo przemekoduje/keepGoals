@@ -545,8 +545,8 @@ export const NoteCard: React.FC<NoteCardProps> = ({
 
       {/* Top Right Delegation Avatars */}
       {note.delegations && note.delegations.length > 0 && (
-        <div 
-          className="absolute right-12 top-3 flex flex-row-reverse space-x-reverse -space-x-1.5 z-10"
+        <div
+          className="absolute right-12 top-0 -translate-y-1/2 flex flex-row-reverse space-x-reverse -space-x-1.5 z-20"
         >
           {note.delegations.map((del) => {
             const isSelected = selectedDelegationId === del.id;
@@ -558,7 +558,7 @@ export const NoteCard: React.FC<NoteCardProps> = ({
                   e.stopPropagation();
                   setSelectedDelegationId(isSelected ? null : del.id);
                 }}
-                className={`w-7 h-7 rounded-full flex items-center justify-center text-[9px] font-bold border cursor-pointer transition-all shadow-xs ${
+                className={`relative w-7 h-7 rounded-full flex items-center justify-center text-[9px] font-bold border cursor-pointer transition-all shadow-xs ${
                   isSelected
                     ? "bg-ws-primary text-white border-ws-primary scale-110 z-20"
                     : "bg-ws-primary-container text-ws-on-primary-container border-ws-primary/25 hover:scale-105"

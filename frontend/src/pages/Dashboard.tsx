@@ -822,7 +822,7 @@ export const Dashboard: React.FC = () => {
                 </div>
                 <SortableContext items={pinnedNotes.map((n) => n.id)} strategy={rectSortingStrategy}>
                   {isGridView ? (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 items-start w-full">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-5 pt-2 items-start w-full">
                       {pinnedNotes.map((note) => (
                         <NoteCard
                           key={note.id}
@@ -890,7 +890,7 @@ export const Dashboard: React.FC = () => {
                 )}
                 <SortableContext items={otherNotes.map((n) => n.id)} strategy={rectSortingStrategy}>
                   {isGridView ? (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 items-start w-full">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-5 pt-2 items-start w-full">
                       {otherNotes.map((note) => (
                         <NoteCard
                           key={note.id}

@@ -417,8 +417,8 @@ export const ProjectDetail: React.FC = () => {
                 </h3>
                 <Masonry
                   breakpointCols={breakpointColumnsObj}
-                  className="flex w-auto -ml-4"
-                  columnClassName="pl-4 bg-clip-padding space-y-4"
+                  className="flex w-auto -ml-4 pt-2"
+                  columnClassName="pl-4 bg-clip-padding space-y-5"
                 >
                   {pinnedNotes.map((note) => (
                     <NoteCard
@@ -457,8 +457,8 @@ export const ProjectDetail: React.FC = () => {
                 )}
                 <Masonry
                   breakpointCols={breakpointColumnsObj}
-                  className="flex w-auto -ml-4"
-                  columnClassName="pl-4 bg-clip-padding space-y-4"
+                  className="flex w-auto -ml-4 pt-2"
+                  columnClassName="pl-4 bg-clip-padding space-y-5"
                 >
                   {unpinnedNotes.map((note) => (
                     <NoteCard
