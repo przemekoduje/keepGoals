@@ -27,15 +27,12 @@ def get_candidate_gemini_keys() -> list[str]:
 
 def get_active_gemini_key() -> str:
     """
-    Zwraca zweryfikowany, działający klucz Google Gemini API.
+    Zawsze zwraca w pierwszej kolejności klucz główny (GEMINI_API_KEY — Free Tier),
+    a dopiero gdy go brak — klucz zapasowy (GEMINI_FALLBACK_API_KEY).
+    Nie „przykleja” na stałe płatnego klucza po pojedynczym 429.
     """
-    global _verified_gemini_key
     candidates = get_candidate_gemini_keys()
-    if not candidates:
-        return ""
-    if _verified_gemini_key and _verified_gemini_key in candidates:
-        return _verified_gemini_key
-    return candidates[0]
+    return candidates[0] if candidates else ""
 
 def get_gemini_client(api_key: str = None) -> OpenAI:
     key = api_key or get_active_gemini_key()

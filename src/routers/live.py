@@ -15,7 +15,11 @@ from src.database import get_db
 from src.crud import create_note, get_notes_ref
 from src.schemas import NoteCreate, NoteResponse
 from src.services.ai_service import get_candidate_gemini_keys
-from src.services.ai_guard import enforce_ai_quota, record_gemini_usage
+from src.services.ai_guard import (
+    enforce_ai_quota,
+    record_gemini_usage,
+    get_user_plan_and_limits,
+)
 from src.services.storage_service import (
     normalize_image_for_web,
     upload_photo_to_cloud_sync,
@@ -35,6 +39,7 @@ class LiveTokenResponse(BaseModel):
     model: str
     expires_at: str
     new_session_expires_at: str
+    max_duration_seconds: int = 300
 
 
 class LivePhotoResponse(BaseModel):
@@ -132,10 +137,13 @@ def mint_live_ephemeral_token(user: dict = Depends(verify_token), db=Depends(get
     przeglądarkowego/mobilnego do bezpośredniego połączenia WebSocket z Gemini 4 Live.
     Klucz GEMINI_API_KEY nigdy nie opuszcza serwera.
     """
+    plan, limits, _ = get_user_plan_and_limits(db, user)
+    live_max_minutes = int(limits.get("live_max_minutes", 5))
+
     enforce_ai_quota(db, user, category="live", feature="live_token")
     record_gemini_usage(
         model=LIVE_MODEL,
-        quantity=60.0,
+        quantity=float(live_max_minutes * 60),
         feature_override="live_session_token",
     )
     keys = get_candidate_gemini_keys()
@@ -146,7 +154,7 @@ def mint_live_ephemeral_token(user: dict = Depends(verify_token), db=Depends(get
         )
 
     now = datetime.datetime.now(tz=datetime.timezone.utc)
-    expire_time = (now + datetime.timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    expire_time = (now + datetime.timedelta(minutes=live_max_minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
     new_session_expire_time = (now + datetime.timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     payload = {
@@ -177,6 +185,7 @@ def mint_live_ephemeral_token(user: dict = Depends(verify_token), db=Depends(get
                         model=LIVE_MODEL,
                         expires_at=expire_time,
                         new_session_expires_at=new_session_expire_time,
+                        max_duration_seconds=live_max_minutes * 60,
                     )
         except urllib.error.HTTPError as e:
             err_body = e.read().decode("utf-8", errors="ignore")

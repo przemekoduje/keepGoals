@@ -22,7 +22,12 @@ from src.database import get_db
 from src.schemas import NoteCreate, NoteUpdate, NoteResponse, NoteReorderRequest, AIChatRequest, SendEmailRequest, LiveInspectRequest, LiveInspectResponse
 from src.crud import create_note, get_notes, get_note, update_note, delete_note, reorder_notes, get_trash_notes, restore_note, hard_delete_note, get_user_settings, get_notes_ref
 from src.services.ai_service import analyze_audio_note, analyze_video_note, chat_with_ai_about_note, generate_handoff_summary, analyze_live_inspection
-from src.services.ai_guard import enforce_ai_quota
+from src.services.ai_guard import (
+    enforce_ai_quota,
+    enforce_media_limits,
+    enforce_upload_allowed,
+    enforce_export_rate_limit,
+)
 from src.services.storage_service import (
     save_media_file_local,
     upload_media_to_cloud_sync,
@@ -57,9 +62,9 @@ async def upload_audio_note(
     user: dict = Depends(verify_token),
     db = Depends(get_db)
 ):
-    enforce_ai_quota(db, user, category="llm", feature="audio_note")
     uid = user["uid"]
     file_bytes = await file.read()
+    enforce_media_limits(db, user, file_bytes, "audio")
     
     file_id = str(uuid.uuid4())
     ext = file.filename.split('.')[-1] if file.filename and '.' in file.filename else 'webm'
@@ -67,6 +72,15 @@ async def upload_audio_note(
     media_type = file.content_type or "audio/webm"
     
     filepath, local_media_url = save_media_file_local(file_bytes, filename)
+    try:
+        enforce_media_limits(db, user, file_bytes, "audio", filepath=filepath)
+    except HTTPException:
+        try:
+            os.unlink(filepath)
+        except Exception:
+            pass
+        raise
+    enforce_ai_quota(db, user, category="llm", feature="audio_note")
     cloud_url, clean_mime = upload_media_to_cloud_sync(filepath, filename, media_type)
     clean_mime = clean_mime or "audio/webm"
     initial_media_url = (
@@ -122,7 +136,9 @@ async def request_video_upload_url(
     req: SignedVideoUploadRequest,
     request: Request,
     user: dict = Depends(verify_token),
+    db = Depends(get_db),
 ):
+    _, limits = enforce_upload_allowed(db, user)
     ext = req.filename.rsplit(".", 1)[-1].lower() if "." in req.filename else "mp4"
     if ext not in ("mp4", "mov", "webm", "m4v", "avi", "mkv"):
         ext = "mp4"
@@ -148,6 +164,8 @@ async def request_video_upload_url(
         "blob_path": blob_path,
         "filename": filename,
         "content_type": clean_mime,
+        "max_video_mb": limits["max_video_mb"],
+        "max_video_sec": limits["max_video_sec"],
     }
 
 @router.post("/video/from-url", response_model=NoteResponse, status_code=status.HTTP_201_CREATED)
@@ -157,7 +175,6 @@ async def create_video_note_from_cloud(
     user: dict = Depends(verify_token),
     db = Depends(get_db),
 ):
-    enforce_ai_quota(db, user, category="llm", feature="video_note_url")
     uid = user["uid"]
     if not req.blob_path.startswith("uploads/"):
         raise HTTPException(status_code=400, detail={"message": "Nieprawidłowa ścieżka pliku w chmurze."})
@@ -171,6 +188,25 @@ async def create_video_note_from_cloud(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail={"message": f"Nie udało się sfinalizować zapisu wideo w chmurze: {str(e)}"},
         )
+
+    try:
+        enforce_media_limits(db, user, file_bytes, "video", filepath=filepath)
+    except HTTPException:
+        try:
+            if filepath and os.path.exists(filepath):
+                os.unlink(filepath)
+        except Exception:
+            pass
+        try:
+            from src.services.storage_service import _get_bucket
+            bucket = _get_bucket()
+            if bucket:
+                bucket.blob(req.blob_path).delete()
+        except Exception:
+            pass
+        raise
+
+    enforce_ai_quota(db, user, category="llm", feature="video_note_url")
 
     note_in = NoteCreate(
         title="Nagranie Wideo",
@@ -209,9 +245,9 @@ async def upload_video_note(
     user: dict = Depends(verify_token),
     db = Depends(get_db)
 ):
-    enforce_ai_quota(db, user, category="llm", feature="video_note")
     uid = user["uid"]
     file_bytes = await file.read()
+    enforce_media_limits(db, user, file_bytes, "video")
     
     file_id = str(uuid.uuid4())
     ext = file.filename.split('.')[-1] if file.filename and '.' in file.filename else 'webm'
@@ -219,6 +255,15 @@ async def upload_video_note(
     media_type = file.content_type or "video/webm"
     
     filepath, local_media_url = save_media_file_local(file_bytes, filename)
+    try:
+        enforce_media_limits(db, user, file_bytes, "video", filepath=filepath)
+    except HTTPException:
+        try:
+            os.unlink(filepath)
+        except Exception:
+            pass
+        raise
+    enforce_ai_quota(db, user, category="llm", feature="video_note")
     cloud_url, clean_mime = upload_media_to_cloud_sync(filepath, filename, media_type)
     clean_mime = clean_mime or "video/webm"
     initial_media_url = (
@@ -1066,6 +1111,7 @@ def export_note_zip(
     Całkowicie darmowe (nie obciąża limitów AI).
     """
     uid = user["uid"]
+    enforce_export_rate_limit(db, user)
     note = get_note(db, uid, note_id)
     if not note:
         raise HTTPException(

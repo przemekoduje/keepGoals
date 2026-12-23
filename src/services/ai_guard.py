@@ -656,3 +656,218 @@ def enforce_ai_quota(
 
     # Ustaw kontekst bieżącego żądania dla automatycznego logowania tokenów i kosztów USD/PLN
     _CURRENT_AI_CTX.set({"db": db, "uid": uid, "email": email, "feature": feature, "plan": plan})
+
+
+# ==============================================================================
+# TWARDE LIMITY MEDIÓW, SESJI LIVE I EKSPORTU ZIP (OCHRONA PRZED NADUŻYCIAMI)
+# ==============================================================================
+
+PLAN_MEDIA_LIMITS: Dict[str, Dict[str, int]] = {
+    "free": {
+        "max_video_mb": 30,
+        "max_video_sec": 180,     # 3 minuty
+        "max_audio_mb": 10,
+        "max_audio_sec": 300,     # 5 minut
+        "max_photo_mb": 10,
+        "live_max_minutes": 5,    # 5 minut Live dla Free Trial
+        "export_zip_per_10min": 5,
+    },
+    "pro": {
+        "max_video_mb": 150,
+        "max_video_sec": 900,     # 15 minut
+        "max_audio_mb": 40,
+        "max_audio_sec": 1800,    # 30 minut
+        "max_photo_mb": 20,
+        "live_max_minutes": 20,
+        "export_zip_per_10min": 20,
+    },
+    "admin": {
+        "max_video_mb": 500,
+        "max_video_sec": 3600,
+        "max_audio_mb": 100,
+        "max_audio_sec": 7200,
+        "max_photo_mb": 30,
+        "live_max_minutes": 30,
+        "export_zip_per_10min": 100,
+    },
+}
+
+_EXPORT_ZIP_BUCKETS: Dict[str, list[float]] = {}
+
+
+def get_user_plan_and_limits(db, user: dict) -> Tuple[str, Dict[str, int], Dict[str, Any]]:
+    """Zwraca (plan, limity_mediow, profil_uzytkownika) bez inkrementowania liczników AI."""
+    uid = user.get("uid", "")
+    email = (user.get("email") or "").strip().lower()
+    if is_admin_email(email):
+        return "admin", PLAN_MEDIA_LIMITS["admin"], {}
+
+    profile: Dict[str, Any] = {}
+    if db and uid:
+        try:
+            snap = db.collection("users").document(uid).get()
+            if getattr(snap, "exists", False):
+                profile = snap.to_dict() or {}
+        except Exception:
+            pass
+
+    plan = normalize_plan(profile.get("plan"), email=email)
+    return plan, PLAN_MEDIA_LIMITS.get(plan, PLAN_MEDIA_LIMITS["free"]), profile
+
+
+def enforce_upload_allowed(db, user: dict) -> Tuple[str, Dict[str, int]]:
+    """
+    Chroni endpoint /video/upload-url przed wrzucaniem gigabajtów do Firebase Storage
+    przez konta zablokowane lub z wyczerpanym pakietem Free Trial.
+    """
+    plan, limits, profile = get_user_plan_and_limits(db, user)
+    if plan == "admin":
+        return plan, limits
+
+    if profile.get("ai_blocked"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"message": "Dostęp do funkcji AI i uploadu nagrań dla tego konta jest zablokowany."},
+        )
+
+    if plan == "free":
+        cfg = get_ai_guard_config(db)
+        used = int(profile.get("trial_used_calls", 0) or 0)
+        limit = int(cfg.get("free_lifetime_limit", 10))
+        if used >= limit:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail={
+                    "message": (
+                        f"Wykorzystałeś już pełny pakiet startowy ({used}/{limit} analiz). "
+                        "Skontaktuj się z administratorem, aby aktywować Plan Pro."
+                    )
+                },
+            )
+
+    return plan, limits
+
+
+def probe_media_duration_seconds(filepath: str) -> float | None:
+    """Odczytuje czas trwania pliku audio/wideo przez ffprobe (w sekundach)."""
+    if not filepath or not os.path.isfile(filepath):
+        return None
+    try:
+        import subprocess
+        res = subprocess.run(
+            [
+                "ffprobe",
+                "-v", "error",
+                "-show_entries", "format=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1",
+                filepath,
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=10,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            val = float(res.stdout.strip())
+            if val > 0:
+                return val
+    except Exception:
+        pass
+    return None
+
+
+def enforce_media_limits(
+    db,
+    user: dict,
+    file_bytes: bytes,
+    media_kind: str,  # "video" | "audio" | "photo"
+    filepath: str | None = None,
+) -> None:
+    """
+    Twarda weryfikacja rozmiaru (MB) i długości nagrania (sekundy przez ffprobe)
+    PRZED wysłaniem pliku do Gemini API.
+    """
+    plan, limits, _ = get_user_plan_and_limits(db, user)
+    size_mb = len(file_bytes) / (1024 * 1024)
+
+    if media_kind == "video":
+        max_mb = limits["max_video_mb"]
+        max_sec = limits["max_video_sec"]
+        if size_mb > max_mb:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail={
+                    "message": (
+                        f"Plik wideo jest zbyt duży ({size_mb:.1f} MB). "
+                        f"Limit dla Twojego planu ({plan.upper()}) to {max_mb} MB i {max_sec // 60} min."
+                    )
+                },
+            )
+        if filepath:
+            dur = probe_media_duration_seconds(filepath)
+            if dur is not None and dur > max_sec + 5:
+                raise HTTPException(
+                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    detail={
+                        "message": (
+                            f"Nagranie wideo jest zbyt długie ({int(dur // 60)} min {int(dur % 60)} s). "
+                            f"Limit dla Twojego planu ({plan.upper()}) to maksymalnie {max_sec // 60} min."
+                        )
+                    },
+                )
+    elif media_kind == "audio":
+        max_mb = limits["max_audio_mb"]
+        max_sec = limits["max_audio_sec"]
+        if size_mb > max_mb:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail={
+                    "message": (
+                        f"Plik audio jest zbyt duży ({size_mb:.1f} MB). "
+                        f"Limit dla Twojego planu ({plan.upper()}) to {max_mb} MB i {max_sec // 60} min."
+                    )
+                },
+            )
+        if filepath:
+            dur = probe_media_duration_seconds(filepath)
+            if dur is not None and dur > max_sec + 5:
+                raise HTTPException(
+                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    detail={
+                        "message": (
+                            f"Nagranie głosowe jest zbyt długie ({int(dur // 60)} min). "
+                            f"Limit dla Twojego planu ({plan.upper()}) to maksymalnie {max_sec // 60} min."
+                        )
+                    },
+                )
+    elif media_kind == "photo":
+        max_mb = limits["max_photo_mb"]
+        if size_mb > max_mb:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail={
+                    "message": f"Zdjęcie jest zbyt duże ({size_mb:.1f} MB). Maksymalny rozmiar to {max_mb} MB."
+                },
+            )
+
+
+def enforce_export_rate_limit(db, user: dict) -> None:
+    """Chroni eksport .ZIP przed nadmiernym obciążeniem CPU i transferu wychodzącego."""
+    plan, limits, _ = get_user_plan_and_limits(db, user)
+    if plan == "admin":
+        return
+    uid = user.get("uid", "anon")
+    max_calls = limits["export_zip_per_10min"]
+    now = time.time()
+    window_sec = 600.0
+    with _LOCK:
+        bucket = [t for t in _EXPORT_ZIP_BUCKETS.get(uid, []) if now - t < window_sec]
+        if len(bucket) >= max_calls:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail={
+                    "message": f"Osiągnięto limit eksportu paczek ZIP ({max_calls} na 10 minut). Spróbuj ponownie za chwilę."
+                },
+            )
+        bucket.append(now)
+        _EXPORT_ZIP_BUCKETS[uid] = bucket
