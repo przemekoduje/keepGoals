@@ -33,6 +33,30 @@ function detectMediaLinkType(href: string, label: string): "video" | "audio" | "
   return null;
 }
 
+const EMOJI_STRIP_REGEX =
+  /(?:[\u{1F1E6}-\u{1F1FF}]{2}|(?:[\u{1F000}-\u{1FAFF}\u2600-\u27BF\u231A-\u231B\u23E9-\u23F3\u23F8-\u23FA\u2B05-\u2B07\u2B1B-\u2B1C\u2B50\u2B55]\uFE0F?(?:\u200D[\u{1F000}-\u{1FAFF}\u2600-\u27BF\u231A-\u231B\u23E9-\u23F3\u23F8-\u23FA\u2B05-\u2B07\u2B1B-\u2B1C\u2B50\u2B55]\uFE0F?)*)|[\uFE0F\u20E3])[ \t]*/gu;
+
+/**
+ * Strips decorative Unicode emojis/pictographs from rendered Markdown text and
+ * headings while preserving line count, indentation, Polish characters,
+ * engineering symbols (⌀, °, ², ±, →) and Markdown syntax.
+ */
+export function stripDecorativeEmojis(text: string): string {
+  if (!text) return text;
+  const cleaned = text.replace(EMOJI_STRIP_REGEX, "");
+  if (cleaned === text) return text;
+  return cleaned
+    .split("\n")
+    .map((line) =>
+      line
+        .replace(/^(\s*#{1,6})[ \t]+/, "$1 ")
+        .replace(/^(\s*(?:[-*+]|\d+\.))[ \t]+/, "$1 ")
+        .replace(/^(\s*>)[ \t]+/, "$1 ")
+        .replace(/[ \t]+$/, "")
+    )
+    .join("\n");
+}
+
 export interface DocumentHeading {
   level: number;
   text: string;
@@ -68,12 +92,13 @@ export function extractDocumentHeadings(markdown: string): DocumentHeading[] {
     const match = /^(#{1,3})\s+(.+?)\s*#*$/.exec(line);
     if (match) {
       const level = match[1].length;
-      const cleanText = match[2]
-        .replace(/\*\*(.*?)\*\*/g, "$1")
-        .replace(/\*(.*?)\*/g, "$1")
-        .replace(/`([^`]+)`/g, "$1")
-        .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-        .trim();
+      const cleanText = stripDecorativeEmojis(
+        match[2]
+          .replace(/\*\*(.*?)\*\*/g, "$1")
+          .replace(/\*(.*?)\*/g, "$1")
+          .replace(/`([^`]+)`/g, "$1")
+          .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+      ).trim();
       if (!cleanText) continue;
 
       const baseId = slugifyHeading(cleanText);
@@ -532,7 +557,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
                   urlTransform={urlTransform}
                   components={markdownComponents}
                 >
-                  {block.text}
+                  {stripDecorativeEmojis(block.text)}
                 </ReactMarkdown>
               </div>
             );
@@ -578,7 +603,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
                           urlTransform={urlTransform}
                           components={inlineComponents}
                         >
-                          {item.text}
+                          {stripDecorativeEmojis(item.text)}
                         </ReactMarkdown>
                       </span>
                     </div>
@@ -616,7 +641,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
                         urlTransform={urlTransform}
                         components={inlineComponents}
                       >
-                        {item.text}
+                        {stripDecorativeEmojis(item.text)}
                       </ReactMarkdown>
                     </span>
                   </div>
@@ -642,7 +667,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
         urlTransform={urlTransform}
         components={markdownComponents}
       >
-        {content}
+        {stripDecorativeEmojis(content)}
       </ReactMarkdown>
     </div>
   );

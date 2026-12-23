@@ -52,6 +52,7 @@ import {
 import {
   MarkdownRenderer,
   extractDocumentHeadings,
+  stripDecorativeEmojis,
   type MarkdownMediaLinkPayload,
 } from "./MarkdownRenderer";
 import { NoteAIChatModal } from "./NoteAIChatModal";
@@ -1228,7 +1229,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
             <span className="hidden sm:inline text-ws-outline-variant dark:text-neutral-700 shrink-0">/</span>
 
             <span className="hidden sm:inline text-[15px] font-semibold text-ws-on-surface dark:text-neutral-100 truncate max-w-[260px] md:max-w-[460px]">
-              {note.title || formatNoteTypeLabel(note.note_type)}
+              {stripDecorativeEmojis(note.title || "") || formatNoteTypeLabel(note.note_type)}
             </span>
           </div>
 
@@ -1745,7 +1746,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                     onUpdateTitle ? "cursor-text" : ""
                   }`}
                 >
-                  {note.title || "Bez tytułu"}
+                  {stripDecorativeEmojis(note.title || "") || "Bez tytułu"}
                 </h1>
                 {onUpdateTitle && (
                   <button

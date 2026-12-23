@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { Palette, Bell, Share2, Image, Archive, ArchiveRestore, MoreVertical, Pin, Check, Trash2, Type, Tag, GripHorizontal, Play, Headphones, CalendarDays, FolderKanban, X, RotateCw, Loader2, AlertCircle, Clock, Eye, CheckCircle2, Building2, ExternalLink, ArrowRight, Sparkles } from "lucide-react";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { MarkdownRenderer } from "./MarkdownRenderer";
+import { MarkdownRenderer, stripDecorativeEmojis } from "./MarkdownRenderer";
 import { HandoffModal } from "./HandoffModal";
 import { AgentOSExportModal } from "./AgentOSExportModal";
 import { resolveAgentOSPropertyUrl, updateNote, uploadNotePhotos } from "../services/api";
@@ -681,7 +681,7 @@ export const NoteCard: React.FC<NoteCardProps> = ({
         {/* Title */}
         {note.title && (
           <h3 className="font-headline text-[16px] leading-[23px] font-semibold text-ws-on-surface dark:text-slate-100 text-balance">
-            {note.title}
+            {stripDecorativeEmojis(note.title)}
           </h3>
         )}
 

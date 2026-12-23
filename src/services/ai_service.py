@@ -12,6 +12,29 @@ from src.services.ai_guard import record_gemini_usage
 
 _verified_gemini_key = None
 
+_EMOJI_STRIP_RE = re.compile(
+    r"(?:[\U0001F1E6-\U0001F1FF]{2}"
+    r"|(?:[\U0001F000-\U0001FAFF\u2600-\u27BF\u231A-\u231B\u23E9-\u23F3\u23F8-\u23FA\u2B05-\u2B07\u2B1B-\u2B1C\u2B50\u2B55]\uFE0F?"
+    r"(?:\u200D[\U0001F000-\U0001FAFF\u2600-\u27BF\u231A-\u231B\u23E9-\u23F3\u23F8-\u23FA\u2B05-\u2B07\u2B1B-\u2B1C\u2B50\u2B55]\uFE0F?)*)"
+    r"|[\uFE0F\u20E3])[ \t]*"
+)
+
+def strip_decorative_emojis(text: str) -> str:
+    """Usuwa dekoracyjne emoji z wygenerowanego Markdowna i tytułów (zachowuje polskie znaki i składnię)."""
+    if not isinstance(text, str) or not text:
+        return text
+    cleaned = _EMOJI_STRIP_RE.sub("", text)
+    if cleaned == text:
+        return text
+    out_lines = []
+    for line in cleaned.split("\n"):
+        line = re.sub(r"^(\s*#{1,6})[ \t]+", r"\1 ", line)
+        line = re.sub(r"^(\s*(?:[-*+]|\d+\.))[ \t]+", r"\1 ", line)
+        line = re.sub(r"^(\s*>)[ \t]+", r"\1 ", line)
+        line = line.rstrip(" \t")
+        out_lines.append(line)
+    return "\n".join(out_lines)
+
 def get_candidate_gemini_keys() -> list[str]:
     """
     Zwraca listę kandydatów kluczy Google Gemini (główny klucz z .env oraz zapasowy z Cloud Run).
@@ -185,13 +208,13 @@ Twoim zadaniem jest stworzenie planu na bieżący dzień w formacie czystej chec
 Plan musi bezpośrednio wspierać realizację poniższych celów strategicznych użytkownika:
 {goals_formatted}
 
-Zwróć wyłącznie plan dnia jako listę zadań do wykonania w formacie Markdown, bez żadnych wstępów, podsumowań czy komentarzy."""
+Zwróć wyłącznie plan dnia jako listę zadań do wykonania w formacie Markdown, bez żadnych wstępów, podsumowań, komentarzy ani emoji/piktogramów."""
 
-        return _call_gemini_chat(
+        return strip_decorative_emojis(_call_gemini_chat(
             messages=[{"role": "user", "content": prompt}],
             temperature=0.3,
             max_tokens=1500
-        )
+        ))
     except Exception as e:
         print(f"Błąd Gemini API: {e}. Fallback do demo planu.")
         return """# Twój Plan Poranny (Demo AI - Błąd Połączenia)
@@ -242,13 +265,13 @@ Dzisiejsza wieczorna refleksja:
 - Uniknięte niechciane nawyki (pozytywne zaniechania):
 {avoided_formatted or '- (brak)'}
 
-Wygeneruj zwięzłe podsumowanie z konstruktywnymi wnioskami optymalizacyjnymi na jutro w formacie Markdown. Twoja odpowiedź powinna być wspierająca, obiektywna i skupiona na konkretnych krokach poprawy."""
+Wygeneruj zwięzłe podsumowanie z konstruktywnymi wnioskami optymalizacyjnymi na jutro w formacie Markdown. Twoja odpowiedź powinna być wspierająca, obiektywna, skupiona na konkretnych krokach poprawy i BEZ żadnych emoji ani piktogramów."""
 
-        return _call_gemini_chat(
+        return strip_decorative_emojis(_call_gemini_chat(
             messages=[{"role": "user", "content": prompt}],
             temperature=0.4,
             max_tokens=1500
-        )
+        ))
     except Exception as e:
         print(f"Błąd Gemini API: {e}. Fallback do demo refleksji.")
         return """# Analiza Mentora (Demo AI - Błąd Połączenia)
@@ -280,6 +303,7 @@ Zasady przetwarzania:
 3. Tytuł: Utwórz trafny, krótki tytuł notatki (max 5-6 słów).
 4. Daty i terminy: Wykryj w treści wszelkie propozycje dat, terminów, spotkań. Załóż bieżący rok kalendarzowy jeśli nie podano inaczej.
 5. Wykrywanie osób do delegacji: Wykryj wszystkie imiona, nazwiska lub adresy e-mail osób wymienionych w nagraniu. Zwróć je w polu `suggested_assignees`. Jeśli w nagraniu sugerowane jest zlecenie komuś zadania (np. "Krzysiek musi to zrobić"), koniecznie dodaj tę osobę do `suggested_assignees`, aby aplikacja mogła zasugerować przekazanie notatki. Jeśli brak – zwróć [].
+6. ZAKAZ EMOJI: NIE używaj żadnych emoji, emotikonów ani piktogramów Unicode w tytule, nagłówkach ani treści Markdown — używaj wyłącznie czystego tekstu i typografii Markdown.
 
 Zwróć odpowiedź WYŁĄCZNIE jako czysty obiekt JSON (bez znaczników formatowania bloku kodu, takich jako ```json):
 {
@@ -314,6 +338,7 @@ Zasady przetwarzania:
 2. Tytuł: Utwórz krótki, chwytliwy tytuł podsumowujący główny wątek (max 5-6 słów).
 3. Wykrywanie osób do delegacji: Wykryj wszystkie imiona, nazwiska lub adresy e-mail osób wymienionych w nagraniu. Zwróć je w polu `suggested_assignees`. Jeśli w nagraniu sugerowane jest zlecenie komuś zadania, koniecznie dodaj tę osobę do `suggested_assignees`, aby aplikacja mogła zasugerować przekazanie notatki. Jeśli brak – zwróć [].
 4. Daty i terminy: Wykryj daty, terminy i spotkania. Użyj formatu ISO-8601.
+5. ZAKAZ EMOJI: NIE używaj żadnych emoji, emotikonów ani piktogramów Unicode w tytule, nagłówkach ani treści Markdown — używaj wyłącznie czystego tekstu i typografii Markdown.
 
 Zwróć odpowiedź WYŁĄCZNIE jako czysty obiekt JSON, bez żadnych dodatkowych komentarzy ani formatowania blokowego (typu ```json).
 
@@ -407,6 +432,10 @@ def _analyze_media(file_bytes: bytes, mime_type: str, prompt: str) -> dict:
                     if start_idx != -1 and end_idx != -1:
                         response_text = response_text[start_idx:end_idx + 1]
                     result = json.loads(response_text.strip())
+                    if isinstance(result.get("title"), str):
+                        result["title"] = strip_decorative_emojis(result["title"]).strip()
+                    if isinstance(result.get("content"), str):
+                        result["content"] = strip_decorative_emojis(result["content"])
                     result["raw_transcript"] = "[Analiza wizualna nagrania wideo]"
                     return result
 
@@ -433,6 +462,10 @@ def _analyze_media(file_bytes: bytes, mime_type: str, prompt: str) -> dict:
                 response_text = response_text[start_idx:end_idx + 1]
                 
             result = json.loads(response_text.strip())
+            if isinstance(result.get("title"), str):
+                result["title"] = strip_decorative_emojis(result["title"]).strip()
+            if isinstance(result.get("content"), str):
+                result["content"] = strip_decorative_emojis(result["content"])
             result["raw_transcript"] = transcribed_text
             return result
             
@@ -473,7 +506,7 @@ Jeśli dojdziesz do wniosku, że należy zmodyfikować treść notatki lub użyt
 <REWRITTEN_NOTE>
 Tutaj nowa treść notatki (w formacie Markdown)
 </REWRITTEN_NOTE>
-Jeśli nie modyfikujesz notatki, po prostu odpisz w czacie. Odpowiadaj zwięźle i profesjonalnie.
+Jeśli nie modyfikujesz notatki, po prostu odpisz w czacie. Odpowiadaj zwięźle i profesjonalnie. NIE używaj żadnych emoji ani piktogramów Unicode w nagłówkach ani treści notatki.
 """
 
 def extract_video_frames(video_path: str, num_frames: int = 6) -> list[str]:
@@ -602,7 +635,7 @@ def chat_with_ai_about_note(note_content: str, chat_history: list, media_url: st
                         })
                     messages[last_user_idx]["content"] = content_list
 
-        return _call_gemini_chat(messages=messages, temperature=0.5, max_tokens=2048)
+        return strip_decorative_emojis(_call_gemini_chat(messages=messages, temperature=0.5, max_tokens=2048))
     except Exception as e:
         print(f"Błąd Gemini API w czacie notatki: {e}")
         return "Przepraszam, wystąpił problem z serwerami AI. Spróbuj ponownie później."
@@ -616,16 +649,16 @@ def generate_handoff_summary(note_content: str, delegate_name: str) -> str:
             f"Przeanalizuj poniższą notatkę i przygotuj zwięzłe, uporządkowane podsumowanie zadań oraz wątków, "
             f"które dotyczą wyłącznie osoby o imieniu/nazwie '{delegate_name}'. "
             f"Stwórz jasną listę punktów do zrealizowania dla tej osoby. "
-            f"Nie dodawaj wstępów ani zbędnych wyjaśnień, sformatuj tekst czytelnie w Markdown."
+            f"Nie dodawaj wstępów, zbędnych wyjaśnień ani emoji, sformatuj tekst czytelnie w Markdown."
         )
-        return _call_gemini_chat(
+        return strip_decorative_emojis(_call_gemini_chat(
             messages=[
                 {"role": "system", "content": prompt},
                 {"role": "user", "content": note_content}
             ],
             temperature=0.3,
             max_tokens=1500
-        )
+        ))
     except Exception as e:
         print(f"Błąd Gemini API w generowaniu handoff summary: {e}")
         return f"Zadanie przekazane do {delegate_name}. Brak dodatkowego podsumowania."
@@ -652,7 +685,7 @@ Przykład:
 
 Styl wypowiedzi:
 - Zwięzły, konkretny, inspirujący, zorientowany na rezultaty (jak Gemini / ChatGPT).
-- Formatuj wypowiedzi czytelnie w Markdown (krótkie akapity, punktor).
+- Formatuj wypowiedzi czytelnie w Markdown (krótkie akapity, punktor), BEZ używania emoji ani piktogramów Unicode.
 - Jeśli brak podanych kafelków, zaproponuj pierwszy kluczowy cel lub zbadaj nawyki użytkownika.
 """
 
@@ -695,11 +728,11 @@ def chat_with_ai_about_goals(messages: list, current_tiles: list = None, strateg
             content = msg.get("content", "")
             chat_msgs.append({"role": role, "content": content})
 
-        return _call_gemini_chat(
+        return strip_decorative_emojis(_call_gemini_chat(
             messages=chat_msgs,
             temperature=0.7,
             max_tokens=1500
-        )
+        ))
     except Exception as e:
         print(f"Błąd Gemini API w czacie celów: {e}")
         return "Przepraszam, wystąpił problem z połączeniem z serwerem AI. Spróbuj ponownie za chwilę."

@@ -319,16 +319,16 @@ def save_live_inspection_report(
     checked_count = ok_count + issue_count + na_count
 
     sev_labels = {
-        "critical": "🔴 Krytyczna",
-        "high": "🟠 Wysoka",
-        "medium": "🟡 Średnia",
-        "low": "🟢 Drobna",
+        "critical": "Krytyczna",
+        "high": "Wysoka",
+        "medium": "Średnia",
+        "low": "Drobna",
     }
     status_icons = {
-        "ok": "✅ Bez uwag",
-        "issue": "⚠️ Wykryto uwagi",
-        "na": "➖ Nie dotyczy",
-        "pending": "⬜ Nie sprawdzono",
+        "ok": "Bez uwag",
+        "issue": "Wykryto uwagi",
+        "na": "Nie dotyczy",
+        "pending": "Nie sprawdzono",
     }
 
     lines = [
@@ -362,10 +362,10 @@ def save_live_inspection_report(
 
     # 1. Lista usterek ze zdjęciami
     if req.defects:
-        lines.append(f"## ⚠️ Wykryte Usterki i Nieprawidłowości ({len(req.defects)})")
+        lines.append(f"## Wykryte Usterki i Nieprawidłowości ({len(req.defects)})")
         lines.append("")
         for idx, d in enumerate(req.defects, start=1):
-            sev = sev_labels.get(d.severity, "🟡 Średnia")
+            sev = sev_labels.get(d.severity, "Średnia")
             ts_part = f" `[{d.timestamp}]`" if d.timestamp else ""
             lines.append(f"### {idx}. {d.title} — {d.room} ({sev}){ts_part}")
             lines.append(f"- **Kategoria:** {d.category}")
@@ -377,16 +377,16 @@ def save_live_inspection_report(
                 lines.append(f"![Usterka {idx}: {d.title} ({d.room})]({d.photo_url})")
             lines.append("")
     else:
-        lines.append("## ✅ Stan Techniczny")
+        lines.append("## Stan Techniczny")
         lines.append("Podczas przeglądu na żywo nie zarejestrowano usterek.")
         lines.append("")
 
     # 2. Checklista przeglądu
     if req.checklist:
-        lines.append("## 📋 Checklista Przeglądu Technicznego")
+        lines.append("## Checklista Przeglądu Technicznego")
         lines.append("")
         for item in req.checklist:
-            icon = status_icons.get(item.status, "⬜ Nie sprawdzono")
+            icon = status_icons.get(item.status, "Nie sprawdzono")
             note_suffix = f" — *{item.notes.strip()}*" if item.notes and item.notes.strip() else ""
             checkbox = "x" if item.status in ("ok", "na") else " "
             lines.append(f"- [{checkbox}] **{item.section} — {item.label}**: {icon}{note_suffix}")
@@ -396,7 +396,7 @@ def save_live_inspection_report(
     defect_urls = {d.photo_url for d in req.defects if d.photo_url}
     extra_photos = [p for p in req.photos if p.url and p.url not in defect_urls]
     if extra_photos:
-        lines.append(f"## 📷 Dokumentacja Fotograficzna ({len(extra_photos)})")
+        lines.append(f"## Dokumentacja Fotograficzna ({len(extra_photos)})")
         lines.append("")
         for idx, p in enumerate(extra_photos, start=1):
             room_prefix = f"{p.room}: " if p.room else ""
@@ -414,7 +414,7 @@ def save_live_inspection_report(
     raw_transcript = "\n".join(transcript_lines)
 
     if transcript_lines:
-        lines.append("## 💬 Przebieg Rozmowy (Gemini 4 Live)")
+        lines.append("## Przebieg Rozmowy (Gemini 4 Live)")
         lines.append("")
         for t_line in transcript_lines:
             lines.append(f"- {t_line}")
@@ -512,13 +512,13 @@ def save_manual_inspection_report(
     lines.append("")
 
     if notes_text:
-        lines.append("## 📝 Uwagi i notatki z oględzin")
+        lines.append("## Uwagi i notatki z oględzin")
         lines.append("")
         lines.append(notes_text)
         lines.append("")
 
     if req.videos:
-        lines.append(f"## 🎥 Materiały wideo z przeglądu ({len(req.videos)})")
+        lines.append(f"## Materiały wideo z przeglądu ({len(req.videos)})")
         lines.append("")
         for idx, vid in enumerate(req.videos, start=1):
             vid_name = (vid.name or f"Wideo {idx}").strip()
@@ -527,7 +527,7 @@ def save_manual_inspection_report(
         lines.append("")
 
     if req.photos:
-        lines.append(f"## 📷 Dokumentacja fotograficzna ({len(req.photos)})")
+        lines.append(f"## Dokumentacja fotograficzna ({len(req.photos)})")
         lines.append("")
         for idx, p in enumerate(req.photos, start=1):
             if not p.url:
@@ -538,7 +538,7 @@ def save_manual_inspection_report(
             lines.append("")
 
     if raw_transcript:
-        lines.append("## 🎙️ Transkrypcja audio z przeglądu")
+        lines.append("## Transkrypcja audio z przeglądu")
         lines.append("")
         lines.append(raw_transcript)
         lines.append("")
