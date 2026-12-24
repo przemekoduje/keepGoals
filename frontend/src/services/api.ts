@@ -17,6 +17,7 @@ export interface NoteSubnote {
   summary?: string;
   raw_transcript?: string | null;
   sketch_url?: string | null;
+  sketch_scene?: EditableDiagramScene | null;
   created_at: string;
 }
 
@@ -2153,6 +2154,7 @@ export interface VoiceSupplementApplyPayload {
   merged_markdown?: string;
   raw_transcript?: string;
   sketch_url?: string | null;
+  sketch_scene?: EditableDiagramScene | null;
   events?: NoteEvent[];
   suggested_assignees?: string[];
   explicit_consent: boolean;
@@ -2249,13 +2251,23 @@ export async function applyVoiceSupplement(
 export async function appendNoteSketch(
   noteId: string,
   sketchBlob: Blob,
-  caption = ""
+  caption = "",
+  options?: {
+    sketchScene?: EditableDiagramScene | null;
+    subnoteId?: string | null;
+  }
 ): Promise<{ note: Note; revision_id: string; sketch_url: string }> {
   const headers = await getAuthHeaders(true);
   const formData = new FormData();
   formData.append("file", sketchBlob, `sketch_${Date.now()}.png`);
   if (caption.trim()) {
     formData.append("caption", caption.trim());
+  }
+  if (options?.sketchScene) {
+    formData.append("sketch_scene_json", JSON.stringify(options.sketchScene));
+  }
+  if (options?.subnoteId) {
+    formData.append("subnote_id", options.subnoteId);
   }
 
   const response = await fetch(

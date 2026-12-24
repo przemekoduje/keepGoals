@@ -387,6 +387,10 @@ export const VoiceSupplementModal: React.FC<VoiceSupplementModalProps> = ({
         merged_markdown: mode === "merge" ? analysis.merged_markdown : undefined,
         raw_transcript: analysis.raw_transcript,
         sketch_url: analysis.sketch_url ?? null,
+        sketch_scene:
+          sketchSubView === "ai" && aiDiagramScene
+            ? (aiDiagramRef.current?.getScene() ?? aiDiagramScene)
+            : null,
         events: analysis.events,
         suggested_assignees: analysis.suggested_assignees,
         explicit_consent: mode === "merge" ? mergeConsent : true,

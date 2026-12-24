@@ -1260,6 +1260,7 @@ class VoiceSupplementApplyRequest(BaseModel):
     merged_markdown: Optional[str] = Field(default=None)
     raw_transcript: Optional[str] = Field(default="")
     sketch_url: Optional[str] = Field(default=None, description="Opcjonalny URL zapisanego szkicu odręcznego")
+    sketch_scene: Optional[dict] = Field(default=None, description="Opcjonalna scena wektorowa szkicu do późniejszej ręcznej edycji")
     events: List[dict] = Field(default=[])
     suggested_assignees: List[str] = Field(default=[])
     explicit_consent: bool = Field(default=False, description="Wymagana jawna zgoda użytkownika przy trybie 'merge'")
@@ -1378,12 +1379,15 @@ async def append_note_sketch(
     note_id: str,
     file: UploadFile = File(...),
     caption: str = Form(default=""),
+    sketch_scene_json: str = Form(default=""),
+    subnote_id: str = Form(default=""),
     user: dict = Depends(verify_token),
     db = Depends(get_db),
 ):
     """
-    Zapisuje odręczny szkic PNG w chmurze jako czystą, niezależną subnotatkę w `subnotes`
-    (bez naruszania ani zaśmiecania głównej treści `content`, z kopią bezpieczeństwa w `revisions`).
+    Zapisuje szkic PNG w chmurze jako czystą, niezależną subnotatkę w `subnotes`
+    (albo aktualizuje istniejącą subnotatkę przy ręcznej edycji, jeśli podano `subnote_id`),
+    zachowując opcjonalną scenę wektorową `sketch_scene` i kopię bezpieczeństwa w `revisions`.
     """
     uid = user["uid"]
     note = get_note(db, uid, note_id)
@@ -1408,28 +1412,65 @@ async def append_note_sketch(
         else:
             raise HTTPException(status_code=500, detail={"message": "Nie udało się zapisać szkicu w chmurze."})
 
+    parsed_scene = None
+    if (sketch_scene_json or "").strip():
+        try:
+            raw_scene = json.loads(sketch_scene_json)
+            if isinstance(raw_scene, dict) and isinstance(raw_scene.get("elements"), list):
+                parsed_scene = raw_scene
+        except Exception:
+            parsed_scene = None
+
     now_utc = datetime.now(timezone.utc)
     now_local_str = datetime.now().strftime("%d.%m.%Y %H:%M")
     clean_caption = strip_decorative_emojis(caption or "").strip() or "Szkic"
+    target_subnote_id = (subnote_id or "").strip()
 
     note_ref = get_notes_ref(db, uid).document(note_id)
-    rev_id = _save_note_revision(note_ref, note, "before_sketch_append", clean_caption)
-
     existing_subnotes = list(note.get("subnotes") or [])
-    new_subnote = {
-        "id": f"sub_{uuid.uuid4().hex[:10]}",
-        "kind": "sketch",
-        "title": clean_caption,
-        "content": "",
-        "summary": "",
-        "raw_transcript": None,
-        "sketch_url": cloud_url,
-        "created_at": now_local_str,
-    }
-    existing_subnotes.append(new_subnote)
-
     existing_photos = list(note.get("captured_photos") or [])
-    existing_photos.append({"url": cloud_url, "caption": clean_caption})
+
+    updated_subnote = None
+    if target_subnote_id:
+        for idx, sub in enumerate(existing_subnotes):
+            if isinstance(sub, dict) and sub.get("id") == target_subnote_id:
+                old_url = sub.get("sketch_url")
+                rev_id = _save_note_revision(note_ref, note, "before_sketch_edit", clean_caption)
+                updated_subnote = {
+                    **sub,
+                    "title": clean_caption,
+                    "sketch_url": cloud_url,
+                }
+                if parsed_scene is not None:
+                    updated_subnote["sketch_scene"] = parsed_scene
+                existing_subnotes[idx] = updated_subnote
+
+                replaced_photo = False
+                if old_url:
+                    for p_idx, photo in enumerate(existing_photos):
+                        if isinstance(photo, dict) and photo.get("url") == old_url:
+                            existing_photos[p_idx] = {"url": cloud_url, "caption": clean_caption}
+                            replaced_photo = True
+                            break
+                if not replaced_photo:
+                    existing_photos.append({"url": cloud_url, "caption": clean_caption})
+                break
+
+    if updated_subnote is None:
+        rev_id = _save_note_revision(note_ref, note, "before_sketch_append", clean_caption)
+        updated_subnote = {
+            "id": f"sub_{uuid.uuid4().hex[:10]}",
+            "kind": "sketch",
+            "title": clean_caption,
+            "content": "",
+            "summary": "",
+            "raw_transcript": None,
+            "sketch_url": cloud_url,
+            "sketch_scene": parsed_scene,
+            "created_at": now_local_str,
+        }
+        existing_subnotes.append(updated_subnote)
+        existing_photos.append({"url": cloud_url, "caption": clean_caption})
 
     note_ref.update({
         "subnotes": existing_subnotes,
@@ -1437,7 +1478,7 @@ async def append_note_sketch(
         "updated_at": now_utc,
     })
     updated_note = get_note(db, uid, note_id)
-    return {"note": updated_note, "revision_id": rev_id, "sketch_url": cloud_url, "subnote": new_subnote}
+    return {"note": updated_note, "revision_id": rev_id, "sketch_url": cloud_url, "subnote": updated_subnote}
 
 
 @router.post("/{note_id}/sketch/ai-refine")
@@ -1647,6 +1688,7 @@ def apply_note_voice_supplement(
             "summary": strip_decorative_emojis(req.summary or "").strip(),
             "raw_transcript": (req.raw_transcript or "").strip() or None,
             "sketch_url": clean_sketch_url,
+            "sketch_scene": req.sketch_scene if isinstance(req.sketch_scene, dict) else None,
             "created_at": now_local_str,
         })
     else:
@@ -1682,6 +1724,7 @@ def apply_note_voice_supplement(
                 "summary": strip_decorative_emojis(req.summary or "").strip(),
                 "raw_transcript": None,
                 "sketch_url": clean_sketch_url,
+                "sketch_scene": req.sketch_scene if isinstance(req.sketch_scene, dict) else None,
                 "created_at": now_local_str,
             })
 

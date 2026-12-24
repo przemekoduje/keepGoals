@@ -261,8 +261,10 @@ export const NoteModal: React.FC<NoteModalProps> = ({
   const [showVoiceSupplement, setShowVoiceSupplement] = useState(false);
   const [showSketchModal, setShowSketchModal] = useState(false);
   const [sketchEditTarget, setSketchEditTarget] = useState<{
+    subnoteId: string;
     url: string;
     caption: string;
+    scene?: import("../services/api").EditableDiagramScene | null;
   } | null>(null);
   const [pendingVoiceSketch, setPendingVoiceSketch] = useState<{
     blob: Blob;
@@ -2095,8 +2097,14 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                           });
                         }
                       }}
-                      onRefineSketchInEditor={(sketchUrl, title) => {
-                        setSketchEditTarget({ url: sketchUrl, caption: title });
+                      onEditSketchManually={(sub) => {
+                        if (!sub.sketch_url) return;
+                        setSketchEditTarget({
+                          subnoteId: sub.id,
+                          url: sub.sketch_url,
+                          caption: sub.title || "Szkic",
+                          scene: sub.sketch_scene ?? null,
+                        });
                         setShowSketchModal(true);
                       }}
                       onImageClick={openLightboxBySrc}
@@ -3123,8 +3131,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
         <Suspense fallback={null}>
           <NoteSketchModal
             note={{ ...note, content: editContent }}
-            initialImageUrl={sketchEditTarget?.url ?? null}
-            initialCaption={sketchEditTarget?.caption ?? ""}
+            editingSubnote={sketchEditTarget}
             onClose={() => {
               setShowSketchModal(false);
               setSketchEditTarget(null);

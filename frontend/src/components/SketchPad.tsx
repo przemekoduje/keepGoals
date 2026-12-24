@@ -529,13 +529,20 @@ export const SketchPad = forwardRef<SketchPadHandle, SketchPadProps>(
 
 SketchPad.displayName = "SketchPad";
 
+export interface SketchEditSubnoteTarget {
+  subnoteId: string;
+  url: string;
+  caption: string;
+  scene?: EditableDiagramScene | null;
+}
+
 interface NoteSketchModalProps {
   note: Note;
   onClose: () => void;
   onSaved: (updatedNote: Note, revisionId: string) => void;
   onSendToAiSupplement: (sketchBlob: Blob, caption: string) => void;
-  initialImageUrl?: string | null;
-  initialCaption?: string;
+  /** Gdy przekazane — czysta edycja ręczna istniejącego szkicu (ZERO wywołań AI) */
+  editingSubnote?: SketchEditSubnoteTarget | null;
 }
 
 export const NoteSketchModal: React.FC<NoteSketchModalProps> = ({
@@ -543,56 +550,40 @@ export const NoteSketchModal: React.FC<NoteSketchModalProps> = ({
   onClose,
   onSaved,
   onSendToAiSupplement,
-  initialImageUrl = null,
-  initialCaption = "",
+  editingSubnote = null,
 }) => {
+  const isManualSavedEdit = Boolean(editingSubnote);
   const sketchRef = useRef<SketchPadHandle>(null);
   const aiDiagramRef = useRef<EditableAiDiagramHandle>(null);
-  const [caption, setCaption] = useState(initialCaption);
+  const [caption, setCaption] = useState(editingSubnote?.caption ?? "");
   const [hasDrawing, setHasDrawing] = useState(false);
-  const [activeView, setActiveView] = useState<"sketch" | "ai">("sketch");
-  const [aiScene, setAiScene] = useState<EditableDiagramScene | null>(null);
+  const [activeView, setActiveView] = useState<"sketch" | "ai">(
+    isManualSavedEdit ? "ai" : "sketch"
+  );
+  const [aiScene, setAiScene] = useState<EditableDiagramScene | null>(() => {
+    if (!editingSubnote) return null;
+    if (editingSubnote.scene && Array.isArray(editingSubnote.scene.elements)) {
+      return editingSubnote.scene;
+    }
+    // Starszy zapisany szkic bez zapisanej sceny wektorowej — otwieramy w edytorze ręcznym na podkładzie PNG (bez AI!)
+    return {
+      width: 800,
+      height: 440,
+      title: editingSubnote.caption || "Szkic",
+      summary:
+        "Ręczne nanoszenie poprawek na zapisaną grafikę — dodaj bloki, napisy, linie, strzałki lub odręczne oznaczenia.",
+      elements: [],
+    };
+  });
   const [aiSceneGenId, setAiSceneGenId] = useState(0);
   const [isGeneratingAi, setIsGeneratingAi] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const autoRefinedRef = useRef(false);
 
-  // If opened directly from an existing saved sketch/image to refine with AI
-  useEffect(() => {
-    if (!initialImageUrl || autoRefinedRef.current) return;
-    autoRefinedRef.current = true;
-    let cancelled = false;
-    setIsGeneratingAi(true);
-    setErrorMsg(null);
-    fetch(initialImageUrl)
-      .then((r) => {
-        if (!r.ok) throw new Error("Nie udało się wczytać zapisanej grafiki.");
-        return r.blob();
-      })
-      .then((blob) => refineSketchWithAi(note.id, blob, initialCaption))
-      .then((scene) => {
-        if (cancelled) return;
-        setAiScene(scene);
-        setAiSceneGenId((n) => n + 1);
-        if (!initialCaption && scene.title) setCaption(scene.title);
-        setActiveView("ai");
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setErrorMsg(
-          err instanceof Error
-            ? err.message
-            : "Nie udało się otworzyć zapisanej grafiki w edytorze AI."
-        );
-      })
-      .finally(() => {
-        if (!cancelled) setIsGeneratingAi(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [initialImageUrl, initialCaption, note.id]);
+  const manualBackgroundUrl =
+    isManualSavedEdit && !(editingSubnote?.scene && editingSubnote.scene.elements?.length)
+      ? editingSubnote?.url ?? null
+      : null;
 
   const exportActiveBlob = async (): Promise<Blob | null> => {
     if (activeView === "ai" && aiDiagramRef.current) {
@@ -602,6 +593,7 @@ export const NoteSketchModal: React.FC<NoteSketchModalProps> = ({
   };
 
   const handleGenerateAiVersion = async () => {
+    if (isManualSavedEdit) return;
     const blob = await sketchRef.current?.exportPngBlob();
     if (!blob) {
       setErrorMsg("Narysuj najpierw szkic na płótnie.");
@@ -635,7 +627,15 @@ export const NoteSketchModal: React.FC<NoteSketchModalProps> = ({
     setIsSaving(true);
     setErrorMsg(null);
     try {
-      const res = await appendNoteSketch(note.id, blob, caption);
+      // Zapisz też edytowalną scenę wektorową (jeśli nie korzystamy z rastrowego podkładu PNG)
+      const sceneToSave =
+        activeView === "ai" && !manualBackgroundUrl
+          ? (aiDiagramRef.current?.getScene() ?? aiScene)
+          : null;
+      const res = await appendNoteSketch(note.id, blob, caption, {
+        sketchScene: sceneToSave,
+        subnoteId: editingSubnote?.subnoteId ?? null,
+      });
       onSaved(res.note, res.revision_id);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Nie udało się zapisać szkicu.");
@@ -673,7 +673,7 @@ export const NoteSketchModal: React.FC<NoteSketchModalProps> = ({
             </div>
             <div className="min-w-0">
               <h2 className="font-headline text-base sm:text-lg font-semibold text-ws-on-surface dark:text-neutral-50 truncate">
-                Szkic i edytowalna wersja AI
+                {isManualSavedEdit ? "Edycja ręczna grafiki" : "Szkic i edytowalna wersja AI"}
               </h2>
               <p className="text-xs text-ws-on-surface-variant dark:text-neutral-400 truncate">
                 {note.title || "Wybrana notatka"}
@@ -696,11 +696,14 @@ export const NoteSketchModal: React.FC<NoteSketchModalProps> = ({
             <div className="flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 text-ws-primary dark:text-blue-300 shrink-0 stroke-[1.75]" />
               <span>
-                Naszkicuj odręcznie, a AI może od razu przygotować czystą, edytowalną wersję
-                wektorową (z przesuwaniem, zmianą rozmiarów i napisów na bieżąco).
+                {isManualSavedEdit
+                  ? manualBackgroundUrl
+                    ? "Tryb wyłącznie ręcznej edycji (bez AI) — dodawaj bloki, napisy, linie, strzałki lub odręczne poprawki na zapisanej grafice."
+                    : "Tryb wyłącznie ręcznej edycji (bez AI) — przesuwaj i modyfikuj zapisane elementy, wymiary, napisy oraz kolory."
+                  : "Naszkicuj odręcznie, a AI może od razu przygotować czystą, edytowalną wersję wektorową (z przesuwaniem, zmianą rozmiarów i napisów na bieżąco)."}
               </span>
             </div>
-            {aiScene && (
+            {!isManualSavedEdit && aiScene && (
               <div className="inline-flex items-center rounded-full bg-ws-surface-container dark:bg-neutral-800 p-0.5 shrink-0">
                 <button
                   type="button"
@@ -739,55 +742,55 @@ export const NoteSketchModal: React.FC<NoteSketchModalProps> = ({
               type="text"
               value={caption}
               onChange={(e) => setCaption(e.target.value)}
-              placeholder="Tytuł szkicu lub wskazówka dla AI (np. Układ pokoju, Schemat dashboardu)..."
+              placeholder={
+                isManualSavedEdit
+                  ? "Tytuł zapisanej grafiki..."
+                  : "Tytuł szkicu lub wskazówka dla AI (np. Układ pokoju, Schemat dashboardu)..."
+              }
               className="flex-1 h-10 px-4 rounded-xl bg-ws-surface-low dark:bg-neutral-900 border border-ws-outline-variant/80 dark:border-neutral-800 text-sm text-ws-on-surface dark:text-neutral-100 outline-none focus:border-ws-primary"
             />
-            <button
-              type="button"
-              onClick={handleGenerateAiVersion}
-              disabled={!hasDrawing || isGeneratingAi || isSaving}
-              className="inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-xl bg-ws-primary-container dark:bg-[#005BBF]/30 text-ws-primary dark:text-blue-200 hover:bg-ws-surface-high disabled:opacity-45 disabled:cursor-not-allowed text-xs sm:text-sm font-medium transition-colors cursor-pointer shrink-0"
-            >
-              {isGeneratingAi ? (
-                <Loader2 className="w-4 h-4 animate-spin stroke-[1.75]" />
-              ) : (
-                <Sparkles className="w-4 h-4 stroke-[1.75]" />
-              )}
-              <span>
-                {isGeneratingAi
-                  ? "AI porządkuje szkic..."
-                  : aiScene
-                    ? "Wygeneruj ponownie z odręcznego"
-                    : "Zaproponuj wersję AI (edytowalną)"}
-              </span>
-            </button>
+            {!isManualSavedEdit && (
+              <button
+                type="button"
+                onClick={handleGenerateAiVersion}
+                disabled={!hasDrawing || isGeneratingAi || isSaving}
+                className="inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-xl bg-ws-primary-container dark:bg-[#005BBF]/30 text-ws-primary dark:text-blue-200 hover:bg-ws-surface-high disabled:opacity-45 disabled:cursor-not-allowed text-xs sm:text-sm font-medium transition-colors cursor-pointer shrink-0"
+              >
+                {isGeneratingAi ? (
+                  <Loader2 className="w-4 h-4 animate-spin stroke-[1.75]" />
+                ) : (
+                  <Sparkles className="w-4 h-4 stroke-[1.75]" />
+                )}
+                <span>
+                  {isGeneratingAi
+                    ? "AI porządkuje szkic..."
+                    : aiScene
+                      ? "Wygeneruj ponownie z odręcznego"
+                      : "Zaproponuj wersję AI (edytowalną)"}
+                </span>
+              </button>
+            )}
           </div>
 
-          {initialImageUrl && isGeneratingAi && !aiScene ? (
-            <div className="py-20 flex flex-col items-center justify-center gap-3 rounded-2xl border border-ws-outline-variant/75 dark:border-neutral-800 bg-ws-surface-low/60 dark:bg-neutral-900/40">
-              <Loader2 className="w-7 h-7 animate-spin text-ws-primary stroke-[1.75]" />
-              <div className="text-sm font-medium text-ws-on-surface dark:text-neutral-200">
-                Przygotowuję edytowalną wersję grafiki w edytorze AI...
-              </div>
-            </div>
-          ) : (
-            <>
-              {/* Keep hand-drawn SketchPad mounted even when viewing AI version so nothing is lost */}
+          <>
+            {!isManualSavedEdit && (
               <div className={activeView === "sketch" ? "" : "hidden"}>
                 <SketchPad ref={sketchRef} height={380} onHasDrawingChange={setHasDrawing} />
               </div>
+            )}
 
-              {activeView === "ai" && aiScene && (
-                <EditableAiDiagram
-                  key={aiSceneGenId}
-                  ref={aiDiagramRef}
-                  noteId={note.id}
-                  initialScene={aiScene}
-                  onSceneChange={setAiScene}
-                />
-              )}
-            </>
-          )}
+            {activeView === "ai" && aiScene && (
+              <EditableAiDiagram
+                key={aiSceneGenId}
+                ref={aiDiagramRef}
+                noteId={note.id}
+                initialScene={aiScene}
+                onSceneChange={setAiScene}
+                allowAiIteration={!isManualSavedEdit}
+                backgroundImageUrl={manualBackgroundUrl}
+              />
+            )}
+          </>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 px-6 py-4 border-t border-ws-outline-variant/70 dark:border-neutral-800 bg-ws-surface-low/60 dark:bg-neutral-900/40 shrink-0">
@@ -801,15 +804,17 @@ export const NoteSketchModal: React.FC<NoteSketchModalProps> = ({
           </button>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleAnalyzeWithAi}
-              disabled={(!hasDrawing && !aiScene) || isSaving || isGeneratingAi}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-ws-surface-lowest dark:bg-neutral-900 border border-ws-outline-variant dark:border-neutral-700 text-xs sm:text-sm font-medium text-ws-on-surface dark:text-neutral-100 hover:bg-ws-surface-container dark:hover:bg-neutral-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
-            >
-              <Sparkles className="w-4 h-4 stroke-[1.75]" />
-              <span>Dodaj głos / analizuj AI</span>
-            </button>
+            {!isManualSavedEdit && (
+              <button
+                type="button"
+                onClick={handleAnalyzeWithAi}
+                disabled={(!hasDrawing && !aiScene) || isSaving || isGeneratingAi}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-ws-surface-lowest dark:bg-neutral-900 border border-ws-outline-variant dark:border-neutral-700 text-xs sm:text-sm font-medium text-ws-on-surface dark:text-neutral-100 hover:bg-ws-surface-container dark:hover:bg-neutral-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
+              >
+                <Sparkles className="w-4 h-4 stroke-[1.75]" />
+                <span>Dodaj głos / analizuj AI</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -825,9 +830,11 @@ export const NoteSketchModal: React.FC<NoteSketchModalProps> = ({
               <span>
                 {isSaving
                   ? "Zapisywanie..."
-                  : activeView === "ai"
-                    ? "Dopisz wersję AI do notatki"
-                    : "Dopisz szkic do notatki"}
+                  : isManualSavedEdit
+                    ? "Zapisz zmiany"
+                    : activeView === "ai"
+                      ? "Dopisz wersję AI do notatki"
+                      : "Dopisz szkic do notatki"}
               </span>
             </button>
           </div>

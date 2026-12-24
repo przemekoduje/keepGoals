@@ -77,6 +77,7 @@ class NoteSubnote(BaseModel):
     summary: Optional[str] = Field(default="", description="Krótkie podsumowanie AI")
     raw_transcript: Optional[str] = Field(default=None, description="Surowa transkrypcja nagrania")
     sketch_url: Optional[str] = Field(default=None, description="URL zapisanego szkicu")
+    sketch_scene: Optional[dict] = Field(default=None, description="Zapisana edytowalna scena wektorowa szkicu (800x440)")
     created_at: str = Field(default="", description="Data utworzenia (ISO lub czytelny format)")
 
 class NoteBase(BaseModel):

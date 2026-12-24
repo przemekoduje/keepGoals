@@ -41,6 +41,10 @@ interface EditableAiDiagramProps {
   initialScene: EditableDiagramScene;
   onSceneChange?: (scene: EditableDiagramScene) => void;
   compact?: boolean;
+  /** Gdy false — czysta edycja ręczna bez paska poprawek AI */
+  allowAiIteration?: boolean;
+  /** Opcjonalny podkład PNG (dla starszych zapisanych szkiców bez zapisanej sceny wektorowej) */
+  backgroundImageUrl?: string | null;
 }
 
 type EditorTool = "select" | "rect" | "ellipse" | "arrow" | "line" | "text" | "freehand";
@@ -150,10 +154,21 @@ function drawRoundedRectPath(
   ctx.closePath();
 }
 
-function renderSceneToCanvas(
+function loadImageElement(src: string): Promise<HTMLImageElement | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+async function renderSceneToCanvas(
   scene: EditableDiagramScene,
-  showGrid: boolean
-): HTMLCanvasElement {
+  showGrid: boolean,
+  backgroundImageSrc?: string | null
+): Promise<HTMLCanvasElement> {
   const width = scene.width || 800;
   const height = scene.height || 440;
   const scale = 2;
@@ -165,6 +180,28 @@ function renderSceneToCanvas(
 
   ctx.fillStyle = "#FFFFFF";
   ctx.fillRect(0, 0, width, height);
+
+  if (backgroundImageSrc) {
+    const bgImg = await loadImageElement(backgroundImageSrc);
+    if (bgImg && bgImg.naturalWidth > 0 && bgImg.naturalHeight > 0) {
+      const imgAspect = bgImg.naturalWidth / bgImg.naturalHeight;
+      const boxAspect = width / height;
+      let drawW = width;
+      let drawH = height;
+      let dx = 0;
+      let dy = 0;
+      if (imgAspect > boxAspect) {
+        drawW = width;
+        drawH = width / imgAspect;
+        dy = (height - drawH) / 2;
+      } else {
+        drawH = height;
+        drawW = height * imgAspect;
+        dx = (width - drawW) / 2;
+      }
+      ctx.drawImage(bgImg, dx, dy, drawW, drawH);
+    }
+  }
 
   if (showGrid) {
     ctx.strokeStyle = "#EEF2F6";
@@ -331,7 +368,17 @@ function snapAxisIfShift(
 }
 
 export const EditableAiDiagram = forwardRef<EditableAiDiagramHandle, EditableAiDiagramProps>(
-  ({ noteId, initialScene, onSceneChange, compact = false }, ref) => {
+  (
+    {
+      noteId,
+      initialScene,
+      onSceneChange,
+      compact = false,
+      allowAiIteration = true,
+      backgroundImageUrl = null,
+    },
+    ref
+  ) => {
     const [scene, setScene] = useState<EditableDiagramScene>(initialScene);
     const [history, setHistory] = useState<EditableDiagramScene[]>([]);
     const [redoStack, setRedoStack] = useState<EditableDiagramScene[]>([]);
@@ -339,9 +386,37 @@ export const EditableAiDiagram = forwardRef<EditableAiDiagramHandle, EditableAiD
     const [selectedId, setSelectedId] = useState<string | null>(
       () => initialScene.elements[0]?.id ?? null
     );
-    const [showGrid, setShowGrid] = useState(true);
+    const [showGrid, setShowGrid] = useState(!backgroundImageUrl);
     const [activeColor, setActiveColor] = useState("#191C23");
     const [draftElement, setDraftElement] = useState<EditableDiagramElement | null>(null);
+    const [safeBgUrl, setSafeBgUrl] = useState<string | null>(backgroundImageUrl);
+
+    useEffect(() => {
+      if (!backgroundImageUrl) {
+        setSafeBgUrl(null);
+        return;
+      }
+      if (backgroundImageUrl.startsWith("data:") || backgroundImageUrl.startsWith("blob:")) {
+        setSafeBgUrl(backgroundImageUrl);
+        return;
+      }
+      let cancelled = false;
+      let objectUrl: string | null = null;
+      fetch(backgroundImageUrl)
+        .then((r) => (r.ok ? r.blob() : null))
+        .then((blob) => {
+          if (cancelled || !blob) return;
+          objectUrl = URL.createObjectURL(blob);
+          setSafeBgUrl(objectUrl);
+        })
+        .catch(() => {
+          if (!cancelled) setSafeBgUrl(backgroundImageUrl);
+        });
+      return () => {
+        cancelled = true;
+        if (objectUrl) URL.revokeObjectURL(objectUrl);
+      };
+    }, [backgroundImageUrl]);
 
     const [aiPrompt, setAiPrompt] = useState("");
     const [isRefiningAi, setIsRefiningAi] = useState(false);
@@ -488,22 +563,22 @@ export const EditableAiDiagram = forwardRef<EditableAiDiagramHandle, EditableAiD
       () => ({
         getScene: () => scene,
         exportPngBlob: async () => {
-          const canvas = renderSceneToCanvas(scene, showGrid);
+          const canvas = await renderSceneToCanvas(scene, showGrid, safeBgUrl);
           return new Promise<Blob | null>((resolve) => {
             canvas.toBlob((blob) => resolve(blob), "image/png");
           });
         },
       }),
-      [scene, showGrid]
+      [scene, showGrid, safeBgUrl]
     );
 
     const handleDownloadPng = async () => {
-      const canvas = renderSceneToCanvas(scene, showGrid);
+      const canvas = await renderSceneToCanvas(scene, showGrid, safeBgUrl);
       const url = canvas.toDataURL("image/png");
       const a = document.createElement("a");
       a.href = url;
-      const safeTitle = (scene.title || "grafika_ai").replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 48);
-      a.download = `${safeTitle || "grafika_ai"}.png`;
+      const safeTitle = (scene.title || "grafika").replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 48);
+      a.download = `${safeTitle || "grafika"}.png`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -1251,30 +1326,34 @@ export const EditableAiDiagram = forwardRef<EditableAiDiagramHandle, EditableAiD
             </div>
           )}
 
-          {/* Szybka korekta AI tekstem (1:1 jak w FloorPlanEditor) */}
-          <form onSubmit={(e) => void handleAiIterate(e)} className="flex items-center gap-1.5">
-            <input
-              type="text"
-              value={aiPrompt}
-              onChange={(e) => setAiPrompt(e.target.value)}
-              placeholder="Popraw grafikę przez AI (np. wyrównaj bloki w 2 kolumnach, dodaj sekcję filtrów, zamień kolory)..."
-              className="flex-1 px-3.5 py-1.5 text-xs rounded-full border border-ws-outline-variant dark:border-neutral-700 bg-ws-surface-lowest dark:bg-neutral-900 text-ws-on-surface dark:text-neutral-100 placeholder:text-ws-outline outline-none focus:border-ws-primary"
-            />
-            <button
-              type="submit"
-              disabled={isRefiningAi || !aiPrompt.trim()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-ws-primary hover:bg-[#004A9F] text-white text-xs font-medium cursor-pointer disabled:opacity-45 shrink-0 transition-colors"
-            >
-              {isRefiningAi ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin stroke-[1.75]" />
-              ) : (
-                <Sparkles className="w-3.5 h-3.5 stroke-[1.75]" />
-              )}
-              <span>{isRefiningAi ? "Poprawiam..." : "Popraw AI"}</span>
-            </button>
-          </form>
+          {/* Szybka korekta AI tekstem — tylko gdy dozwolona (nigdy przy ręcznej edycji zapisanej grafiki) */}
+          {allowAiIteration && (
+            <>
+              <form onSubmit={(e) => void handleAiIterate(e)} className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={aiPrompt}
+                  onChange={(e) => setAiPrompt(e.target.value)}
+                  placeholder="Popraw grafikę przez AI (np. wyrównaj bloki w 2 kolumnach, dodaj sekcję filtrów, zamień kolory)..."
+                  className="flex-1 px-3.5 py-1.5 text-xs rounded-full border border-ws-outline-variant dark:border-neutral-700 bg-ws-surface-lowest dark:bg-neutral-900 text-ws-on-surface dark:text-neutral-100 placeholder:text-ws-outline outline-none focus:border-ws-primary"
+                />
+                <button
+                  type="submit"
+                  disabled={isRefiningAi || !aiPrompt.trim()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-ws-primary hover:bg-[#004A9F] text-white text-xs font-medium cursor-pointer disabled:opacity-45 shrink-0 transition-colors"
+                >
+                  {isRefiningAi ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin stroke-[1.75]" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5 stroke-[1.75]" />
+                  )}
+                  <span>{isRefiningAi ? "Poprawiam..." : "Popraw AI"}</span>
+                </button>
+              </form>
 
-          {aiError && <div className="text-xs text-rose-600 dark:text-rose-400 px-1">{aiError}</div>}
+              {aiError && <div className="text-xs text-rose-600 dark:text-rose-400 px-1">{aiError}</div>}
+            </>
+          )}
         </div>
 
         {/* Główna dwukolumnowa strefa robocza: Kanwa SVG + Panel właściwości (290px jak FloorPlanEditor) */}
@@ -1298,6 +1377,19 @@ export const EditableAiDiagram = forwardRef<EditableAiDiagramHandle, EditableAiD
               onPointerCancel={handleCanvasPointerUp}
               className="w-full h-auto max-h-[500px] block"
             >
+              {/* Opcjonalny statyczny podkład PNG dla starszych zapisanych szkiców (czysta edycja ręczna bez AI) */}
+              {safeBgUrl && (
+                <image
+                  href={safeBgUrl}
+                  x={0}
+                  y={0}
+                  width={width}
+                  height={height}
+                  preserveAspectRatio="xMidYMid meet"
+                  pointerEvents="none"
+                />
+              )}
+
               {/* Architektoniczna siatka 40px (#EEF2F6 jak w FloorPlanEditor) */}
               {showGrid && (
                 <g pointerEvents="none">
