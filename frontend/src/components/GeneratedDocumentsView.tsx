@@ -1271,6 +1271,7 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
           <MarkdownRenderer
             variant="document"
             content={activeDoc.content}
+            groupCompletedItems={false}
             onChange={async (updatedMd) => {
               await onUpdateDocument(activeDoc.id, { content: updatedMd });
             }}

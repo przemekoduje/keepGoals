@@ -1,7 +1,7 @@
-import React from "react";
+import React, { useState, useRef, useLayoutEffect, useEffect, useCallback } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Check, Play, Image as ImageIcon, Volume2 } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Play, Image as ImageIcon, Volume2 } from "lucide-react";
 
 export interface MarkdownMediaLinkPayload {
   type: "video" | "audio" | "image";
@@ -16,6 +16,7 @@ interface MarkdownRendererProps {
   onImageClick?: (src: string, alt?: string) => void;
   onMediaLinkClick?: (media: MarkdownMediaLinkPayload) => void;
   activeMediaUrl?: string | null;
+  groupCompletedItems?: boolean;
 }
 
 function detectMediaLinkType(href: string, label: string): "video" | "audio" | "image" | null {
@@ -218,8 +219,127 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
   onImageClick,
   onMediaLinkClick,
   activeMediaUrl,
+  groupCompletedItems = true,
 }) => {
   const isDoc = variant === "document";
+
+  const [isCompletedExpanded, setIsCompletedExpanded] = useState(true);
+  const [settlingChecked, setSettlingChecked] = useState<Set<number>>(() => new Set());
+  const [animatingLine, setAnimatingLine] = useState<number | null>(null);
+  const [completedPulse, setCompletedPulse] = useState(false);
+
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const prevRectsRef = useRef<Map<string, DOMRect>>(new Map());
+  const movingFlipKeyRef = useRef<string | null>(null);
+  const settleTimersRef = useRef<Map<number, number>>(new Map());
+  const cleanupTimersRef = useRef<number[]>([]);
+  const isCompletedExpandedRef = useRef(isCompletedExpanded);
+  isCompletedExpandedRef.current = isCompletedExpanded;
+
+  useEffect(() => {
+    const settleTimers = settleTimersRef.current;
+    const cleanupTimers = cleanupTimersRef.current;
+    return () => {
+      settleTimers.forEach((id) => window.clearTimeout(id));
+      settleTimers.clear();
+      cleanupTimers.forEach((id) => window.clearTimeout(id));
+      cleanupTimers.length = 0;
+    };
+  }, []);
+
+  const captureFlipRects = useCallback((movingKey?: string | null) => {
+    const map = new Map<string, DOMRect>();
+    const container = containerRef.current;
+    if (container) {
+      container.querySelectorAll<HTMLElement>("[data-flip-key]").forEach((el) => {
+        const key = el.dataset.flipKey;
+        if (key) {
+          map.set(key, el.getBoundingClientRect());
+        }
+      });
+    }
+    prevRectsRef.current = map;
+    movingFlipKeyRef.current = movingKey ?? null;
+  }, []);
+
+  useLayoutEffect(() => {
+    const prevRects = prevRectsRef.current;
+    const container = containerRef.current;
+    if (prevRects.size === 0 || !container) return;
+
+    const movingKey = movingFlipKeyRef.current;
+    prevRectsRef.current = new Map();
+    movingFlipKeyRef.current = null;
+
+    const animated: Array<{ el: HTMLElement; isMoving: boolean }> = [];
+    const fadedIn: HTMLElement[] = [];
+
+    container.querySelectorAll<HTMLElement>("[data-flip-key]").forEach((el) => {
+      const key = el.dataset.flipKey;
+      if (!key) return;
+
+      const prev = prevRects.get(key);
+      if (!prev) {
+        if (key === "wykonano-header") {
+          el.style.transition = "none";
+          el.style.opacity = "0";
+          el.style.transform = "translate3d(0, -8px, 0)";
+          fadedIn.push(el);
+        }
+        return;
+      }
+
+      const next = el.getBoundingClientRect();
+      const dy = prev.top - next.top;
+      const dx = prev.left - next.left;
+      if (Math.abs(dy) < 0.5 && Math.abs(dx) < 0.5) return;
+
+      const isMoving = key === movingKey;
+      el.style.transition = "none";
+      el.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+      if (isMoving) {
+        el.style.position = "relative";
+        el.style.zIndex = "20";
+      }
+      animated.push({ el, isMoving });
+    });
+
+    if (animated.length === 0 && fadedIn.length === 0) return;
+
+    // Synchronously flush start transforms so CSS Transitions always animate reliably across Chrome & Safari
+    void container.offsetHeight;
+
+    animated.forEach(({ el, isMoving }) => {
+      el.style.transition = isMoving
+        ? "transform 440ms cubic-bezier(0.22, 1, 0.36, 1)"
+        : "transform 340ms cubic-bezier(0.22, 1, 0.36, 1)";
+      el.style.transform = "translate3d(0, 0, 0)";
+    });
+
+    fadedIn.forEach((el) => {
+      el.style.transition =
+        "opacity 280ms ease-out, transform 320ms cubic-bezier(0.22, 1, 0.36, 1)";
+      el.style.opacity = "1";
+      el.style.transform = "translate3d(0, 0, 0)";
+    });
+
+    const timerId = window.setTimeout(() => {
+      animated.forEach(({ el }) => {
+        el.style.transition = "";
+        el.style.transform = "";
+        el.style.zIndex = "";
+        el.style.position = "";
+      });
+      fadedIn.forEach((el) => {
+        el.style.transition = "";
+        el.style.opacity = "";
+        el.style.transform = "";
+      });
+      setAnimatingLine(null);
+    }, 480);
+
+    cleanupTimersRef.current.push(timerId);
+  }, [content, settlingChecked, isCompletedExpanded]);
 
   // Track duplicate heading IDs consistently across blocks within a single render pass
   const headingIdCounts = new Map<string, number>();
@@ -540,18 +660,240 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
     const toggleItem = (lineIndex: number, currentCompleted: boolean) => {
       const newLines = [...lines];
       const match = /^(\s*[-*]\s+)\[([ xX])\](\s*.*)$/.exec(lines[lineIndex]);
-      if (match) {
-        newLines[lineIndex] = `${match[1]}[${currentCompleted ? " " : "x"}]${match[3]}`;
-        onChange(newLines.join("\n"));
+      if (!match) return;
+
+      const nextCompleted = !currentCompleted;
+      newLines[lineIndex] = `${match[1]}[${nextCompleted ? "x" : " "}]${match[3]}`;
+      const nextContent = newLines.join("\n");
+
+      if (!groupCompletedItems) {
+        onChange(nextContent);
+        return;
+      }
+
+      const existingTimer = settleTimersRef.current.get(lineIndex);
+      if (existingTimer !== undefined) {
+        window.clearTimeout(existingTimer);
+        settleTimersRef.current.delete(lineIndex);
+      }
+
+      if (nextCompleted) {
+        // Brief in-place strike-through beat, then FLIP-glide down into "Wykonano"
+        setSettlingChecked((prev) => {
+          const next = new Set(prev);
+          next.add(lineIndex);
+          return next;
+        });
+        onChange(nextContent);
+
+        const settleId = window.setTimeout(() => {
+          settleTimersRef.current.delete(lineIndex);
+          captureFlipRects(`item-${lineIndex}`);
+          setAnimatingLine(lineIndex);
+          setSettlingChecked((prev) => {
+            if (!prev.has(lineIndex)) return prev;
+            const next = new Set(prev);
+            next.delete(lineIndex);
+            return next;
+          });
+          if (!isCompletedExpandedRef.current) {
+            setCompletedPulse(true);
+            const pulseId = window.setTimeout(() => setCompletedPulse(false), 360);
+            cleanupTimersRef.current.push(pulseId);
+          }
+        }, 210);
+        settleTimersRef.current.set(lineIndex, settleId);
+      } else {
+        // If unchecked during the 210ms beat, cancel in-place; otherwise FLIP-glide back up
+        if (settlingChecked.has(lineIndex)) {
+          setSettlingChecked((prev) => {
+            const next = new Set(prev);
+            next.delete(lineIndex);
+            return next;
+          });
+          onChange(nextContent);
+        } else {
+          captureFlipRects(`item-${lineIndex}`);
+          setAnimatingLine(lineIndex);
+          onChange(nextContent);
+        }
       }
     };
 
+    const completedItems: ChecklistItem[] = [];
+    let lastChecklistBlockIndex = -1;
+    blocks.forEach((block, idx) => {
+      if (block.type === "checklist") {
+        lastChecklistBlockIndex = idx;
+        if (groupCompletedItems) {
+          block.items.forEach((item) => {
+            if (item.checked && !settlingChecked.has(item.lineIndex)) {
+              completedItems.push(item);
+            }
+          });
+        }
+      }
+    });
+
+    const renderChecklistItem = (item: ChecklistItem, inCompletedSection: boolean) => {
+      const indentPx = inCompletedSection ? 0 : Math.min(item.indent, 8) * 10;
+      const isFlightHighlight = animatingLine === item.lineIndex;
+      const flipKey = `item-${item.lineIndex}`;
+
+      if (isDoc) {
+        return (
+          <div
+            key={item.lineIndex}
+            data-flip-key={flipKey}
+            style={indentPx > 0 ? { marginLeft: `${indentPx}px` } : undefined}
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleItem(item.lineIndex, item.checked);
+            }}
+            className={`group flex items-start gap-3 py-1.5 px-2 -mx-2 rounded-lg transition-colors duration-200 cursor-pointer select-none will-change-transform ${
+              isFlightHighlight
+                ? "bg-ws-primary-container/45 dark:bg-[#005BBF]/20"
+                : "hover:bg-neutral-50 dark:hover:bg-neutral-800/40"
+            } ${
+              item.checked
+                ? "text-neutral-400 dark:text-neutral-500"
+                : "text-neutral-700 dark:text-neutral-200"
+            }`}
+          >
+            <span
+              role="checkbox"
+              aria-checked={item.checked}
+              className={`mt-[3px] w-[18px] h-[18px] rounded-[5px] flex items-center justify-center shrink-0 border transition-all duration-200 ${
+                item.checked
+                  ? "bg-ws-primary border-ws-primary text-white scale-100"
+                  : "bg-ws-surface-lowest dark:bg-neutral-900 border-ws-outline-variant dark:border-neutral-600 group-hover:border-ws-primary"
+              }`}
+            >
+              {item.checked && <Check className="w-3 h-3 stroke-[3]" />}
+            </span>
+            <span
+              className={`flex-1 text-[15px] leading-[1.65] select-text transition-opacity duration-200 ${
+                item.checked ? "line-through opacity-75" : ""
+              }`}
+            >
+              <ReactMarkdown
+                remarkPlugins={[remarkGfm]}
+                urlTransform={urlTransform}
+                components={inlineComponents}
+              >
+                {stripDecorativeEmojis(item.text)}
+              </ReactMarkdown>
+            </span>
+          </div>
+        );
+      }
+
+      return (
+        <div
+          key={item.lineIndex}
+          data-flip-key={flipKey}
+          style={indentPx > 0 ? { marginLeft: `${indentPx}px` } : undefined}
+          className={`flex items-start space-x-2.5 group rounded-md transition-colors duration-200 will-change-transform ${
+            isFlightHighlight ? "bg-ws-primary-container/40 dark:bg-[#005BBF]/20" : ""
+          } ${
+            item.checked
+              ? "text-slate-400 dark:text-slate-500"
+              : "text-slate-700 dark:text-slate-200"
+          }`}
+        >
+          <label
+            onClick={(e) => e.stopPropagation()}
+            className="cursor-pointer mt-0.5 shrink-0"
+          >
+            <input
+              type="checkbox"
+              checked={item.checked}
+              onChange={() => toggleItem(item.lineIndex, item.checked)}
+              className="rounded border-slate-300 dark:border-slate-600 text-slate-900 dark:text-slate-100 h-4 w-4 accent-[#20808D] transition-all cursor-pointer"
+            />
+          </label>
+          <span
+            className={`leading-normal flex-1 transition-opacity duration-200 ${
+              item.checked ? "line-through opacity-75" : ""
+            }`}
+          >
+            <ReactMarkdown
+              remarkPlugins={[remarkGfm]}
+              urlTransform={urlTransform}
+              components={inlineComponents}
+            >
+              {stripDecorativeEmojis(item.text)}
+            </ReactMarkdown>
+          </span>
+        </div>
+      );
+    };
+
+    const renderCompletedSection = () => {
+      if (!groupCompletedItems || completedItems.length === 0) return null;
+
+      return (
+        <div
+          key="wykonano-section"
+          className={isDoc ? "mt-5" : "mt-3"}
+        >
+          <div
+            data-flip-key="wykonano-header"
+            className={`will-change-transform ${
+              isDoc
+                ? "pt-4 border-t border-ws-outline-variant/60 dark:border-neutral-800/80"
+                : "pt-2.5 border-t border-ws-outline-variant/50 dark:border-neutral-800/70"
+            }`}
+          >
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                captureFlipRects(null);
+                setIsCompletedExpanded((prev) => !prev);
+              }}
+              className={`inline-flex items-center gap-1.5 text-ws-on-surface-variant dark:text-neutral-400 hover:text-ws-on-surface dark:hover:text-neutral-200 transition-colors cursor-pointer select-none ${
+                isDoc ? "text-xs font-semibold uppercase tracking-wider mb-2" : "text-[11px] font-medium mb-1.5"
+              }`}
+            >
+              {isCompletedExpanded ? (
+                <ChevronDown className={isDoc ? "w-4 h-4 stroke-[1.75]" : "w-3.5 h-3.5 stroke-[1.75]"} />
+              ) : (
+                <ChevronRight className={isDoc ? "w-4 h-4 stroke-[1.75]" : "w-3.5 h-3.5 stroke-[1.75]"} />
+              )}
+              <span>Wykonano</span>
+              <span
+                className={`inline-flex items-center justify-center rounded-full bg-ws-surface-container dark:bg-neutral-800 text-ws-on-surface-variant dark:text-neutral-300 tabular-nums transition-transform duration-200 ${
+                  isDoc ? "px-2 py-0.5 text-[11px] font-semibold" : "px-1.5 py-0 text-[10px] font-medium"
+                } ${completedPulse ? "scale-125 bg-ws-primary-container text-ws-primary" : "scale-100"}`}
+              >
+                {completedItems.length}
+              </span>
+            </button>
+          </div>
+
+          {isCompletedExpanded && (
+            <div className={isDoc ? "space-y-0.5" : "space-y-1.5"}>
+              {completedItems.map((item) => renderChecklistItem(item, true))}
+            </div>
+          )}
+        </div>
+      );
+    };
+
     return (
-      <div className={isDoc ? "space-y-3 font-sans" : "space-y-3 font-sans text-sm"}>
-        {blocks.map((block) => {
+      <div
+        ref={containerRef}
+        className={isDoc ? "space-y-3 font-sans" : "space-y-3 font-sans text-sm"}
+      >
+        {blocks.map((block, idx) => {
           if (block.type === "markdown") {
             return (
-              <div key={block.key} className="max-w-none">
+              <div
+                key={block.key}
+                data-flip-key={block.key}
+                className="max-w-none will-change-transform"
+              >
                 <ReactMarkdown
                   remarkPlugins={[remarkGfm]}
                   urlTransform={urlTransform}
@@ -563,91 +905,21 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
             );
           }
 
-          return (
-            <div key={block.key} className={isDoc ? "space-y-0.5 my-2" : "space-y-1.5"}>
-              {block.items.map((item) => {
-                const indentPx = Math.min(item.indent, 8) * 10;
-                if (isDoc) {
-                  return (
-                    <div
-                      key={item.lineIndex}
-                      style={indentPx > 0 ? { marginLeft: `${indentPx}px` } : undefined}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleItem(item.lineIndex, item.checked);
-                      }}
-                      className={`group flex items-start gap-3 py-1.5 px-2 -mx-2 rounded-lg transition-colors cursor-pointer select-none hover:bg-neutral-50 dark:hover:bg-neutral-800/40 ${
-                        item.checked
-                          ? "text-neutral-400 dark:text-neutral-500"
-                          : "text-neutral-700 dark:text-neutral-200"
-                      }`}
-                    >
-                      <span
-                        role="checkbox"
-                        aria-checked={item.checked}
-                        className={`mt-[3px] w-[18px] h-[18px] rounded-[5px] flex items-center justify-center shrink-0 border transition-colors ${
-                          item.checked
-                            ? "bg-ws-primary border-ws-primary text-white"
-                            : "bg-ws-surface-lowest dark:bg-neutral-900 border-ws-outline-variant dark:border-neutral-600 group-hover:border-ws-primary"
-                        }`}
-                      >
-                        {item.checked && <Check className="w-3 h-3 stroke-[3]" />}
-                      </span>
-                      <span
-                        className={`flex-1 text-[15px] leading-[1.65] select-text ${
-                          item.checked ? "line-through opacity-75" : ""
-                        }`}
-                      >
-                        <ReactMarkdown
-                          remarkPlugins={[remarkGfm]}
-                          urlTransform={urlTransform}
-                          components={inlineComponents}
-                        >
-                          {stripDecorativeEmojis(item.text)}
-                        </ReactMarkdown>
-                      </span>
-                    </div>
-                  );
-                }
+          const visibleItems = groupCompletedItems
+            ? block.items.filter(
+                (item) => !item.checked || settlingChecked.has(item.lineIndex)
+              )
+            : block.items;
 
-                return (
-                  <div
-                    key={item.lineIndex}
-                    style={indentPx > 0 ? { marginLeft: `${indentPx}px` } : undefined}
-                    className={`flex items-start space-x-2.5 group transition-colors ${
-                      item.checked
-                        ? "text-slate-400 dark:text-slate-500"
-                        : "text-slate-700 dark:text-slate-200"
-                    }`}
-                  >
-                    <label
-                      onClick={(e) => e.stopPropagation()}
-                      className="cursor-pointer mt-0.5 shrink-0"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={item.checked}
-                        onChange={() => toggleItem(item.lineIndex, item.checked)}
-                        className="rounded border-slate-300 dark:border-slate-600 text-slate-900 dark:text-slate-100 h-4 w-4 accent-[#20808D] transition-all cursor-pointer"
-                      />
-                    </label>
-                    <span
-                      className={`leading-normal flex-1 ${
-                        item.checked ? "line-through opacity-75" : ""
-                      }`}
-                    >
-                      <ReactMarkdown
-                        remarkPlugins={[remarkGfm]}
-                        urlTransform={urlTransform}
-                        components={inlineComponents}
-                      >
-                        {stripDecorativeEmojis(item.text)}
-                      </ReactMarkdown>
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
+          return (
+            <React.Fragment key={block.key}>
+              {visibleItems.length > 0 && (
+                <div className={isDoc ? "space-y-0.5 my-2" : "space-y-1.5"}>
+                  {visibleItems.map((item) => renderChecklistItem(item, false))}
+                </div>
+              )}
+              {idx === lastChecklistBlockIndex && renderCompletedSection()}
+            </React.Fragment>
           );
         })}
       </div>
