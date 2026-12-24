@@ -15,6 +15,9 @@ export function buildNotesFingerprint(notes: Note[]): string {
       const content = n.content || "";
       const tail = content.slice(-64);
       const pids = (n.project_ids || []).join(",");
+      const subSig = (n.subnotes || [])
+        .map((s) => `${s.id}:${(s.content || "").length}:${s.sketch_url || ""}`)
+        .join(",");
       return [
         n.id,
         n.updated_at || "",
@@ -33,6 +36,7 @@ export function buildNotesFingerprint(notes: Note[]): string {
         n.color || "",
         n.is_archived ? "1" : "0",
         n.reminder_at || "",
+        subSig,
       ].join("|");
     })
     .join("\n");

@@ -1792,7 +1792,9 @@ def delete_note_subnote(
     subnotes = list(note.get("subnotes") or [])
     target = next((s for s in subnotes if isinstance(s, dict) and s.get("id") == subnote_id), None)
     if not target:
-        raise HTTPException(status_code=404, detail={"message": "Subnotatka nie została znaleziona."})
+        # Idempotent delete: jeśli subnotatka została już usunięta, zwróć aktualny stan notatki
+        # zamiast 404, aby frontend natychmiast zsynchronizował UI i usunął „ducha”.
+        return {"note": note, "revision_id": None}
 
     note_ref = get_notes_ref(db, uid).document(note_id)
     rev_id = _save_note_revision(note_ref, note, "before_subnote_delete", target.get("title") or "Subnotatka")

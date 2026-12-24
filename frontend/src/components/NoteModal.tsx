@@ -2083,11 +2083,13 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                         if (onNoteUpdated) {
                           onNoteUpdated(res.note);
                         }
-                        setLastSupplementRevision({
-                          revisionId: res.revision_id,
-                          message:
-                            "Wybrana subnotatka została usunięta (główna notatka pozostała nienaruszona).",
-                        });
+                        if (res.revision_id) {
+                          setLastSupplementRevision({
+                            revisionId: res.revision_id,
+                            message:
+                              "Wybrana subnotatka została usunięta (główna notatka pozostała nienaruszona).",
+                          });
+                        }
                       }}
                       onImageClick={openLightboxBySrc}
                     />

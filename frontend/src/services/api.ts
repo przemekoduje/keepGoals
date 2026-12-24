@@ -2350,7 +2350,7 @@ export async function updateNoteSubnote(
 export async function deleteNoteSubnote(
   noteId: string,
   subnoteId: string
-): Promise<{ note: Note; revision_id: string }> {
+): Promise<{ note: Note; revision_id: string | null }> {
   const headers = await getAuthHeaders();
   const response = await fetch(
     `${API_URL}/api/v1/notes/${encodeURIComponent(noteId)}/subnotes/${encodeURIComponent(subnoteId)}`,

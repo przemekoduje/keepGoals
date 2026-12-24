@@ -512,11 +512,21 @@ export const Dashboard: React.FC = () => {
     }
   };
 
-  const handleNoteUpdated = useCallback((updatedNote: Note) => {
-    setNotes((prevNotes) =>
-      prevNotes.map((n) => (n.id === updatedNote.id ? { ...n, ...updatedNote } : n))
-    );
-  }, []);
+  const handleNoteUpdated = useCallback(
+    (updatedNote: Note) => {
+      mutationVersionRef.current += 1;
+      pauseAutoSync(5000);
+      setNotes((prevNotes) => {
+        const next = prevNotes.map((n) =>
+          n.id === updatedNote.id ? { ...n, ...updatedNote } : n
+        );
+        notesRef.current = next;
+        writeNotesCache(user?.uid, next);
+        return next;
+      });
+    },
+    [pauseAutoSync, user?.uid]
+  );
 
   const formatNoteDate = (dateStr: string): string => {
     try {

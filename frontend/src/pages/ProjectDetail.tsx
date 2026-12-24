@@ -625,9 +625,15 @@ export const ProjectDetail: React.FC = () => {
             onUpdateProject={handleUpdateProject}
             onUpdateProjects={handleUpdateProjects}
             onReanalyze={handleReanalyzeNote}
-            onNoteUpdated={(updated) =>
-              setNotes((prev) => prev.map((n) => (n.id === updated.id ? { ...n, ...updated } : n)))
-            }
+            onNoteUpdated={(updated) => {
+              mutationVersionRef.current += 1;
+              pauseAutoSync(5000);
+              setNotes((prev) => {
+                const next = prev.map((n) => (n.id === updated.id ? { ...n, ...updated } : n));
+                notesRef.current = next;
+                return next;
+              });
+            }}
           />
         </Suspense>
       )}
