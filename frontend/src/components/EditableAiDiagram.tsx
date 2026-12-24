@@ -200,7 +200,12 @@ function renderSceneToCanvas(
     if (el.type === "rect") {
       const w = el.w ?? 160;
       const h = el.h ?? 80;
-      drawRoundedRectPath(ctx, el.x, el.y, w, h, 10);
+      if (el.rounded) {
+        drawRoundedRectPath(ctx, el.x, el.y, w, h, 10);
+      } else {
+        ctx.beginPath();
+        ctx.rect(el.x, el.y, w, h);
+      }
       if (fill && fill !== "transparent") {
         ctx.fillStyle = fill;
         ctx.fill();
@@ -418,6 +423,7 @@ export const EditableAiDiagram = forwardRef<EditableAiDiagramHandle, EditableAiD
         strokeWidth: 2,
         fontSize: 14,
         dashed: false,
+        rounded: false,
       };
       commitScene({ ...scene, elements: [...scene.elements, created] });
       setSelectedId(newId);
@@ -800,7 +806,7 @@ export const EditableAiDiagram = forwardRef<EditableAiDiagramHandle, EditableAiD
               y={el.y}
               width={w}
               height={h}
-              rx={10}
+              rx={el.rounded ? 10 : 0}
               fill={fill === "transparent" ? "none" : fill}
               stroke={isSelected ? "#0B57D0" : stroke}
               strokeWidth={isSelected ? Math.max(sw + 1, 3) : sw}
@@ -1438,6 +1444,39 @@ export const EditableAiDiagram = forwardRef<EditableAiDiagramHandle, EditableAiD
                           {t === "arrow" ? "Strzałka" : "Linia prosta"}
                         </button>
                       ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Narożniki (tylko dla prostokąta — domyślnie ostre 90° jak w rysunku budowlanym) */}
+                {selectedEl.type === "rect" && (
+                  <div>
+                    <label className="block text-[11px] font-medium text-ws-on-surface-variant mb-1">
+                      Narożniki
+                    </label>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => updateElement(selectedEl.id, { rounded: false }, true)}
+                        className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
+                          !selectedEl.rounded
+                            ? "bg-ws-primary text-white border-ws-primary"
+                            : "bg-ws-surface-lowest dark:bg-neutral-900 border-ws-outline-variant dark:border-neutral-700 text-ws-on-surface dark:text-neutral-200 hover:border-ws-primary"
+                        }`}
+                      >
+                        Ostre 90°
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => updateElement(selectedEl.id, { rounded: true }, true)}
+                        className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
+                          selectedEl.rounded
+                            ? "bg-ws-primary text-white border-ws-primary"
+                            : "bg-ws-surface-lowest dark:bg-neutral-900 border-ws-outline-variant dark:border-neutral-700 text-ws-on-surface dark:text-neutral-200 hover:border-ws-primary"
+                        }`}
+                      >
+                        Zaokrąglone
+                      </button>
                     </div>
                   </div>
                 )}

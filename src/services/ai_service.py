@@ -1133,7 +1133,7 @@ ZASADY PROJEKTOWANIA:
    - Rozpoznaj intencję szkicu (np. schemat blokowy, makieta ekranu aplikacji, rzut pomieszczenia, mapa myśli, rysunek techniczny) i wiernie odwzoruj WSZYSTKIE elementy, relacje, strzałki i napisy z oryginału w estetycznej formie.
    - Używaj języka polskiego dla etykiet (chyba że na szkicu napisano po angielsku — wtedy zachowaj oryginalny język napisów).
 3. Dozwolone typy elementów (`type`):
-   - `"rect"`: prostokąt / blok / kafelek / pomieszczenie (`x`, `y`, `w`, `h`, opcjonalnie `label`, `stroke`, `fill`, `dashed`).
+   - `"rect"`: prostokąt / blok / pomieszczenie / detal budowlany (`x`, `y`, `w`, `h`, opcjonalnie `label`, `stroke`, `fill`, `dashed`, `rounded`). WAŻNE: narożniki prostokątów muszą być DOMYŚLNIE OSTRE 90° (`"rounded": false`) — w szkicach budowlanych i technicznych NIE zaokrąglaj narożników, chyba że użytkownik wyraźnie o to poprosi!
    - `"ellipse"`: okrąg / owal (`x`, `y`, `w`, `h`, opcjonalnie `label`, `stroke`, `fill`, `dashed`).
    - `"arrow"`: strzałka łącząca dwa punkty (`x`, `y`, `x2`, `y2`, opcjonalnie `label`, `stroke`, `dashed`).
    - `"line"`: linia prosta (`x`, `y`, `x2`, `y2`, opcjonalnie `label`, `stroke`, `dashed`).
@@ -1161,7 +1161,8 @@ Zwróć odpowiedź WYŁĄCZNIE jako czysty obiekt JSON (bez ```json):
       "fill": "#EDF4FF",
       "strokeWidth": 2,
       "fontSize": 14,
-      "dashed": false
+      "dashed": false,
+      "rounded": false
     }
   ]
 }
@@ -1215,6 +1216,7 @@ def _normalize_diagram_scene(raw: dict) -> dict:
                 "strokeWidth": stroke_width,
                 "fontSize": font_size,
                 "dashed": dashed,
+                "rounded": bool(item.get("rounded", False)) if el_type == "rect" else False,
             })
         elif el_type in ("arrow", "line"):
             x = _num(item.get("x"), 80, 8, width - 8)

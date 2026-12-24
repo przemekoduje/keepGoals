@@ -2280,6 +2280,7 @@ export interface EditableDiagramElement {
   strokeWidth?: number;
   fontSize?: number;
   dashed?: boolean;
+  rounded?: boolean;
 }
 
 export interface EditableDiagramScene {
