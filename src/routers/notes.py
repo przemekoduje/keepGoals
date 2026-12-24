@@ -1243,24 +1243,97 @@ class VoiceSupplementApplyRequest(BaseModel):
     append_markdown: str = Field(default="")
     merged_markdown: Optional[str] = Field(default=None)
     raw_transcript: Optional[str] = Field(default="")
+    sketch_url: Optional[str] = Field(default=None, description="Opcjonalny URL zapisanego szkicu odręcznego")
     events: List[dict] = Field(default=[])
     suggested_assignees: List[str] = Field(default=[])
     explicit_consent: bool = Field(default=False, description="Wymagana jawna zgoda użytkownika przy trybie 'merge'")
     allow_modifications_consent: bool = Field(default=False, description="Dodatkowa zgoda, jeśli walidator wykrył modyfikację starych linii")
 
 
+@router.post("/{note_id}/sketch")
+async def append_note_sketch(
+    note_id: str,
+    file: UploadFile = File(...),
+    caption: str = Form(default=""),
+    user: dict = Depends(verify_token),
+    db = Depends(get_db),
+):
+    """
+    Zapisuje odręczny szkic PNG w chmurze i bezpiecznie dopisuje go na końcu notatki
+    (z pełną kopią bezpieczeństwa w `revisions`, bez modyfikacji istniejącej treści).
+    """
+    uid = user["uid"]
+    note = get_note(db, uid, note_id)
+    if not note:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"message": f"Notatka o ID {note_id} nie została znaleziona."},
+        )
+
+    file_bytes = await file.read()
+    if not file_bytes:
+        raise HTTPException(status_code=400, detail={"message": "Plik szkicu jest pusty."})
+
+    enforce_media_limits(db, user, file_bytes, "photo")
+    mime = (file.content_type or "image/png").split(";")[0].strip() or "image/png"
+    ext = "png" if "png" in mime else "webp" if "webp" in mime else "jpg"
+    filename = f"sketch_{note_id}_{uuid.uuid4().hex[:8]}.{ext}"
+    cloud_url, clean_mime = upload_photo_to_cloud_sync(file_bytes, filename, mime)
+    if not cloud_url:
+        if len(file_bytes) <= 450 * 1024:
+            cloud_url = f"data:{clean_mime};base64,{base64.b64encode(file_bytes).decode('utf-8')}"
+        else:
+            raise HTTPException(status_code=500, detail={"message": "Nie udało się zapisać szkicu w chmurze."})
+
+    now_utc = datetime.now(timezone.utc)
+    now_local_str = datetime.now().strftime("%d.%m.%Y %H:%M")
+    clean_caption = strip_decorative_emojis(caption or "").strip() or f"Szkic ({now_local_str})"
+
+    original_content = note.get("content") or ""
+    note_ref = get_notes_ref(db, uid).document(note_id)
+    rev_ref = note_ref.collection("revisions").document()
+    rev_ref.set({
+        "content": original_content,
+        "raw_transcript": note.get("raw_transcript"),
+        "events": note.get("events") or [],
+        "suggested_assignees": note.get("suggested_assignees") or [],
+        "created_at": now_utc,
+        "reason": "before_sketch_append",
+        "subnote_title": clean_caption,
+    })
+
+    sketch_block = f"### {clean_caption}\n\n![{clean_caption}]({cloud_url})"
+    final_content = (
+        f"{original_content.rstrip()}\n\n---\n\n{sketch_block}"
+        if original_content.strip()
+        else sketch_block
+    )
+
+    existing_photos = list(note.get("captured_photos") or [])
+    existing_photos.append({"url": cloud_url, "caption": clean_caption})
+
+    note_ref.update({
+        "content": final_content,
+        "captured_photos": existing_photos,
+        "updated_at": now_utc,
+    })
+    updated_note = get_note(db, uid, note_id)
+    return {"note": updated_note, "revision_id": rev_ref.id, "sketch_url": cloud_url}
+
+
 @router.post("/{note_id}/voice-supplement/analyze")
 async def analyze_note_voice_supplement(
     note_id: str,
     file: Optional[UploadFile] = File(default=None),
+    sketch_file: Optional[UploadFile] = File(default=None),
     extra_text: str = Form(default=""),
     user: dict = Depends(verify_token),
     db = Depends(get_db),
 ):
     """
-    Transkrybuje i analizuje głosową subnotatkę w kontekście istniejącej notatki.
-    NIE MODYFIKUJE notatki w bazie — zwraca wyłącznie podgląd i raport integralności
-    przed świadomym zatwierdzeniem przez użytkownika.
+    Transkrybuje i analizuje głosową subnotatkę (oraz opcjonalny szkic odręczny) w kontekście
+    istniejącej notatki. NIE MODYFIKUJE notatki w bazie — zwraca wyłącznie podgląd i raport
+    integralności przed świadomym zatwierdzeniem przez użytkownika.
     """
     uid = user["uid"]
     note = get_note(db, uid, note_id)
@@ -1278,10 +1351,26 @@ async def analyze_note_voice_supplement(
             enforce_media_limits(db, user, file_bytes, "audio")
             mime_type = file.content_type or "audio/webm"
 
-    if not file_bytes and not (extra_text or "").strip():
+    sketch_bytes = None
+    sketch_mime = "image/png"
+    sketch_url = None
+    if sketch_file is not None:
+        sketch_bytes = await sketch_file.read()
+        if sketch_bytes:
+            enforce_media_limits(db, user, sketch_bytes, "photo")
+            sketch_mime = (sketch_file.content_type or "image/png").split(";")[0].strip() or "image/png"
+            ext = "png" if "png" in sketch_mime else "webp" if "webp" in sketch_mime else "jpg"
+            sketch_filename = f"sketch_{note_id}_{uuid.uuid4().hex[:8]}.{ext}"
+            cloud_url, clean_mime = upload_photo_to_cloud_sync(sketch_bytes, sketch_filename, sketch_mime)
+            if cloud_url:
+                sketch_url = cloud_url
+            elif len(sketch_bytes) <= 450 * 1024:
+                sketch_url = f"data:{clean_mime};base64,{base64.b64encode(sketch_bytes).decode('utf-8')}"
+
+    if not file_bytes and not sketch_bytes and not (extra_text or "").strip():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail={"message": "Nagraj głosówkę lub wpisz treść subnotatki do analizy."},
+            detail={"message": "Nagraj głosówkę, naszkicuj coś na płótnie lub wpisz treść subnotatki."},
         )
 
     enforce_ai_quota(db, user, category="llm", feature="voice_supplement")
@@ -1296,15 +1385,18 @@ async def analyze_note_voice_supplement(
             file_bytes=file_bytes,
             mime_type=mime_type,
             extra_text=extra_text,
+            sketch_bytes=sketch_bytes,
+            sketch_mime=sketch_mime,
             user_timezone=user_tz,
         )
+        result["sketch_url"] = sketch_url
         return result
     except ValueError as ve:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail={"message": str(ve)})
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail={"message": f"Nie udało się przeanalizować subnotatki głosowej: {str(e)}"},
+            detail={"message": f"Nie udało się przeanalizować subnotatki: {str(e)}"},
         )
 
 
@@ -1347,18 +1439,26 @@ def apply_note_voice_supplement(
 
     now_utc = datetime.now(timezone.utc)
     now_local_str = datetime.now().strftime("%d.%m.%Y %H:%M")
+    clean_sketch_url = (req.sketch_url or "").strip() or None
+    clean_title = strip_decorative_emojis(req.subnote_title or "").strip()
+    sketch_alt = clean_title or f"Szkic ({now_local_str})"
 
     if mode == "append":
         clean_append = strip_decorative_emojis(req.append_markdown or "").strip()
-        if not clean_append:
+        if not clean_append and not clean_sketch_url:
             raise HTTPException(status_code=400, detail={"message": "Treść uzupełnienia nie może być pusta."})
-        clean_title = strip_decorative_emojis(req.subnote_title or "").strip()
         title_suffix = f" — {clean_title}" if clean_title and clean_title.lower() != "uzupełnienie głosowe" else ""
-        header = f"### Uzupełnienie głosowe ({now_local_str}){title_suffix}"
+        header = f"### Uzupełnienie ({now_local_str}){title_suffix}"
+        parts = [header]
+        if clean_append:
+            parts.append(clean_append)
+        if clean_sketch_url and clean_sketch_url not in clean_append:
+            parts.append(f"![Szkic: {sketch_alt}]({clean_sketch_url})")
+        section_body = "\n\n".join(parts)
         if original_content.strip():
-            final_content = f"{original_content.rstrip()}\n\n---\n\n{header}\n\n{clean_append}"
+            final_content = f"{original_content.rstrip()}\n\n---\n\n{section_body}"
         else:
-            final_content = f"{header}\n\n{clean_append}"
+            final_content = section_body
     else:
         if not req.explicit_consent:
             raise HTTPException(
@@ -1383,6 +1483,8 @@ def apply_note_voice_supplement(
                 },
             )
         final_content = proposed_merged
+        if clean_sketch_url and clean_sketch_url not in final_content:
+            final_content = f"{final_content.rstrip()}\n\n![Szkic: {sketch_alt}]({clean_sketch_url})"
 
     # 1. Zapisz pełną kopię bezpieczeństwa (snapshot) sprzed uzupełnienia w subkolekcji `revisions`
     note_ref = get_notes_ref(db, uid).document(note_id)
@@ -1425,7 +1527,7 @@ def apply_note_voice_supplement(
         if isinstance(person, str) and person.strip() and person.strip() not in existing_assignees:
             existing_assignees.append(person.strip())
 
-    # 4. Zapisz zaktualizowaną notatkę
+    # 4. Zapisz zaktualizowaną notatkę (+ dopisz szkic do captured_photos jeśli istnieje)
     update_payload = {
         "content": final_content,
         "updated_at": now_utc,
@@ -1434,6 +1536,11 @@ def apply_note_voice_supplement(
     }
     if merged_transcript is not None:
         update_payload["raw_transcript"] = merged_transcript
+    if clean_sketch_url:
+        existing_photos = list(note.get("captured_photos") or [])
+        if not any(isinstance(p, dict) and p.get("url") == clean_sketch_url for p in existing_photos):
+            existing_photos.append({"url": clean_sketch_url, "caption": f"Szkic: {sketch_alt}"})
+        update_payload["captured_photos"] = existing_photos
 
     note_ref.update(update_payload)
     updated_note = get_note(db, uid, note_id)

@@ -18,6 +18,7 @@ import {
   Layers,
   FileText,
   Pencil,
+  PenTool,
 } from "lucide-react";
 import {
   analyzeVoiceSupplement,
@@ -26,11 +27,14 @@ import {
   type VoiceSupplementAnalysisResponse,
 } from "../services/api";
 import { MarkdownRenderer } from "./MarkdownRenderer";
+import { SketchPad, type SketchPadHandle } from "./SketchPad";
 
 interface VoiceSupplementModalProps {
   note: Note;
   onClose: () => void;
   onApplied: (updatedNote: Note, revisionId: string, mode: "append" | "merge") => void;
+  initialSketchBlob?: Blob | null;
+  initialExtraText?: string;
 }
 
 type Step = "record" | "analyzing" | "preview";
@@ -46,6 +50,8 @@ export const VoiceSupplementModal: React.FC<VoiceSupplementModalProps> = ({
   note,
   onClose,
   onApplied,
+  initialSketchBlob = null,
+  initialExtraText = "",
 }) => {
   const [step, setStep] = useState<Step>("record");
   const [recordState, setRecordState] = useState<RecordState>("idle");
@@ -54,8 +60,16 @@ export const VoiceSupplementModal: React.FC<VoiceSupplementModalProps> = ({
   const [recordedBlob, setRecordedBlob] = useState<Blob | null>(null);
   const [recordedAudioUrl, setRecordedAudioUrl] = useState<string | null>(null);
   const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
-  const [extraText, setExtraText] = useState("");
+  const [extraText, setExtraText] = useState(initialExtraText);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const [showSketchPad, setShowSketchPad] = useState(false);
+  const [hasSketchDrawing, setHasSketchDrawing] = useState(false);
+  const [attachedSketchBlob, setAttachedSketchBlob] = useState<Blob | null>(initialSketchBlob);
+  const [attachedSketchPreviewUrl, setAttachedSketchPreviewUrl] = useState<string | null>(() =>
+    initialSketchBlob ? URL.createObjectURL(initialSketchBlob) : null
+  );
+  const sketchPadRef = useRef<SketchPadHandle>(null);
 
   const [analysis, setAnalysis] = useState<VoiceSupplementAnalysisResponse | null>(null);
   const [mode, setMode] = useState<"append" | "merge">("append");
@@ -99,6 +113,9 @@ export const VoiceSupplementModal: React.FC<VoiceSupplementModalProps> = ({
       stopMediaResources();
       if (recordedAudioUrl) {
         URL.revokeObjectURL(recordedAudioUrl);
+      }
+      if (attachedSketchPreviewUrl) {
+        URL.revokeObjectURL(attachedSketchPreviewUrl);
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -221,8 +238,16 @@ export const VoiceSupplementModal: React.FC<VoiceSupplementModalProps> = ({
     }
   };
 
+  const getActiveSketchBlob = async (): Promise<Blob | null> => {
+    if (sketchPadRef.current && !sketchPadRef.current.isEmpty()) {
+      return await sketchPadRef.current.exportPngBlob();
+    }
+    return attachedSketchBlob;
+  };
+
   const handleStopAndAnalyze = async () => {
     const rec = mediaRecorderRef.current;
+    const sketchBlob = await getActiveSketchBlob();
     if (rec && (rec.state === "recording" || rec.state === "paused")) {
       setErrorMsg(null);
       const blobPromise = new Promise<Blob>((resolve) => {
@@ -235,17 +260,17 @@ export const VoiceSupplementModal: React.FC<VoiceSupplementModalProps> = ({
       });
       rec.stop();
       const blob = await blobPromise;
-      if (blob.size === 0 && !extraText.trim()) {
+      if (blob.size === 0 && !extraText.trim() && !sketchBlob) {
         setRecordState("idle");
-        setErrorMsg("Nagranie jest puste. Spróbuj nagrać ponownie.");
+        setErrorMsg("Nagranie jest puste. Spróbuj nagrać ponownie lub narysuj szkic.");
         return;
       }
       setRecordedBlob(blob);
       setRecordedAudioUrl(URL.createObjectURL(blob));
       setRecordState("ready");
-      await runAnalyze(blob, extraText);
+      await runAnalyze(blob.size > 0 ? blob : null, extraText, sketchBlob);
     } else {
-      await runAnalyze(recordedBlob, extraText);
+      await runAnalyze(recordedBlob, extraText, sketchBlob);
     }
   };
 
@@ -281,15 +306,16 @@ export const VoiceSupplementModal: React.FC<VoiceSupplementModalProps> = ({
     setStep("record");
   };
 
-  const runAnalyze = async (blob: Blob | null, text: string) => {
-    if (!blob && !text.trim()) {
-      setErrorMsg("Nagraj głosówkę, wgraj plik audio lub wpisz treść subnotatki.");
+  const runAnalyze = async (blob: Blob | null, text: string, sketchBlob: Blob | null = null) => {
+    const resolvedSketch = sketchBlob ?? (await getActiveSketchBlob());
+    if (!blob && !text.trim() && !resolvedSketch) {
+      setErrorMsg("Nagraj głosówkę, naszkicuj coś na płótnie lub wpisz treść subnotatki.");
       return;
     }
     setErrorMsg(null);
     setStep("analyzing");
     try {
-      const res = await analyzeVoiceSupplement(note.id, blob, text);
+      const res = await analyzeVoiceSupplement(note.id, blob, text, resolvedSketch);
       setAnalysis(res);
       setEditedAppendMd(res.append_markdown);
       setMode("append");
@@ -300,7 +326,7 @@ export const VoiceSupplementModal: React.FC<VoiceSupplementModalProps> = ({
     } catch (err) {
       setStep("record");
       setErrorMsg(
-        err instanceof Error ? err.message : "Nie udało się przeanalizować subnotatki głosowej."
+        err instanceof Error ? err.message : "Nie udało się przeanalizować subnotatki."
       );
     }
   };
@@ -323,6 +349,7 @@ export const VoiceSupplementModal: React.FC<VoiceSupplementModalProps> = ({
         append_markdown: editedAppendMd.trim() || analysis.append_markdown,
         merged_markdown: mode === "merge" ? analysis.merged_markdown : undefined,
         raw_transcript: analysis.raw_transcript,
+        sketch_url: analysis.sketch_url ?? null,
         events: analysis.events,
         suggested_assignees: analysis.suggested_assignees,
         explicit_consent: mode === "merge" ? mergeConsent : true,
@@ -359,7 +386,9 @@ export const VoiceSupplementModal: React.FC<VoiceSupplementModalProps> = ({
       }}
     >
       <div
-        className="w-full max-w-3xl max-h-[90vh] flex flex-col rounded-3xl bg-ws-surface-lowest dark:bg-[#191B20] border border-ws-outline-variant/85 dark:border-neutral-800 shadow-2xl overflow-hidden"
+        className={`w-full ${
+          showSketchPad && step === "record" ? "max-w-4xl" : "max-w-3xl"
+        } max-h-[92vh] flex flex-col rounded-3xl bg-ws-surface-lowest dark:bg-[#191B20] border border-ws-outline-variant/85 dark:border-neutral-800 shadow-2xl overflow-hidden transition-[max-width] duration-200`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -559,6 +588,71 @@ export const VoiceSupplementModal: React.FC<VoiceSupplementModalProps> = ({
                 {recordedAudioUrl && recordState === "ready" && (
                   <audio controls src={recordedAudioUrl} className="w-full max-w-md h-9 mt-1" />
                 )}
+
+                {/* Toggle live sketchpad during recording */}
+                <div className="pt-1 flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowSketchPad((v) => !v)}
+                    className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
+                      showSketchPad || hasSketchDrawing
+                        ? "bg-ws-primary-container/70 dark:bg-[#005BBF]/25 border-ws-primary/40 text-ws-primary dark:text-blue-200"
+                        : "bg-ws-surface-lowest dark:bg-neutral-900 border-ws-outline-variant dark:border-neutral-700 text-ws-on-surface-variant dark:text-neutral-300 hover:text-ws-on-surface hover:bg-ws-surface-container dark:hover:bg-neutral-800"
+                    }`}
+                  >
+                    <PenTool className="w-3.5 h-3.5 stroke-[1.75]" />
+                    <span>
+                      {showSketchPad
+                        ? "Ukryj szkicownik (szkic zostanie zachowany)"
+                        : hasSketchDrawing
+                          ? "Edytuj szkic (gotowy do analizy AI)"
+                          : "Szkicuj podczas mówienia"}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Pre-attached sketch from standalone NoteSketchModal */}
+              {attachedSketchPreviewUrl && !hasSketchDrawing && (
+                <div className="rounded-2xl border border-ws-outline-variant/80 dark:border-neutral-800 bg-ws-surface-low/60 dark:bg-neutral-900/40 p-3.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ws-on-surface dark:text-neutral-200">
+                      <PenTool className="w-3.5 h-3.5 stroke-[1.75]" />
+                      <span>Załączony szkic (AI przeanalizuje go razem z Twoim głosem)</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        URL.revokeObjectURL(attachedSketchPreviewUrl);
+                        setAttachedSketchPreviewUrl(null);
+                        setAttachedSketchBlob(null);
+                      }}
+                      className="text-xs text-ws-on-surface-variant hover:text-rose-600 cursor-pointer"
+                    >
+                      Usuń szkic
+                    </button>
+                  </div>
+                  <img
+                    src={attachedSketchPreviewUrl}
+                    alt="Załączony szkic"
+                    className="max-h-48 rounded-xl border border-ws-outline-variant/70 bg-white object-contain"
+                  />
+                </div>
+              )}
+
+              {/* Live SketchPad (kept mounted while hidden so strokes are never lost during recording) */}
+              <div className={showSketchPad ? "space-y-1.5" : "hidden"}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-ws-on-surface-variant dark:text-neutral-400">
+                    Szkicownik na żywo — możesz rysować w trakcie nagrywania głosu; AI odczyta oba naraz
+                  </span>
+                </div>
+                <SketchPad
+                  ref={sketchPadRef}
+                  height={280}
+                  compact
+                  onHasDrawingChange={setHasSketchDrawing}
+                />
               </div>
 
               {/* Optional text supplement / hint */}
@@ -710,11 +804,25 @@ export const VoiceSupplementModal: React.FC<VoiceSupplementModalProps> = ({
                         className="w-full rounded-xl bg-ws-surface-low dark:bg-neutral-900 border border-ws-outline-variant dark:border-neutral-700 p-3 text-sm text-ws-on-surface dark:text-neutral-100 outline-none focus:border-ws-primary"
                       />
                     ) : (
-                      <MarkdownRenderer
-                        variant="document"
-                        content={editedAppendMd}
-                        groupCompletedItems={false}
-                      />
+                      <div className="space-y-4">
+                        <MarkdownRenderer
+                          variant="document"
+                          content={editedAppendMd}
+                          groupCompletedItems={false}
+                        />
+                        {analysis.sketch_url && (
+                          <figure className="pt-2">
+                            <img
+                              src={analysis.sketch_url}
+                              alt={`Szkic: ${analysis.subnote_title}`}
+                              className="max-h-64 rounded-xl border border-ws-outline-variant/80 bg-white object-contain"
+                            />
+                            <figcaption className="mt-1 text-xs text-ws-on-surface-variant">
+                              Szkic: {analysis.subnote_title}
+                            </figcaption>
+                          </figure>
+                        )}
+                      </div>
                     )}
                   </div>
                 </div>
@@ -788,12 +896,24 @@ export const VoiceSupplementModal: React.FC<VoiceSupplementModalProps> = ({
                     <div className="px-4 py-2 bg-ws-surface-low dark:bg-neutral-900/70 border-b border-ws-outline-variant/70 dark:border-neutral-800 text-xs font-medium text-ws-on-surface-variant dark:text-neutral-300">
                       Podgląd scalonej notatki przed zapisem
                     </div>
-                    <div className="p-4 sm:p-5 max-h-[260px] overflow-y-auto">
+                    <div className="p-4 sm:p-5 max-h-[260px] overflow-y-auto space-y-4">
                       <MarkdownRenderer
                         variant="document"
                         content={analysis.merged_markdown}
                         groupCompletedItems={false}
                       />
+                      {analysis.sketch_url && !analysis.merged_markdown.includes(analysis.sketch_url) && (
+                        <figure className="pt-2">
+                          <img
+                            src={analysis.sketch_url}
+                            alt={`Szkic: ${analysis.subnote_title}`}
+                            className="max-h-56 rounded-xl border border-ws-outline-variant/80 bg-white object-contain"
+                          />
+                          <figcaption className="mt-1 text-xs text-ws-on-surface-variant">
+                            Szkic: {analysis.subnote_title}
+                          </figcaption>
+                        </figure>
+                      )}
                     </div>
                   </div>
 
@@ -864,7 +984,9 @@ export const VoiceSupplementModal: React.FC<VoiceSupplementModalProps> = ({
               Anuluj
             </button>
 
-            {step === "record" && (recordedBlob || extraText.trim().length > 0) && recordState !== "recording" && (
+            {step === "record" &&
+              (recordedBlob || extraText.trim().length > 0 || hasSketchDrawing || Boolean(attachedSketchBlob)) &&
+              recordState !== "recording" && (
               <button
                 type="button"
                 onClick={() => runAnalyze(recordedBlob, extraText)}

@@ -998,11 +998,13 @@ def analyze_voice_supplement(
     file_bytes: bytes = None,
     mime_type: str = None,
     extra_text: str = "",
+    sketch_bytes: bytes = None,
+    sketch_mime: str = "image/png",
     user_timezone: str = "Europe/Warsaw",
     team_members: list = None,
 ) -> dict:
     """
-    Transkrybuje nagranie głosowe (i/lub dodatkowy tekst) oraz analizuje je przez Gemini
+    Transkrybuje nagranie głosowe (i/lub dodatkowy tekst oraz szkic odręczny) i analizuje je przez Gemini
     w kontekście istniejącej notatki, ZWRACAJĄC WYŁĄCZNIE PROPOZYCJĘ (bez zapisu do bazy)
     wraz z twardą walidacją integralności 100% oryginalnych linii.
     """
@@ -1023,26 +1025,32 @@ def analyze_voice_supplement(
                 os.remove(temp_path)
 
     extra_clean = (extra_text or "").strip()
+    has_sketch = bool(sketch_bytes)
     combined_input_parts = []
     if raw_transcript:
         combined_input_parts.append(f"[TRANSKRYPCJA GŁOSOWA SUBNOTATKI]:\n{raw_transcript}")
     if extra_clean:
         combined_input_parts.append(f"[DODATKOWY TEKST UŻYTKOWNIKA]:\n{extra_clean}")
+    if has_sketch:
+        combined_input_parts.append(
+            "[ZAŁĄCZONY SZKIC ODRĘCZNY]: Użytkownik naszkicował załączony obraz (rysunek/schemat/notatkę odręczną). "
+            "Przeanalizuj dokładnie wszystkie elementy, napisy, strzałki i układ na szkicu oraz połącz je z wypowiedzią głosową."
+        )
 
     combined_input = "\n\n".join(combined_input_parts).strip()
     if not combined_input:
-        raise ValueError("Nie rozpoznano mowy w nagraniu i nie podano tekstu uzupełnienia.")
+        raise ValueError("Nie rozpoznano mowy w nagraniu, nie załączono szkicu i nie podano tekstu uzupełnienia.")
 
     base_hash = compute_content_hash(existing_content)
 
     if not get_candidate_gemini_keys():
-        fallback_append = strip_decorative_emojis(raw_transcript or extra_clean)
+        fallback_append = strip_decorative_emojis(raw_transcript or extra_clean or "Dodano odręczny szkic.")
         fallback_merged = f"{(existing_content or '').rstrip()}\n\n### Uzupełnienie\n\n{fallback_append}".strip()
         return {
             "base_content_hash": base_hash,
             "raw_transcript": raw_transcript or extra_clean,
-            "subnote_title": "Uzupełnienie głosowe (Demo)",
-            "summary": "Dodano transkrypcję uzupełnienia (tryb bez klucza AI).",
+            "subnote_title": "Szkic i uzupełnienie (Demo)" if has_sketch else "Uzupełnienie głosowe (Demo)",
+            "summary": "Dodano transkrypcję/szkic uzupełnienia (tryb bez klucza AI).",
             "append_markdown": fallback_append,
             "merged_markdown": fallback_merged,
             "suggested_assignees": [],
@@ -1058,17 +1066,27 @@ def analyze_voice_supplement(
             "Jeśli padają ich imiona, zwróć ich dokładny adres w suggested_assignees.\n"
         )
 
-    user_message = (
+    user_text_message = (
         f"[TYTUŁ ISTNIEJĄCEJ NOTATKI]: {existing_title or '(brak tytułu)'}\n\n"
         f"[ISTNIEJĄCA TREŚĆ NOTATKI — NIENARUSZALNA, SKOPIUJ 1:1 W merged_markdown]:\n"
         f"<<<ORIGINAL_START>>>\n{existing_content or ''}\n<<<ORIGINAL_END>>>\n\n"
         f"{combined_input}"
     )
 
+    if has_sketch:
+        clean_sketch_mime = (sketch_mime or "image/png").split(";")[0].strip() or "image/png"
+        sketch_b64 = base64.b64encode(sketch_bytes).decode("utf-8")
+        user_payload = [
+            {"type": "text", "text": user_text_message},
+            {"type": "image_url", "image_url": {"url": f"data:{clean_sketch_mime};base64,{sketch_b64}"}},
+        ]
+    else:
+        user_payload = user_text_message
+
     response_text = _call_gemini_chat(
         messages=[
             {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_message},
+            {"role": "user", "content": user_payload},
         ],
         temperature=0.2,
         max_tokens=4096,

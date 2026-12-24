@@ -44,6 +44,7 @@ import {
   Image as ImageIcon,
   ShieldCheck,
   RotateCcw,
+  PenTool,
 } from "lucide-react";
 import {
   MarkdownRenderer,
@@ -56,6 +57,9 @@ const RichMarkdownEditor = lazy(() =>
 );
 const VoiceSupplementModal = lazy(() =>
   import("./VoiceSupplementModal").then((m) => ({ default: m.VoiceSupplementModal }))
+);
+const NoteSketchModal = lazy(() =>
+  import("./SketchPad").then((m) => ({ default: m.NoteSketchModal }))
 );
 import { NoteAIChatModal } from "./NoteAIChatModal";
 import { HandoffModal } from "./HandoffModal";
@@ -251,6 +255,11 @@ export const NoteModal: React.FC<NoteModalProps> = ({
   const [titleDraft, setTitleDraft] = useState(note.title || "");
   const [showAiChat, setShowAiChat] = useState(false);
   const [showVoiceSupplement, setShowVoiceSupplement] = useState(false);
+  const [showSketchModal, setShowSketchModal] = useState(false);
+  const [pendingVoiceSketch, setPendingVoiceSketch] = useState<{
+    blob: Blob;
+    caption: string;
+  } | null>(null);
   const [lastSupplementRevision, setLastSupplementRevision] = useState<{
     revisionId: string;
     mode: "append" | "merge";
@@ -951,7 +960,14 @@ export const NoteModal: React.FC<NoteModalProps> = ({
         return;
       }
 
-      if (showEmailModal || showAiChat || showVoiceSupplement || isHandoffOpen || isAgentOSModalOpen) {
+      if (
+        showEmailModal ||
+        showAiChat ||
+        showVoiceSupplement ||
+        showSketchModal ||
+        isHandoffOpen ||
+        isAgentOSModalOpen
+      ) {
         return;
       }
 
@@ -982,6 +998,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
     showEmailModal,
     showAiChat,
     showVoiceSupplement,
+    showSketchModal,
     isHandoffOpen,
     isAgentOSModalOpen,
   ]);
@@ -1179,10 +1196,23 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                     setShowVoiceSupplement(true);
                   }}
                   className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-2 rounded-full bg-ws-surface-lowest dark:bg-neutral-900 border border-ws-outline-variant dark:border-neutral-700 text-xs sm:text-sm font-medium text-ws-on-surface dark:text-neutral-100 hover:bg-ws-surface-low dark:hover:bg-neutral-800 transition-colors cursor-pointer"
-                  title="Dodaj subnotatkę głosową z analizą AI (z ochroną istniejącej treści)"
+                  title="Dodaj subnotatkę głosową z analizą AI (możesz też szkicować w trakcie mówienia)"
                 >
                   <Mic className="w-3.5 h-3.5 stroke-[1.75]" />
                   <span className="hidden md:inline">Uzupełnij głosowo</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab("document");
+                    setShowSketchModal(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-2 rounded-full bg-ws-surface-lowest dark:bg-neutral-900 border border-ws-outline-variant dark:border-neutral-700 text-xs sm:text-sm font-medium text-ws-on-surface dark:text-neutral-100 hover:bg-ws-surface-low dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+                  title="Naszkicuj rysunek / schemat i dopisz do notatki"
+                >
+                  <PenTool className="w-3.5 h-3.5 stroke-[1.75]" />
+                  <span className="hidden lg:inline">Szkic</span>
                 </button>
 
                 <button
@@ -1989,7 +2019,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                       activeMediaUrl={activeViewerMedia?.url || null}
                     />
 
-                    <div className="mt-8 pt-5 border-t border-ws-outline-variant/50 dark:border-neutral-800/80 flex items-center justify-start">
+                    <div className="mt-8 pt-5 border-t border-ws-outline-variant/50 dark:border-neutral-800/80 flex flex-wrap items-center gap-2.5">
                       <button
                         type="button"
                         onClick={() => setShowVoiceSupplement(true)}
@@ -1997,6 +2027,15 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                       >
                         <Mic className="w-4 h-4 stroke-[1.75]" />
                         <span>Dodaj subnotatkę głosową (AI)</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setShowSketchModal(true)}
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-ws-surface-low dark:bg-neutral-900 border border-ws-outline-variant/80 dark:border-neutral-700 text-xs sm:text-sm font-medium text-ws-on-surface-variant dark:text-neutral-300 hover:text-ws-on-surface dark:hover:text-white hover:border-ws-primary/50 hover:bg-ws-surface-container/60 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+                      >
+                        <PenTool className="w-4 h-4 stroke-[1.75]" />
+                        <span>Dodaj szkic</span>
                       </button>
                     </div>
                   </>
@@ -3017,13 +3056,43 @@ export const NoteModal: React.FC<NoteModalProps> = ({
         </div>
       )}
 
+      {showSketchModal && (
+        <Suspense fallback={null}>
+          <NoteSketchModal
+            note={{ ...note, content: editContent }}
+            onClose={() => setShowSketchModal(false)}
+            onSaved={(updatedNote, revisionId) => {
+              setShowSketchModal(false);
+              setEditContent(updatedNote.content);
+              setLastSupplementRevision({ revisionId, mode: "append" });
+              if (onNoteUpdated) {
+                onNoteUpdated(updatedNote);
+              } else {
+                handleNoteContentChange(updatedNote.id, updatedNote.content);
+              }
+            }}
+            onSendToAiSupplement={(sketchBlob, caption) => {
+              setShowSketchModal(false);
+              setPendingVoiceSketch({ blob: sketchBlob, caption });
+              setShowVoiceSupplement(true);
+            }}
+          />
+        </Suspense>
+      )}
+
       {showVoiceSupplement && (
         <Suspense fallback={null}>
           <VoiceSupplementModal
             note={{ ...note, content: editContent }}
-            onClose={() => setShowVoiceSupplement(false)}
+            initialSketchBlob={pendingVoiceSketch?.blob ?? null}
+            initialExtraText={pendingVoiceSketch?.caption ?? ""}
+            onClose={() => {
+              setShowVoiceSupplement(false);
+              setPendingVoiceSketch(null);
+            }}
             onApplied={(updatedNote, revisionId, appliedMode) => {
               setShowVoiceSupplement(false);
+              setPendingVoiceSketch(null);
               setEditContent(updatedNote.content);
               setLastSupplementRevision({ revisionId, mode: appliedMode });
               if (onNoteUpdated) {

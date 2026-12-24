@@ -2126,6 +2126,7 @@ export interface VoiceSupplementAnalysisResponse {
   summary: string;
   append_markdown: string;
   merged_markdown: string;
+  sketch_url?: string | null;
   suggested_assignees: string[];
   events: NoteEvent[];
   integrity: VoiceSupplementIntegrityReport;
@@ -2139,6 +2140,7 @@ export interface VoiceSupplementApplyPayload {
   append_markdown: string;
   merged_markdown?: string;
   raw_transcript?: string;
+  sketch_url?: string | null;
   events?: NoteEvent[];
   suggested_assignees?: string[];
   explicit_consent: boolean;
@@ -2154,7 +2156,8 @@ export interface VoiceSupplementApplyResponse {
 export async function analyzeVoiceSupplement(
   noteId: string,
   audioBlob: Blob | null,
-  extraText = ""
+  extraText = "",
+  sketchBlob: Blob | null = null
 ): Promise<VoiceSupplementAnalysisResponse> {
   const headers = await getAuthHeaders(true);
   const formData = new FormData();
@@ -2167,6 +2170,9 @@ export async function analyzeVoiceSupplement(
           ? "ogg"
           : "webm";
     formData.append("file", audioBlob, `subnote_${Date.now()}.${ext}`);
+  }
+  if (sketchBlob) {
+    formData.append("sketch_file", sketchBlob, `sketch_${Date.now()}.png`);
   }
   if (extraText.trim()) {
     formData.append("extra_text", extraText.trim());
@@ -2210,6 +2216,37 @@ export async function applyVoiceSupplement(
       errBody?.detail?.message ||
       (typeof errBody?.detail === "string" ? errBody.detail : null) ||
       `Nie udało się zapisać uzupełnienia (${response.status})`;
+    throw new Error(msg);
+  }
+  return response.json();
+}
+
+export async function appendNoteSketch(
+  noteId: string,
+  sketchBlob: Blob,
+  caption = ""
+): Promise<{ note: Note; revision_id: string; sketch_url: string }> {
+  const headers = await getAuthHeaders(true);
+  const formData = new FormData();
+  formData.append("file", sketchBlob, `sketch_${Date.now()}.png`);
+  if (caption.trim()) {
+    formData.append("caption", caption.trim());
+  }
+
+  const response = await fetch(
+    `${API_URL}/api/v1/notes/${encodeURIComponent(noteId)}/sketch`,
+    {
+      method: "POST",
+      headers,
+      body: formData,
+    }
+  );
+  if (!response.ok) {
+    const errBody = await response.json().catch(() => null);
+    const msg =
+      errBody?.detail?.message ||
+      (typeof errBody?.detail === "string" ? errBody.detail : null) ||
+      `Nie udało się zapisać szkicu (${response.status})`;
     throw new Error(msg);
   }
   return response.json();
