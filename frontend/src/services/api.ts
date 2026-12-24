@@ -2252,6 +2252,69 @@ export async function appendNoteSketch(
   return response.json();
 }
 
+export interface EditableDiagramElement {
+  id: string;
+  type: "rect" | "ellipse" | "arrow" | "line" | "text" | "freehand";
+  x: number;
+  y: number;
+  w?: number;
+  h?: number;
+  x2?: number;
+  y2?: number;
+  points?: Array<{ x: number; y: number }>;
+  label?: string;
+  stroke?: string;
+  fill?: string;
+  strokeWidth?: number;
+  fontSize?: number;
+  dashed?: boolean;
+}
+
+export interface EditableDiagramScene {
+  width: number;
+  height: number;
+  title: string;
+  summary: string;
+  elements: EditableDiagramElement[];
+}
+
+export async function refineSketchWithAi(
+  noteId: string,
+  sketchBlob: Blob | null,
+  instruction = "",
+  existingScene: EditableDiagramScene | null = null
+): Promise<EditableDiagramScene> {
+  const headers = await getAuthHeaders(true);
+  const formData = new FormData();
+  if (sketchBlob) {
+    formData.append("file", sketchBlob, `sketch_${Date.now()}.png`);
+  }
+  if (instruction.trim()) {
+    formData.append("instruction", instruction.trim());
+  }
+  if (existingScene) {
+    formData.append("existing_scene_json", JSON.stringify(existingScene));
+  }
+
+  const response = await fetch(
+    `${API_URL}/api/v1/notes/${encodeURIComponent(noteId)}/sketch/ai-refine`,
+    {
+      method: "POST",
+      headers,
+      body: formData,
+    }
+  );
+  if (!response.ok) {
+    const errBody = await response.json().catch(() => null);
+    const msg =
+      errBody?.detail?.message ||
+      (typeof errBody?.detail === "string" ? errBody.detail : null) ||
+      `Nie udało się wygenerować wersji AI szkicu (${response.status})`;
+    throw new Error(msg);
+  }
+  return response.json();
+}
+
 export async function restoreNoteRevision(noteId: string, revisionId: string): Promise<Note> {
   const headers = await getAuthHeaders();
   const response = await fetch(

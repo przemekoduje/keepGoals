@@ -1120,3 +1120,234 @@ def analyze_voice_supplement(
         "events": parsed.get("events") if isinstance(parsed.get("events"), list) else [],
         "integrity": integrity,
     }
+
+
+SKETCH_REFINE_SYSTEM_PROMPT = """Jesteś ekspertem projektowania wizualnego, schematów technicznych, rzutów i makiet UI.
+Na podstawie odręcznego szkicu użytkownika (oraz opcjonalnej instrukcji lub aktualnej sceny wektorowej) zaprojektuj CZYSTĄ, UPORZĄDKOWANĄ, w pełni EDYTOWALNĄ wektorową wersję tego rysunku na płótnie o wymiarach 800 x 440 px.
+
+ZASADY PROJEKTOWANIA:
+1. ZAKAZ EMOJI: NIE używaj żadnych emoji ani piktogramów Unicode w żadnym polu (`title`, `summary`, `label`).
+2. Czytelny układ na płótnie 800 x 440 px:
+   - Zachowaj margines min. 28 px od krawędzi (x w 28..772, y w 28..412).
+   - Prostuj i wyrównuj elementy, unikaj nachodzenia na siebie napisów.
+   - Rozpoznaj intencję szkicu (np. schemat blokowy, makieta ekranu aplikacji, rzut pomieszczenia, mapa myśli, rysunek techniczny) i wiernie odwzoruj WSZYSTKIE elementy, relacje, strzałki i napisy z oryginału w estetycznej formie.
+   - Używaj języka polskiego dla etykiet (chyba że na szkicu napisano po angielsku — wtedy zachowaj oryginalny język napisów).
+3. Dozwolone typy elementów (`type`):
+   - `"rect"`: prostokąt / blok / kafelek / pomieszczenie (`x`, `y`, `w`, `h`, opcjonalnie `label`, `stroke`, `fill`, `dashed`).
+   - `"ellipse"`: okrąg / owal (`x`, `y`, `w`, `h`, opcjonalnie `label`, `stroke`, `fill`, `dashed`).
+   - `"arrow"`: strzałka łącząca dwa punkty (`x`, `y`, `x2`, `y2`, opcjonalnie `label`, `stroke`, `dashed`).
+   - `"line"`: linia prosta (`x`, `y`, `x2`, `y2`, opcjonalnie `label`, `stroke`, `dashed`).
+   - `"text"`: samodzielny napis / nagłówek (`x`, `y`, `label`, `fontSize` 12..24, `stroke`).
+4. Spójna, czysta paleta kolorów:
+   - obramowania (`stroke`): `"#191C23"` (grafit), `"#005BBF"` (granat), `"#DC2626"` (czerwień uwagowa), `"#15803D"` (zieleń), `"#D97706"` (bursztyn).
+   - wypełnienia (`fill`): `"#FFFFFF"`, `"#EDF4FF"`, `"#EDF7F0"`, `"#FEF6E0"`, `"#FDEFEF"`, `"#F4F6FA"`, `"transparent"`.
+
+Zwróć odpowiedź WYŁĄCZNIE jako czysty obiekt JSON (bez ```json):
+{
+  "width": 800,
+  "height": 440,
+  "title": "Krótki tytuł schematu (max 6 słów)",
+  "summary": "1 zdanie opisujące uporządkowaną wersję szkicu",
+  "elements": [
+    {
+      "id": "el_1",
+      "type": "rect",
+      "x": 60,
+      "y": 60,
+      "w": 200,
+      "h": 90,
+      "label": "Nazwa elementu",
+      "stroke": "#191C23",
+      "fill": "#EDF4FF",
+      "strokeWidth": 2,
+      "fontSize": 14,
+      "dashed": false
+    }
+  ]
+}
+"""
+
+
+def _normalize_diagram_scene(raw: dict) -> dict:
+    width = 800
+    height = 440
+    allowed_types = {"rect", "ellipse", "arrow", "line", "text", "freehand"}
+
+    def _num(val, default: float, lo: float, hi: float) -> float:
+        try:
+            f = float(val)
+            return round(max(lo, min(hi, f)), 1)
+        except Exception:
+            return default
+
+    elements_out = []
+    raw_elements = raw.get("elements") if isinstance(raw.get("elements"), list) else []
+    for idx, item in enumerate(raw_elements[:80], start=1):
+        if not isinstance(item, dict):
+            continue
+        el_type = str(item.get("type") or "rect").strip().lower()
+        if el_type not in allowed_types:
+            continue
+
+        el_id = str(item.get("id") or f"el_{idx}").strip() or f"el_{idx}"
+        stroke = str(item.get("stroke") or "#191C23").strip() or "#191C23"
+        fill = str(item.get("fill") or ("#FFFFFF" if el_type in ("rect", "ellipse") else "transparent")).strip()
+        label = strip_decorative_emojis(str(item.get("label") or "")).strip()
+        stroke_width = _num(item.get("strokeWidth"), 2, 1, 8)
+        font_size = _num(item.get("fontSize"), 14, 10, 28)
+        dashed = bool(item.get("dashed", False))
+
+        if el_type in ("rect", "ellipse"):
+            w = _num(item.get("w"), 160, 28, width - 20)
+            h = _num(item.get("h"), 80, 24, height - 20)
+            x = _num(item.get("x"), 60, 8, width - w - 8)
+            y = _num(item.get("y"), 60, 8, height - h - 8)
+            elements_out.append({
+                "id": el_id,
+                "type": el_type,
+                "x": x,
+                "y": y,
+                "w": w,
+                "h": h,
+                "label": label,
+                "stroke": stroke,
+                "fill": fill,
+                "strokeWidth": stroke_width,
+                "fontSize": font_size,
+                "dashed": dashed,
+            })
+        elif el_type in ("arrow", "line"):
+            x = _num(item.get("x"), 80, 8, width - 8)
+            y = _num(item.get("y"), 120, 8, height - 8)
+            x2 = _num(item.get("x2"), min(width - 20, x + 120), 8, width - 8)
+            y2 = _num(item.get("y2"), y, 8, height - 8)
+            elements_out.append({
+                "id": el_id,
+                "type": el_type,
+                "x": x,
+                "y": y,
+                "x2": x2,
+                "y2": y2,
+                "label": label,
+                "stroke": stroke,
+                "fill": "transparent",
+                "strokeWidth": stroke_width,
+                "fontSize": min(font_size, 14),
+                "dashed": dashed,
+            })
+        elif el_type == "text":
+            if not label:
+                continue
+            x = _num(item.get("x"), 60, 12, width - 40)
+            y = _num(item.get("y"), 48, 20, height - 16)
+            elements_out.append({
+                "id": el_id,
+                "type": "text",
+                "x": x,
+                "y": y,
+                "label": label,
+                "stroke": stroke,
+                "fill": "transparent",
+                "strokeWidth": 1,
+                "fontSize": font_size,
+                "dashed": False,
+            })
+        elif el_type == "freehand":
+            pts = []
+            for p in (item.get("points") or [])[:400]:
+                if isinstance(p, dict) and "x" in p and "y" in p:
+                    pts.append({"x": _num(p["x"], 0, 0, width), "y": _num(p["y"], 0, 0, height)})
+            if len(pts) >= 2:
+                elements_out.append({
+                    "id": el_id,
+                    "type": "freehand",
+                    "x": pts[0]["x"],
+                    "y": pts[0]["y"],
+                    "points": pts,
+                    "label": "",
+                    "stroke": stroke,
+                    "fill": "transparent",
+                    "strokeWidth": stroke_width,
+                    "fontSize": 14,
+                    "dashed": False,
+                })
+
+    return {
+        "width": width,
+        "height": height,
+        "title": strip_decorative_emojis(str(raw.get("title") or "Wersja AI szkicu")).strip() or "Wersja AI szkicu",
+        "summary": strip_decorative_emojis(str(raw.get("summary") or "Uporządkowana, edytowalna wersja wektorowa szkicu.")).strip(),
+        "elements": elements_out,
+    }
+
+
+def refine_sketch_to_editable_scene(
+    sketch_bytes: bytes = None,
+    sketch_mime: str = "image/png",
+    note_title: str = "",
+    note_content: str = "",
+    user_instruction: str = "",
+    existing_scene: dict = None,
+) -> dict:
+    """
+    Przekształca odręczny szkic (lub aktualną scenę wektorową + polecenie użytkownika)
+    w uporządkowaną, edytowalną na bieżąco scenę wektorową JSON (800x440).
+    """
+    if not sketch_bytes and not existing_scene:
+        raise ValueError("Brak szkicu lub sceny wektorowej do przetworzenia.")
+
+    if not get_candidate_gemini_keys():
+        return _normalize_diagram_scene({
+            "title": "Wersja AI szkicu (Demo)",
+            "summary": "Przykładowy schemat edytowalny (brak klucza GEMINI_API_KEY).",
+            "elements": [
+                {"id": "el_1", "type": "rect", "x": 80, "y": 140, "w": 200, "h": 100, "label": "Element główny", "stroke": "#005BBF", "fill": "#EDF4FF"},
+                {"id": "el_2", "type": "arrow", "x": 280, "y": 190, "x2": 440, "y2": 190, "label": "przepływ", "stroke": "#191C23"},
+                {"id": "el_3", "type": "rect", "x": 440, "y": 140, "w": 220, "h": 100, "label": "Kolejny krok", "stroke": "#191C23", "fill": "#FFFFFF"},
+            ],
+        })
+
+    context_excerpt = (note_content or "").strip()[:1800]
+    text_parts = [f"[KONTEKST NOTATKI — TYTUŁ]: {note_title or '(brak tytułu)'}"]
+    if context_excerpt:
+        text_parts.append(f"[FRAGMENT TREŚCI NOTATKI]:\n{context_excerpt}")
+    if existing_scene:
+        text_parts.append(
+            "[AKTUALNA SCENA WEKTOROWA DO MODYFIKACJI]:\n"
+            + json.dumps(existing_scene, ensure_ascii=False)
+        )
+    if (user_instruction or "").strip():
+        text_parts.append(f"[POLECENIE / WSKAZÓWKA UŻYTKOWNIKA]:\n{user_instruction.strip()}")
+    else:
+        text_parts.append(
+            "[ZADANIE]: Odczytaj załączony odręczny szkic i zaproponuj czystą, symetryczną, "
+            "czytelną i w pełni edytowalną wersję wektorową 800x440 gotową do dalszego dopracowywania."
+        )
+
+    user_text = "\n\n".join(text_parts)
+    if sketch_bytes:
+        clean_mime = (sketch_mime or "image/png").split(";")[0].strip() or "image/png"
+        b64 = base64.b64encode(sketch_bytes).decode("utf-8")
+        user_payload = [
+            {"type": "text", "text": user_text},
+            {"type": "image_url", "image_url": {"url": f"data:{clean_mime};base64,{b64}"}},
+        ]
+    else:
+        user_payload = user_text
+
+    response_text = _call_gemini_chat(
+        messages=[
+            {"role": "system", "content": SKETCH_REFINE_SYSTEM_PROMPT},
+            {"role": "user", "content": user_payload},
+        ],
+        temperature=0.25,
+        max_tokens=4096,
+    ).strip()
+
+    start_idx = response_text.find("{")
+    end_idx = response_text.rfind("}")
+    if start_idx != -1 and end_idx != -1:
+        response_text = response_text[start_idx : end_idx + 1]
+
+    parsed = json.loads(response_text.strip(), strict=False)
+    return _normalize_diagram_scene(parsed)

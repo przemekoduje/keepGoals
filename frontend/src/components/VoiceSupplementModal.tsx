@@ -23,11 +23,14 @@ import {
 import {
   analyzeVoiceSupplement,
   applyVoiceSupplement,
+  refineSketchWithAi,
+  type EditableDiagramScene,
   type Note,
   type VoiceSupplementAnalysisResponse,
 } from "../services/api";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { SketchPad, type SketchPadHandle } from "./SketchPad";
+import { EditableAiDiagram, type EditableAiDiagramHandle } from "./EditableAiDiagram";
 
 interface VoiceSupplementModalProps {
   note: Note;
@@ -65,11 +68,16 @@ export const VoiceSupplementModal: React.FC<VoiceSupplementModalProps> = ({
 
   const [showSketchPad, setShowSketchPad] = useState(false);
   const [hasSketchDrawing, setHasSketchDrawing] = useState(false);
+  const [sketchSubView, setSketchSubView] = useState<"sketch" | "ai">("sketch");
+  const [aiDiagramScene, setAiDiagramScene] = useState<EditableDiagramScene | null>(null);
+  const [aiSceneGenId, setAiSceneGenId] = useState(0);
+  const [isRefiningSketchAi, setIsRefiningSketchAi] = useState(false);
   const [attachedSketchBlob, setAttachedSketchBlob] = useState<Blob | null>(initialSketchBlob);
   const [attachedSketchPreviewUrl, setAttachedSketchPreviewUrl] = useState<string | null>(() =>
     initialSketchBlob ? URL.createObjectURL(initialSketchBlob) : null
   );
   const sketchPadRef = useRef<SketchPadHandle>(null);
+  const aiDiagramRef = useRef<EditableAiDiagramHandle>(null);
 
   const [analysis, setAnalysis] = useState<VoiceSupplementAnalysisResponse | null>(null);
   const [mode, setMode] = useState<"append" | "merge">("append");
@@ -239,10 +247,39 @@ export const VoiceSupplementModal: React.FC<VoiceSupplementModalProps> = ({
   };
 
   const getActiveSketchBlob = async (): Promise<Blob | null> => {
+    if (sketchSubView === "ai" && aiDiagramRef.current) {
+      return await aiDiagramRef.current.exportPngBlob();
+    }
     if (sketchPadRef.current && !sketchPadRef.current.isEmpty()) {
       return await sketchPadRef.current.exportPngBlob();
     }
     return attachedSketchBlob;
+  };
+
+  const handleRefineLiveSketchWithAi = async () => {
+    const rawBlob =
+      (sketchPadRef.current && !sketchPadRef.current.isEmpty()
+        ? await sketchPadRef.current.exportPngBlob()
+        : attachedSketchBlob) ?? null;
+    if (!rawBlob) {
+      setErrorMsg("Narysuj najpierw szkic na płótnie.");
+      return;
+    }
+    setIsRefiningSketchAi(true);
+    setErrorMsg(null);
+    try {
+      const scene = await refineSketchWithAi(note.id, rawBlob, extraText);
+      setAiDiagramScene(scene);
+      setAiSceneGenId((n) => n + 1);
+      setSketchSubView("ai");
+      setShowSketchPad(true);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Nie udało się wygenerować edytowalnej wersji szkicu."
+      );
+    } finally {
+      setIsRefiningSketchAi(false);
+    }
   };
 
   const handleStopAndAnalyze = async () => {
@@ -640,19 +677,78 @@ export const VoiceSupplementModal: React.FC<VoiceSupplementModalProps> = ({
                 </div>
               )}
 
-              {/* Live SketchPad (kept mounted while hidden so strokes are never lost during recording) */}
-              <div className={showSketchPad ? "space-y-1.5" : "hidden"}>
-                <div className="flex items-center justify-between gap-2">
+              {/* Live SketchPad + Editable AI Version (kept mounted while hidden so strokes are never lost during recording) */}
+              <div className={showSketchPad ? "space-y-2.5" : "hidden"}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-medium text-ws-on-surface-variant dark:text-neutral-400">
-                    Szkicownik na żywo — możesz rysować w trakcie nagrywania głosu; AI odczyta oba naraz
+                    {sketchSubView === "ai"
+                      ? "Edytowalna wersja AI — przesuwaj, poprawiaj napisy lub poproś AI o korektę"
+                      : "Szkicownik na żywo — rysuj w trakcie mówienia lub wygeneruj czystą wersję AI"}
                   </span>
+                  <div className="flex items-center gap-2">
+                    {aiDiagramScene && (
+                      <div className="inline-flex items-center rounded-full bg-ws-surface-container dark:bg-neutral-800 p-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setSketchSubView("ai")}
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-medium cursor-pointer ${
+                            sketchSubView === "ai"
+                              ? "bg-white dark:bg-neutral-950 text-ws-on-surface dark:text-white shadow-xs"
+                              : "text-ws-on-surface-variant"
+                          }`}
+                        >
+                          Wersja AI
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSketchSubView("sketch")}
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-medium cursor-pointer ${
+                            sketchSubView === "sketch"
+                              ? "bg-white dark:bg-neutral-950 text-ws-on-surface dark:text-white shadow-xs"
+                              : "text-ws-on-surface-variant"
+                          }`}
+                        >
+                          Odręczny
+                        </button>
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleRefineLiveSketchWithAi}
+                      disabled={(!hasSketchDrawing && !attachedSketchBlob) || isRefiningSketchAi}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-ws-primary-container dark:bg-[#005BBF]/30 text-ws-primary dark:text-blue-200 hover:bg-ws-surface-high disabled:opacity-45 disabled:cursor-not-allowed text-[11px] font-medium transition-colors cursor-pointer"
+                    >
+                      {isRefiningSketchAi ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin stroke-[1.75]" />
+                      ) : (
+                        <Sparkles className="w-3.5 h-3.5 stroke-[1.75]" />
+                      )}
+                      <span>
+                        {isRefiningSketchAi ? "AI porządkuje..." : "Zaproponuj wersję AI (edytowalną)"}
+                      </span>
+                    </button>
+                  </div>
                 </div>
-                <SketchPad
-                  ref={sketchPadRef}
-                  height={280}
-                  compact
-                  onHasDrawingChange={setHasSketchDrawing}
-                />
+
+                <div className={sketchSubView === "sketch" ? "" : "hidden"}>
+                  <SketchPad
+                    ref={sketchPadRef}
+                    height={280}
+                    compact
+                    onHasDrawingChange={setHasSketchDrawing}
+                  />
+                </div>
+
+                {sketchSubView === "ai" && aiDiagramScene && (
+                  <EditableAiDiagram
+                    key={aiSceneGenId}
+                    ref={aiDiagramRef}
+                    noteId={note.id}
+                    initialScene={aiDiagramScene}
+                    onSceneChange={setAiDiagramScene}
+                    compact
+                  />
+                )}
               </div>
 
               {/* Optional text supplement / hint */}

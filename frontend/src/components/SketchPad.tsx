@@ -23,7 +23,13 @@ import {
   Loader2,
   ShieldCheck,
 } from "lucide-react";
-import { appendNoteSketch, type Note } from "../services/api";
+import {
+  appendNoteSketch,
+  refineSketchWithAi,
+  type EditableDiagramScene,
+  type Note,
+} from "../services/api";
+import { EditableAiDiagram, type EditableAiDiagramHandle } from "./EditableAiDiagram";
 
 export type SketchTool = "pen" | "highlighter" | "line" | "arrow" | "rect" | "eraser";
 
@@ -537,13 +543,50 @@ export const NoteSketchModal: React.FC<NoteSketchModalProps> = ({
   onSendToAiSupplement,
 }) => {
   const sketchRef = useRef<SketchPadHandle>(null);
+  const aiDiagramRef = useRef<EditableAiDiagramHandle>(null);
   const [caption, setCaption] = useState("");
   const [hasDrawing, setHasDrawing] = useState(false);
+  const [activeView, setActiveView] = useState<"sketch" | "ai">("sketch");
+  const [aiScene, setAiScene] = useState<EditableDiagramScene | null>(null);
+  const [aiSceneGenId, setAiSceneGenId] = useState(0);
+  const [isGeneratingAi, setIsGeneratingAi] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const handleSaveDirect = async () => {
+  const exportActiveBlob = async (): Promise<Blob | null> => {
+    if (activeView === "ai" && aiDiagramRef.current) {
+      return await aiDiagramRef.current.exportPngBlob();
+    }
+    return (await sketchRef.current?.exportPngBlob()) ?? null;
+  };
+
+  const handleGenerateAiVersion = async () => {
     const blob = await sketchRef.current?.exportPngBlob();
+    if (!blob) {
+      setErrorMsg("Narysuj najpierw szkic na płótnie.");
+      return;
+    }
+    setIsGeneratingAi(true);
+    setErrorMsg(null);
+    try {
+      const scene = await refineSketchWithAi(note.id, blob, caption);
+      setAiScene(scene);
+      setAiSceneGenId((n) => n + 1);
+      if (!caption.trim() && scene.title) {
+        setCaption(scene.title);
+      }
+      setActiveView("ai");
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Nie udało się wygenerować edytowalnej wersji AI."
+      );
+    } finally {
+      setIsGeneratingAi(false);
+    }
+  };
+
+  const handleSaveDirect = async () => {
+    const blob = await exportActiveBlob();
     if (!blob) {
       setErrorMsg("Narysuj najpierw szkic na płótnie.");
       return;
@@ -561,7 +604,7 @@ export const NoteSketchModal: React.FC<NoteSketchModalProps> = ({
   };
 
   const handleAnalyzeWithAi = async () => {
-    const blob = await sketchRef.current?.exportPngBlob();
+    const blob = await exportActiveBlob();
     if (!blob) {
       setErrorMsg("Narysuj najpierw szkic na płótnie.");
       return;
@@ -573,7 +616,7 @@ export const NoteSketchModal: React.FC<NoteSketchModalProps> = ({
     <div
       className="fixed inset-0 z-[70] bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
       onClick={(e) => {
-        if (e.target === e.currentTarget && !isSaving) onClose();
+        if (e.target === e.currentTarget && !isSaving && !isGeneratingAi) onClose();
       }}
     >
       <div
@@ -587,7 +630,7 @@ export const NoteSketchModal: React.FC<NoteSketchModalProps> = ({
             </div>
             <div className="min-w-0">
               <h2 className="font-headline text-base sm:text-lg font-semibold text-ws-on-surface dark:text-neutral-50 truncate">
-                Dodaj szkic / rysunek do notatki
+                Szkic i edytowalna wersja AI
               </h2>
               <p className="text-xs text-ws-on-surface-variant dark:text-neutral-400 truncate">
                 {note.title || "Wybrana notatka"}
@@ -597,7 +640,7 @@ export const NoteSketchModal: React.FC<NoteSketchModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            disabled={isSaving}
+            disabled={isSaving || isGeneratingAi}
             className="w-8 h-8 rounded-full inline-flex items-center justify-center text-ws-on-surface-variant hover:text-ws-on-surface hover:bg-ws-surface-container dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0"
             title="Zamknij"
           >
@@ -606,12 +649,40 @@ export const NoteSketchModal: React.FC<NoteSketchModalProps> = ({
         </div>
 
         <div className="flex-1 overflow-y-auto px-6 py-5 space-y-4">
-          <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl bg-ws-surface-low dark:bg-neutral-900/70 border border-ws-outline-variant/70 dark:border-neutral-800 text-xs text-ws-on-surface-variant dark:text-neutral-300">
-            <ShieldCheck className="w-4 h-4 text-ws-primary dark:text-blue-300 shrink-0 stroke-[1.75]" />
-            <span>
-              Szkic zostanie bezpiecznie dopisany pod istniejącą treścią (z kopią bezpieczeństwa),
-              albo możesz od razu przeanalizować go razem z notatką przez AI.
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-2xl bg-ws-surface-low dark:bg-neutral-900/70 border border-ws-outline-variant/70 dark:border-neutral-800 text-xs text-ws-on-surface-variant dark:text-neutral-300">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-ws-primary dark:text-blue-300 shrink-0 stroke-[1.75]" />
+              <span>
+                Naszkicuj odręcznie, a AI może od razu przygotować czystą, edytowalną wersję
+                wektorową (z przesuwaniem, zmianą rozmiarów i napisów na bieżąco).
+              </span>
+            </div>
+            {aiScene && (
+              <div className="inline-flex items-center rounded-full bg-ws-surface-container dark:bg-neutral-800 p-0.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setActiveView("ai")}
+                  className={`px-3 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer ${
+                    activeView === "ai"
+                      ? "bg-white dark:bg-neutral-950 text-ws-on-surface dark:text-white shadow-xs"
+                      : "text-ws-on-surface-variant hover:text-ws-on-surface"
+                  }`}
+                >
+                  Wersja AI (edytowalna)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveView("sketch")}
+                  className={`px-3 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer ${
+                    activeView === "sketch"
+                      ? "bg-white dark:bg-neutral-950 text-ws-on-surface dark:text-white shadow-xs"
+                      : "text-ws-on-surface-variant hover:text-ws-on-surface"
+                  }`}
+                >
+                  Szkic odręczny
+                </button>
+              </div>
+            )}
           </div>
 
           {errorMsg && (
@@ -620,22 +691,56 @@ export const NoteSketchModal: React.FC<NoteSketchModalProps> = ({
             </div>
           )}
 
-          <input
-            type="text"
-            value={caption}
-            onChange={(e) => setCaption(e.target.value)}
-            placeholder="Opcjonalny tytuł szkicu (np. Szkic układu salonu, Schemat widoku)..."
-            className="w-full h-10 px-4 rounded-xl bg-ws-surface-low dark:bg-neutral-900 border border-ws-outline-variant/80 dark:border-neutral-800 text-sm text-ws-on-surface dark:text-neutral-100 outline-none focus:border-ws-primary"
-          />
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            <input
+              type="text"
+              value={caption}
+              onChange={(e) => setCaption(e.target.value)}
+              placeholder="Tytuł szkicu lub wskazówka dla AI (np. Układ pokoju, Schemat dashboardu)..."
+              className="flex-1 h-10 px-4 rounded-xl bg-ws-surface-low dark:bg-neutral-900 border border-ws-outline-variant/80 dark:border-neutral-800 text-sm text-ws-on-surface dark:text-neutral-100 outline-none focus:border-ws-primary"
+            />
+            <button
+              type="button"
+              onClick={handleGenerateAiVersion}
+              disabled={!hasDrawing || isGeneratingAi || isSaving}
+              className="inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-xl bg-ws-primary-container dark:bg-[#005BBF]/30 text-ws-primary dark:text-blue-200 hover:bg-ws-surface-high disabled:opacity-45 disabled:cursor-not-allowed text-xs sm:text-sm font-medium transition-colors cursor-pointer shrink-0"
+            >
+              {isGeneratingAi ? (
+                <Loader2 className="w-4 h-4 animate-spin stroke-[1.75]" />
+              ) : (
+                <Sparkles className="w-4 h-4 stroke-[1.75]" />
+              )}
+              <span>
+                {isGeneratingAi
+                  ? "AI porządkuje szkic..."
+                  : aiScene
+                    ? "Wygeneruj ponownie z odręcznego"
+                    : "Zaproponuj wersję AI (edytowalną)"}
+              </span>
+            </button>
+          </div>
 
-          <SketchPad ref={sketchRef} height={380} onHasDrawingChange={setHasDrawing} />
+          {/* Keep hand-drawn SketchPad mounted even when viewing AI version so nothing is lost */}
+          <div className={activeView === "sketch" ? "" : "hidden"}>
+            <SketchPad ref={sketchRef} height={380} onHasDrawingChange={setHasDrawing} />
+          </div>
+
+          {activeView === "ai" && aiScene && (
+            <EditableAiDiagram
+              key={aiSceneGenId}
+              ref={aiDiagramRef}
+              noteId={note.id}
+              initialScene={aiScene}
+              onSceneChange={setAiScene}
+            />
+          )}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 px-6 py-4 border-t border-ws-outline-variant/70 dark:border-neutral-800 bg-ws-surface-low/60 dark:bg-neutral-900/40 shrink-0">
           <button
             type="button"
             onClick={onClose}
-            disabled={isSaving}
+            disabled={isSaving || isGeneratingAi}
             className="px-4 py-2 rounded-full text-xs sm:text-sm font-medium text-ws-on-surface-variant hover:bg-ws-surface-container dark:hover:bg-neutral-800 transition-colors cursor-pointer"
           >
             Anuluj
@@ -645,7 +750,7 @@ export const NoteSketchModal: React.FC<NoteSketchModalProps> = ({
             <button
               type="button"
               onClick={handleAnalyzeWithAi}
-              disabled={!hasDrawing || isSaving}
+              disabled={(!hasDrawing && !aiScene) || isSaving || isGeneratingAi}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-ws-surface-lowest dark:bg-neutral-900 border border-ws-outline-variant dark:border-neutral-700 text-xs sm:text-sm font-medium text-ws-on-surface dark:text-neutral-100 hover:bg-ws-surface-container dark:hover:bg-neutral-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
             >
               <Sparkles className="w-4 h-4 stroke-[1.75]" />
@@ -655,7 +760,7 @@ export const NoteSketchModal: React.FC<NoteSketchModalProps> = ({
             <button
               type="button"
               onClick={handleSaveDirect}
-              disabled={!hasDrawing || isSaving}
+              disabled={(!hasDrawing && !aiScene) || isSaving || isGeneratingAi}
               className="inline-flex items-center gap-1.5 px-5 py-2 rounded-full bg-ws-primary hover:bg-[#004A9F] disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-medium transition-colors cursor-pointer"
             >
               {isSaving ? (
@@ -663,7 +768,13 @@ export const NoteSketchModal: React.FC<NoteSketchModalProps> = ({
               ) : (
                 <Check className="w-4 h-4 stroke-[2]" />
               )}
-              <span>{isSaving ? "Zapisywanie..." : "Dopisz szkic do notatki"}</span>
+              <span>
+                {isSaving
+                  ? "Zapisywanie..."
+                  : activeView === "ai"
+                    ? "Dopisz wersję AI do notatki"
+                    : "Dopisz szkic do notatki"}
+              </span>
             </button>
           </div>
         </div>

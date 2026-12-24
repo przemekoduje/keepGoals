@@ -31,6 +31,7 @@ from src.services.ai_service import (
     compute_content_hash,
     verify_original_preserved,
     strip_decorative_emojis,
+    refine_sketch_to_editable_scene,
 )
 from src.services.ai_guard import (
     enforce_ai_quota,
@@ -1319,6 +1320,72 @@ async def append_note_sketch(
     })
     updated_note = get_note(db, uid, note_id)
     return {"note": updated_note, "revision_id": rev_ref.id, "sketch_url": cloud_url}
+
+
+@router.post("/{note_id}/sketch/ai-refine")
+async def ai_refine_note_sketch(
+    note_id: str,
+    file: Optional[UploadFile] = File(default=None),
+    instruction: str = Form(default=""),
+    existing_scene_json: str = Form(default=""),
+    user: dict = Depends(verify_token),
+    db = Depends(get_db),
+):
+    """
+    Analizuje odręczny szkic (lub aktualną scenę wektorową + polecenie użytkownika)
+    i zwraca uporządkowaną, edytowalną na bieżąco scenę wektorową JSON (800x440).
+    Nie zapisuje jeszcze nic w bazie — użytkownik edytuje propozycję AI na żywo.
+    """
+    uid = user["uid"]
+    note = get_note(db, uid, note_id)
+    if not note:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"message": f"Notatka o ID {note_id} nie została znaleziona."},
+        )
+
+    sketch_bytes = None
+    sketch_mime = "image/png"
+    if file is not None:
+        sketch_bytes = await file.read()
+        if sketch_bytes:
+            enforce_media_limits(db, user, sketch_bytes, "photo")
+            sketch_mime = (file.content_type or "image/png").split(";")[0].strip() or "image/png"
+
+    existing_scene = None
+    if (existing_scene_json or "").strip():
+        try:
+            parsed_scene = json.loads(existing_scene_json)
+            if isinstance(parsed_scene, dict):
+                existing_scene = parsed_scene
+        except Exception:
+            existing_scene = None
+
+    if not sketch_bytes and not existing_scene:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"message": "Narysuj najpierw szkic lub przekaż istniejącą scenę do edycji przez AI."},
+        )
+
+    enforce_ai_quota(db, user, category="llm", feature="sketch_ai_refine")
+
+    try:
+        scene = refine_sketch_to_editable_scene(
+            sketch_bytes=sketch_bytes,
+            sketch_mime=sketch_mime,
+            note_title=note.get("title") or "",
+            note_content=note.get("content") or "",
+            user_instruction=instruction,
+            existing_scene=existing_scene,
+        )
+        return scene
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail={"message": str(ve)})
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={"message": f"Nie udało się wygenerować edytowalnej wersji szkicu: {str(e)}"},
+        )
 
 
 @router.post("/{note_id}/voice-supplement/analyze")
