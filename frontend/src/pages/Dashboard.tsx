@@ -1100,6 +1100,7 @@ export const Dashboard: React.FC = () => {
             onUpdateProject={handleUpdateProject}
             onUpdateProjects={handleUpdateProjects}
             onReanalyze={handleReanalyzeNote}
+            onNoteUpdated={handleNoteUpdated}
           />
         </Suspense>
       )}

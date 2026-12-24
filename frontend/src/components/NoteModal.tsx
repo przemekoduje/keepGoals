@@ -42,6 +42,8 @@ import {
   Play,
   GripHorizontal,
   Image as ImageIcon,
+  ShieldCheck,
+  RotateCcw,
 } from "lucide-react";
 import {
   MarkdownRenderer,
@@ -51,6 +53,9 @@ import {
 } from "./MarkdownRenderer";
 const RichMarkdownEditor = lazy(() =>
   import("./RichMarkdownEditor").then((m) => ({ default: m.RichMarkdownEditor }))
+);
+const VoiceSupplementModal = lazy(() =>
+  import("./VoiceSupplementModal").then((m) => ({ default: m.VoiceSupplementModal }))
 );
 import { NoteAIChatModal } from "./NoteAIChatModal";
 import { HandoffModal } from "./HandoffModal";
@@ -85,6 +90,7 @@ import {
   deleteGeneratedDocument,
   downloadNoteZip,
   downloadNoteMediaFile,
+  restoreNoteRevision,
 } from "../services/api";
 import type {
   Note,
@@ -113,6 +119,7 @@ interface NoteModalProps {
   onUpdateProjects?: (noteId: string, projectIds: string[]) => void;
   onHandoffSuccess?: () => void;
   onReanalyze?: (noteId: string) => void;
+  onNoteUpdated?: (updatedNote: Note) => void;
   projects?: Project[];
 }
 
@@ -185,6 +192,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
   onUpdateProjects,
   onHandoffSuccess,
   onReanalyze,
+  onNoteUpdated,
   projects = [],
 }) => {
   const { user } = useAuth();
@@ -242,6 +250,12 @@ export const NoteModal: React.FC<NoteModalProps> = ({
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState(note.title || "");
   const [showAiChat, setShowAiChat] = useState(false);
+  const [showVoiceSupplement, setShowVoiceSupplement] = useState(false);
+  const [lastSupplementRevision, setLastSupplementRevision] = useState<{
+    revisionId: string;
+    mode: "append" | "merge";
+  } | null>(null);
+  const [isRestoringRevision, setIsRestoringRevision] = useState(false);
   const [editContent, setEditContent] = useState(note.content);
   const [isSaving, setIsSaving] = useState(false);
   const [copiedNote, setCopiedNote] = useState(false);
@@ -937,7 +951,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
         return;
       }
 
-      if (showEmailModal || showAiChat || isHandoffOpen || isAgentOSModalOpen) {
+      if (showEmailModal || showAiChat || showVoiceSupplement || isHandoffOpen || isAgentOSModalOpen) {
         return;
       }
 
@@ -967,6 +981,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
     activeViewerMedia?.url,
     showEmailModal,
     showAiChat,
+    showVoiceSupplement,
     isHandoffOpen,
     isAgentOSModalOpen,
   ]);
@@ -1156,18 +1171,33 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                 </button>
               </>
             ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveTab("document");
-                  setIsEditing(true);
-                }}
-                className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-2 rounded-full bg-ws-surface-lowest dark:bg-neutral-900 border border-ws-outline-variant dark:border-neutral-700 text-xs sm:text-sm font-medium text-ws-on-surface dark:text-neutral-100 hover:bg-ws-surface-low dark:hover:bg-neutral-800 transition-colors cursor-pointer"
-                title="Edytuj treść"
-              >
-                <Pencil className="w-3.5 h-3.5" />
-                <span>Edytuj</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab("document");
+                    setShowVoiceSupplement(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-2 rounded-full bg-ws-surface-lowest dark:bg-neutral-900 border border-ws-outline-variant dark:border-neutral-700 text-xs sm:text-sm font-medium text-ws-on-surface dark:text-neutral-100 hover:bg-ws-surface-low dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+                  title="Dodaj subnotatkę głosową z analizą AI (z ochroną istniejącej treści)"
+                >
+                  <Mic className="w-3.5 h-3.5 stroke-[1.75]" />
+                  <span className="hidden md:inline">Uzupełnij głosowo</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab("document");
+                    setIsEditing(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-2 rounded-full bg-ws-surface-lowest dark:bg-neutral-900 border border-ws-outline-variant dark:border-neutral-700 text-xs sm:text-sm font-medium text-ws-on-surface dark:text-neutral-100 hover:bg-ws-surface-low dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+                  title="Edytuj treść"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>Edytuj</span>
+                </button>
+              </>
             )}
 
             {/* Pobierz paczkę .ZIP (pełna lub lekka) */}
@@ -1891,14 +1921,85 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                     />
                   </Suspense>
                 ) : note.content && note.content.trim().length > 0 ? (
-                  <MarkdownRenderer
-                    variant="document"
-                    content={note.content}
-                    onChange={(newContent) => handleNoteContentChange(note.id, newContent)}
-                    onImageClick={openLightboxBySrc}
-                    onMediaLinkClick={openMediaInViewer}
-                    activeMediaUrl={activeViewerMedia?.url || null}
-                  />
+                  <>
+                    {lastSupplementRevision && (
+                      <div className="mb-4 flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-emerald-50/90 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/60">
+                        <div className="flex items-center gap-2 text-xs text-emerald-900 dark:text-emerald-200">
+                          <ShieldCheck className="w-4 h-4 shrink-0 stroke-[1.75]" />
+                          <span>
+                            Subnotatka głosowa została dopisana. Kopia bezpieczeństwa poprzedniej
+                            wersji została zapisana.
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={isRestoringRevision}
+                            onClick={async () => {
+                              setIsRestoringRevision(true);
+                              try {
+                                const restored = await restoreNoteRevision(
+                                  note.id,
+                                  lastSupplementRevision.revisionId
+                                );
+                                setEditContent(restored.content);
+                                if (onNoteUpdated) {
+                                  onNoteUpdated(restored);
+                                } else {
+                                  await handleNoteContentChange(note.id, restored.content);
+                                }
+                                setLastSupplementRevision(null);
+                              } catch (err) {
+                                alert(
+                                  err instanceof Error
+                                    ? err.message
+                                    : "Nie udało się przywrócić poprzedniej wersji."
+                                );
+                              } finally {
+                                setIsRestoringRevision(false);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white dark:bg-neutral-900 border border-emerald-300 dark:border-emerald-800 text-xs font-medium text-emerald-900 dark:text-emerald-200 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/60 transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            {isRestoringRevision ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin stroke-[1.75]" />
+                            ) : (
+                              <RotateCcw className="w-3.5 h-3.5 stroke-[1.75]" />
+                            )}
+                            <span>Cofnij uzupełnienie</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setLastSupplementRevision(null)}
+                            className="p-1 rounded-full text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/70 dark:hover:bg-emerald-900/40 cursor-pointer"
+                            title="Ukryj powiadomienie"
+                          >
+                            <X className="w-3.5 h-3.5 stroke-[1.75]" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <MarkdownRenderer
+                      variant="document"
+                      content={note.content}
+                      onChange={(newContent) => handleNoteContentChange(note.id, newContent)}
+                      onImageClick={openLightboxBySrc}
+                      onMediaLinkClick={openMediaInViewer}
+                      activeMediaUrl={activeViewerMedia?.url || null}
+                    />
+
+                    <div className="mt-8 pt-5 border-t border-ws-outline-variant/50 dark:border-neutral-800/80 flex items-center justify-start">
+                      <button
+                        type="button"
+                        onClick={() => setShowVoiceSupplement(true)}
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-ws-surface-low dark:bg-neutral-900 border border-ws-outline-variant/80 dark:border-neutral-700 text-xs sm:text-sm font-medium text-ws-on-surface-variant dark:text-neutral-300 hover:text-ws-on-surface dark:hover:text-white hover:border-ws-primary/50 hover:bg-ws-surface-container/60 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+                      >
+                        <Mic className="w-4 h-4 stroke-[1.75]" />
+                        <span>Dodaj subnotatkę głosową (AI)</span>
+                      </button>
+                    </div>
+                  </>
                 ) : (
                   <button
                     type="button"
@@ -2914,6 +3015,25 @@ export const NoteModal: React.FC<NoteModalProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {showVoiceSupplement && (
+        <Suspense fallback={null}>
+          <VoiceSupplementModal
+            note={{ ...note, content: editContent }}
+            onClose={() => setShowVoiceSupplement(false)}
+            onApplied={(updatedNote, revisionId, appliedMode) => {
+              setShowVoiceSupplement(false);
+              setEditContent(updatedNote.content);
+              setLastSupplementRevision({ revisionId, mode: appliedMode });
+              if (onNoteUpdated) {
+                onNoteUpdated(updatedNote);
+              } else {
+                handleNoteContentChange(updatedNote.id, updatedNote.content);
+              }
+            }}
+          />
+        </Suspense>
       )}
 
       {showAiChat && (

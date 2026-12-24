@@ -2106,3 +2106,131 @@ export async function downloadNoteMediaFile(
   );
   triggerBlobDownload(blob, resolvedName);
 }
+
+export interface VoiceSupplementIntegrityReport {
+  all_original_lines_preserved: boolean;
+  original_lines_count: number;
+  missing_original_lines_count: number;
+  missing_original_lines: string[];
+  original_tasks_count: number;
+  missing_original_tasks_count: number;
+  missing_original_tasks: string[];
+  added_lines_count: number;
+  added_lines: string[];
+}
+
+export interface VoiceSupplementAnalysisResponse {
+  base_content_hash: string;
+  raw_transcript: string;
+  subnote_title: string;
+  summary: string;
+  append_markdown: string;
+  merged_markdown: string;
+  suggested_assignees: string[];
+  events: NoteEvent[];
+  integrity: VoiceSupplementIntegrityReport;
+}
+
+export interface VoiceSupplementApplyPayload {
+  mode: "append" | "merge";
+  base_content_hash: string;
+  subnote_title?: string;
+  summary?: string;
+  append_markdown: string;
+  merged_markdown?: string;
+  raw_transcript?: string;
+  events?: NoteEvent[];
+  suggested_assignees?: string[];
+  explicit_consent: boolean;
+  allow_modifications_consent?: boolean;
+}
+
+export interface VoiceSupplementApplyResponse {
+  note: Note;
+  revision_id: string;
+  mode: "append" | "merge";
+}
+
+export async function analyzeVoiceSupplement(
+  noteId: string,
+  audioBlob: Blob | null,
+  extraText = ""
+): Promise<VoiceSupplementAnalysisResponse> {
+  const headers = await getAuthHeaders(true);
+  const formData = new FormData();
+  if (audioBlob) {
+    const ext = audioBlob.type.includes("mp4")
+      ? "mp4"
+      : audioBlob.type.includes("mpeg")
+        ? "mp3"
+        : audioBlob.type.includes("ogg")
+          ? "ogg"
+          : "webm";
+    formData.append("file", audioBlob, `subnote_${Date.now()}.${ext}`);
+  }
+  if (extraText.trim()) {
+    formData.append("extra_text", extraText.trim());
+  }
+
+  const response = await fetch(
+    `${API_URL}/api/v1/notes/${encodeURIComponent(noteId)}/voice-supplement/analyze`,
+    {
+      method: "POST",
+      headers,
+      body: formData,
+    }
+  );
+  if (!response.ok) {
+    const errBody = await response.json().catch(() => null);
+    const msg =
+      errBody?.detail?.message ||
+      (typeof errBody?.detail === "string" ? errBody.detail : null) ||
+      `Nie udało się przeanalizować nagrania (${response.status})`;
+    throw new Error(msg);
+  }
+  return response.json();
+}
+
+export async function applyVoiceSupplement(
+  noteId: string,
+  payload: VoiceSupplementApplyPayload
+): Promise<VoiceSupplementApplyResponse> {
+  const headers = await getAuthHeaders();
+  const response = await fetch(
+    `${API_URL}/api/v1/notes/${encodeURIComponent(noteId)}/voice-supplement/apply`,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+    }
+  );
+  if (!response.ok) {
+    const errBody = await response.json().catch(() => null);
+    const msg =
+      errBody?.detail?.message ||
+      (typeof errBody?.detail === "string" ? errBody.detail : null) ||
+      `Nie udało się zapisać uzupełnienia (${response.status})`;
+    throw new Error(msg);
+  }
+  return response.json();
+}
+
+export async function restoreNoteRevision(noteId: string, revisionId: string): Promise<Note> {
+  const headers = await getAuthHeaders();
+  const response = await fetch(
+    `${API_URL}/api/v1/notes/${encodeURIComponent(noteId)}/revisions/${encodeURIComponent(revisionId)}/restore`,
+    {
+      method: "POST",
+      headers,
+    }
+  );
+  if (!response.ok) {
+    const errBody = await response.json().catch(() => null);
+    const msg =
+      errBody?.detail?.message ||
+      (typeof errBody?.detail === "string" ? errBody.detail : null) ||
+      `Nie udało się przywrócić poprzedniej wersji (${response.status})`;
+    throw new Error(msg);
+  }
+  return response.json();
+}

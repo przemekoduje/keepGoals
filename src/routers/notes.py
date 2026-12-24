@@ -21,7 +21,17 @@ from src.config import settings
 from src.database import get_db
 from src.schemas import NoteCreate, NoteUpdate, NoteResponse, NoteReorderRequest, AIChatRequest, SendEmailRequest, LiveInspectRequest, LiveInspectResponse
 from src.crud import create_note, get_notes, get_note, update_note, delete_note, reorder_notes, get_trash_notes, restore_note, hard_delete_note, get_user_settings, get_notes_ref
-from src.services.ai_service import analyze_audio_note, analyze_video_note, chat_with_ai_about_note, generate_handoff_summary, analyze_live_inspection
+from src.services.ai_service import (
+    analyze_audio_note,
+    analyze_video_note,
+    chat_with_ai_about_note,
+    generate_handoff_summary,
+    analyze_live_inspection,
+    analyze_voice_supplement,
+    compute_content_hash,
+    verify_original_preserved,
+    strip_decorative_emojis,
+)
 from src.services.ai_guard import (
     enforce_ai_quota,
     enforce_media_limits,
@@ -1223,6 +1233,257 @@ def download_note_media(
             "Cache-Control": "no-store",
         },
     )
+
+
+class VoiceSupplementApplyRequest(BaseModel):
+    mode: str = Field(default="append", description="'append' (100% nienaruszony oryginał + nowa sekcja) lub 'merge' (wymaga explicit_consent)")
+    base_content_hash: str = Field(..., description="SHA-256 oryginalnej treści notatki z kroku analizy")
+    subnote_title: Optional[str] = Field(default="Uzupełnienie głosowe")
+    summary: Optional[str] = Field(default="")
+    append_markdown: str = Field(default="")
+    merged_markdown: Optional[str] = Field(default=None)
+    raw_transcript: Optional[str] = Field(default="")
+    events: List[dict] = Field(default=[])
+    suggested_assignees: List[str] = Field(default=[])
+    explicit_consent: bool = Field(default=False, description="Wymagana jawna zgoda użytkownika przy trybie 'merge'")
+    allow_modifications_consent: bool = Field(default=False, description="Dodatkowa zgoda, jeśli walidator wykrył modyfikację starych linii")
+
+
+@router.post("/{note_id}/voice-supplement/analyze")
+async def analyze_note_voice_supplement(
+    note_id: str,
+    file: Optional[UploadFile] = File(default=None),
+    extra_text: str = Form(default=""),
+    user: dict = Depends(verify_token),
+    db = Depends(get_db),
+):
+    """
+    Transkrybuje i analizuje głosową subnotatkę w kontekście istniejącej notatki.
+    NIE MODYFIKUJE notatki w bazie — zwraca wyłącznie podgląd i raport integralności
+    przed świadomym zatwierdzeniem przez użytkownika.
+    """
+    uid = user["uid"]
+    note = get_note(db, uid, note_id)
+    if not note:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"message": f"Notatka o ID {note_id} nie została znaleziona."},
+        )
+
+    file_bytes = None
+    mime_type = None
+    if file is not None:
+        file_bytes = await file.read()
+        if file_bytes:
+            enforce_media_limits(db, user, file_bytes, "audio")
+            mime_type = file.content_type or "audio/webm"
+
+    if not file_bytes and not (extra_text or "").strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"message": "Nagraj głosówkę lub wpisz treść subnotatki do analizy."},
+        )
+
+    enforce_ai_quota(db, user, category="llm", feature="voice_supplement")
+
+    user_settings = get_user_settings(db, uid)
+    user_tz = user_settings.get("timezone", "Europe/Warsaw")
+
+    try:
+        result = analyze_voice_supplement(
+            existing_title=note.get("title") or "",
+            existing_content=note.get("content") or "",
+            file_bytes=file_bytes,
+            mime_type=mime_type,
+            extra_text=extra_text,
+            user_timezone=user_tz,
+        )
+        return result
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail={"message": str(ve)})
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={"message": f"Nie udało się przeanalizować subnotatki głosowej: {str(e)}"},
+        )
+
+
+@router.post("/{note_id}/voice-supplement/apply")
+def apply_note_voice_supplement(
+    note_id: str,
+    req: VoiceSupplementApplyRequest,
+    user: dict = Depends(verify_token),
+    db = Depends(get_db),
+):
+    """
+    Zapisuje zatwierdzoną subnotatkę z pełną ochroną oryginalnej treści:
+    - sprawdza SHA-256 oryginału (ochrona przed nadpisaniem równoległych zmian),
+    - zapisuje pełny snapshot poprzedniej wersji w subkolekcji `revisions`,
+    - w trybie 'append' matematycznie gwarantuje 100% nienaruszalności istniejącej treści,
+    - w trybie 'merge' wymaga explicit_consent i przechodzi serwerową walidację integralności.
+    """
+    uid = user["uid"]
+    note = get_note(db, uid, note_id)
+    if not note:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"message": f"Notatka o ID {note_id} nie została znaleziona."},
+        )
+
+    original_content = note.get("content") or ""
+    current_hash = compute_content_hash(original_content)
+    if req.base_content_hash != current_hash:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "error_code": "NOTE_CHANGED_CONCURRENTLY",
+                "message": "Notatka została zmieniona w międzyczasie (np. w innym oknie). Odśwież i zatwierdź ponownie, aby nie utracić zmian.",
+            },
+        )
+
+    mode = (req.mode or "append").strip().lower()
+    if mode not in ("append", "merge"):
+        raise HTTPException(status_code=400, detail={"message": "Nieprawidłowy tryb zapisu subnotatki."})
+
+    now_utc = datetime.now(timezone.utc)
+    now_local_str = datetime.now().strftime("%d.%m.%Y %H:%M")
+
+    if mode == "append":
+        clean_append = strip_decorative_emojis(req.append_markdown or "").strip()
+        if not clean_append:
+            raise HTTPException(status_code=400, detail={"message": "Treść uzupełnienia nie może być pusta."})
+        clean_title = strip_decorative_emojis(req.subnote_title or "").strip()
+        title_suffix = f" — {clean_title}" if clean_title and clean_title.lower() != "uzupełnienie głosowe" else ""
+        header = f"### Uzupełnienie głosowe ({now_local_str}){title_suffix}"
+        if original_content.strip():
+            final_content = f"{original_content.rstrip()}\n\n---\n\n{header}\n\n{clean_append}"
+        else:
+            final_content = f"{header}\n\n{clean_append}"
+    else:
+        if not req.explicit_consent:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={
+                    "error_code": "CONSENT_REQUIRED",
+                    "message": "Tryb scalania wymaga jawnego potwierdzenia zgody po sprawdzeniu podglądu.",
+                },
+            )
+        proposed_merged = strip_decorative_emojis(req.merged_markdown or "").strip()
+        if not proposed_merged:
+            raise HTTPException(status_code=400, detail={"message": "Brak treści scalonej do zapisania."})
+
+        integrity = verify_original_preserved(original_content, proposed_merged)
+        if not integrity["all_original_lines_preserved"] and not req.allow_modifications_consent:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={
+                    "error_code": "ORIGINAL_CONTENT_MODIFIED",
+                    "message": "Walidator integralności wykrył zmianę lub usunięcie części istniejącej notatki. Użyj bezpiecznego trybu 'Dopisz pod spodem' lub jawnie zaakceptuj modyfikacje.",
+                    "integrity": integrity,
+                },
+            )
+        final_content = proposed_merged
+
+    # 1. Zapisz pełną kopię bezpieczeństwa (snapshot) sprzed uzupełnienia w subkolekcji `revisions`
+    note_ref = get_notes_ref(db, uid).document(note_id)
+    rev_ref = note_ref.collection("revisions").document()
+    rev_ref.set({
+        "content": original_content,
+        "raw_transcript": note.get("raw_transcript"),
+        "events": note.get("events") or [],
+        "suggested_assignees": note.get("suggested_assignees") or [],
+        "created_at": now_utc,
+        "reason": f"before_voice_supplement_{mode}",
+        "subnote_title": req.subnote_title or "Uzupełnienie głosowe",
+    })
+
+    # 2. Doklej nową transkrypcję (nigdy nie kasując starej)
+    existing_transcript = (note.get("raw_transcript") or "").strip()
+    new_transcript = (req.raw_transcript or "").strip()
+    if new_transcript:
+        transcript_block = f"[Uzupełnienie głosowe • {now_local_str}]\n{new_transcript}"
+        merged_transcript = (
+            f"{existing_transcript}\n\n---\n\n{transcript_block}"
+            if existing_transcript
+            else transcript_block
+        )
+    else:
+        merged_transcript = existing_transcript or None
+
+    # 3. Dopisz nowe wydarzenia i sugerowane osoby bez usuwania istniejących
+    existing_events = list(note.get("events") or [])
+    existing_event_keys = {(e.get("title"), e.get("date_start")) for e in existing_events if isinstance(e, dict)}
+    for ev in req.events or []:
+        if isinstance(ev, dict) and ev.get("title") and ev.get("date_start"):
+            key = (ev.get("title"), ev.get("date_start"))
+            if key not in existing_event_keys:
+                existing_events.append(ev)
+                existing_event_keys.add(key)
+
+    existing_assignees = list(note.get("suggested_assignees") or [])
+    for person in req.suggested_assignees or []:
+        if isinstance(person, str) and person.strip() and person.strip() not in existing_assignees:
+            existing_assignees.append(person.strip())
+
+    # 4. Zapisz zaktualizowaną notatkę
+    update_payload = {
+        "content": final_content,
+        "updated_at": now_utc,
+        "events": existing_events,
+        "suggested_assignees": existing_assignees,
+    }
+    if merged_transcript is not None:
+        update_payload["raw_transcript"] = merged_transcript
+
+    note_ref.update(update_payload)
+    updated_note = get_note(db, uid, note_id)
+    return {
+        "note": updated_note,
+        "revision_id": rev_ref.id,
+        "mode": mode,
+    }
+
+
+@router.post("/{note_id}/revisions/{revision_id}/restore", response_model=NoteResponse)
+def restore_note_revision(
+    note_id: str,
+    revision_id: str,
+    user: dict = Depends(verify_token),
+    db = Depends(get_db),
+):
+    """Przywraca dokładną kopię bezpieczeństwa notatki sprzed uzupełnienia."""
+    uid = user["uid"]
+    note = get_note(db, uid, note_id)
+    if not note:
+        raise HTTPException(status_code=404, detail={"message": "Notatka nie została znaleziona."})
+
+    note_ref = get_notes_ref(db, uid).document(note_id)
+    rev_doc = note_ref.collection("revisions").document(revision_id).get()
+    if not rev_doc.exists:
+        raise HTTPException(status_code=404, detail={"message": "Kopia bezpieczeństwa nie istnieje."})
+
+    rev_data = rev_doc.to_dict() or {}
+    now_utc = datetime.now(timezone.utc)
+
+    # Zapisz stan bieżący jako rewizję przed cofnięciem (żeby nawet cofnięcie było bezpieczne)
+    note_ref.collection("revisions").document().set({
+        "content": note.get("content") or "",
+        "raw_transcript": note.get("raw_transcript"),
+        "events": note.get("events") or [],
+        "suggested_assignees": note.get("suggested_assignees") or [],
+        "created_at": now_utc,
+        "reason": "before_revision_restore",
+    })
+
+    restore_payload = {
+        "content": rev_data.get("content", ""),
+        "raw_transcript": rev_data.get("raw_transcript"),
+        "events": rev_data.get("events") or [],
+        "suggested_assignees": rev_data.get("suggested_assignees") or [],
+        "updated_at": now_utc,
+    }
+    note_ref.update(restore_payload)
+    return get_note(db, uid, note_id)
 
 
 @public_router.post("/{share_token}/complete")

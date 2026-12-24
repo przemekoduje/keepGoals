@@ -625,6 +625,9 @@ export const ProjectDetail: React.FC = () => {
             onUpdateProject={handleUpdateProject}
             onUpdateProjects={handleUpdateProjects}
             onReanalyze={handleReanalyzeNote}
+            onNoteUpdated={(updated) =>
+              setNotes((prev) => prev.map((n) => (n.id === updated.id ? { ...n, ...updated } : n)))
+            }
           />
         </Suspense>
       )}

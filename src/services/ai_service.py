@@ -1,6 +1,7 @@
 import os
 import re
 import json
+import hashlib
 import tempfile
 import subprocess
 import base64
@@ -896,3 +897,208 @@ Zwróć wynik WYŁĄCZNIE jako czysty obiekt JSON:
             "issue_description": None,
             "recommended_action": None
         }
+
+
+def compute_content_hash(content: str) -> str:
+    """Zwraca deterministyczny skrót SHA-256 treści notatki do weryfikacji integralności przy zapisie."""
+    return hashlib.sha256((content or "").encode("utf-8")).hexdigest()
+
+
+def verify_original_preserved(original_content: str, proposed_content: str) -> dict:
+    """
+    Programowo sprawdza, czy 100% niepustych linii oraz 100% zadań (checkboxów)
+    z oryginalnej notatki zostało zachowanych w proponowanej treści scalonej.
+    """
+    orig_lines = [
+        strip_decorative_emojis(line).rstrip()
+        for line in (original_content or "").splitlines()
+        if strip_decorative_emojis(line).strip()
+    ]
+    prop_lines = [
+        strip_decorative_emojis(line).rstrip()
+        for line in (proposed_content or "").splitlines()
+        if strip_decorative_emojis(line).strip()
+    ]
+
+    # Policz wielozbiór linii (żeby wykryć również usunięcie duplikatów)
+    prop_counts: dict[str, int] = {}
+    for line in prop_lines:
+        prop_counts[line] = prop_counts.get(line, 0) + 1
+
+    orig_counts: dict[str, int] = {}
+    for line in orig_lines:
+        orig_counts[line] = orig_counts.get(line, 0) + 1
+
+    missing_lines: list[str] = []
+    remaining_prop = dict(prop_counts)
+    for line in orig_lines:
+        if remaining_prop.get(line, 0) > 0:
+            remaining_prop[line] -= 1
+        else:
+            missing_lines.append(line)
+
+    added_lines: list[str] = []
+    remaining_orig = dict(orig_counts)
+    for line in prop_lines:
+        if remaining_orig.get(line, 0) > 0:
+            remaining_orig[line] -= 1
+        else:
+            added_lines.append(line)
+
+    task_re = re.compile(r"^\s*[-*]\s+\[[ xX]\]\s+.+")
+    orig_tasks = [line for line in orig_lines if task_re.match(line)]
+    missing_tasks = [line for line in missing_lines if task_re.match(line)]
+
+    return {
+        "all_original_lines_preserved": len(missing_lines) == 0,
+        "original_lines_count": len(orig_lines),
+        "missing_original_lines_count": len(missing_lines),
+        "missing_original_lines": missing_lines[:20],
+        "original_tasks_count": len(orig_tasks),
+        "missing_original_tasks_count": len(missing_tasks),
+        "missing_original_tasks": missing_tasks[:20],
+        "added_lines_count": len(added_lines),
+        "added_lines": added_lines[:40],
+    }
+
+
+VOICE_SUPPLEMENT_SYSTEM_PROMPT = """Jesteś precyzyjnym asystentem redakcyjnym aplikacji KeepGoals.
+Użytkownik dograł głosową SUBNOTATKĘ (uzupełnienie) do JUŻ ISTNIEJĄCEJ notatki.
+
+ABSOLUTNIE NAJWAŻNIEJSZA ZASADA (ZERO UTRATY DANYCH):
+- Istniejąca notatka jest NIENARUSZALNA. NIE WOLNO Ci usuwać, skracać, przeformułowywać ani zmieniać stanu checkboxów (`- [ ]` / `- [x]`) w żadnym istniejącym zdaniu ani punkcie!
+- ZAKAZ EMOJI: NIE używaj żadnych emoji ani piktogramów Unicode w żadnym polu odpowiedzi.
+
+Twoim zadaniem jest zwrócić DWA warianty uzupełnienia w jednym czystym obiekcie JSON:
+1. `append_markdown`: Zwięzła, czysta sekcja Markdown zawierająca WYŁĄCZNIE nowe informacje, ustalenia i nowe zadania (`- [ ] ...`) z subnotatki głosowej (bez powtarzania treści, która już istnieje w oryginalnej notatce).
+2. `merged_markdown`: Pełna treść notatki, w której KAŻDA istniejąca linia z oryginału pozostaje skopiowana SŁOWO W SŁOWO (100% bez modyfikacji, z identycznym formatowaniem i identycznym stanem `[ ]`/`[x]`), a nowe punkty z subnotatki zostały wyłącznie DOPISANE w najbardziej pasujących sekcjach (lub w nowej podsekcji na końcu, jeśli temat jest nowy).
+
+Zwróć odpowiedź WYŁĄCZNIE jako czysty obiekt JSON (bez ```json):
+{
+  "subnote_title": "Krótki, konkretny tytuł uzupełnienia (max 6 słów)",
+  "summary": "1-2 zdania podsumowujące, co dokładnie dodano do notatki",
+  "append_markdown": "[Czysta treść uzupełnienia w Markdown, w tym nowe zadania jako - [ ] ...]",
+  "merged_markdown": "[Pełna oryginalna notatka 1:1 bez jakichkolwiek zmian + dopisane nowe wpisy w pasujących miejscach]",
+  "suggested_assignees": ["Imię lub email jeśli padło w subnotatce"],
+  "events": [
+    {
+      "title": "Tytuł nowego wydarzenia (jeśli wspomniano datę/termin)",
+      "date_start": "ISO-8601",
+      "date_end": "ISO-8601",
+      "description": "Krótki opis"
+    }
+  ]
+}
+"""
+
+
+def analyze_voice_supplement(
+    existing_title: str,
+    existing_content: str,
+    file_bytes: bytes = None,
+    mime_type: str = None,
+    extra_text: str = "",
+    user_timezone: str = "Europe/Warsaw",
+    team_members: list = None,
+) -> dict:
+    """
+    Transkrybuje nagranie głosowe (i/lub dodatkowy tekst) oraz analizuje je przez Gemini
+    w kontekście istniejącej notatki, ZWRACAJĄC WYŁĄCZNIE PROPOZYCJĘ (bez zapisu do bazy)
+    wraz z twardą walidacją integralności 100% oryginalnych linii.
+    """
+    from datetime import datetime
+
+    raw_transcript = ""
+    if file_bytes:
+        temp_path = extract_audio_for_whisper(file_bytes, mime_type or "audio/webm")
+        audio_mime = (
+            "audio/mp3"
+            if temp_path.endswith(".mp3")
+            else ((mime_type or "audio/webm").split(";")[0].strip() or "audio/webm")
+        )
+        try:
+            raw_transcript = transcribe_audio_with_gemini(temp_path, mime_type=audio_mime).strip()
+        finally:
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+
+    extra_clean = (extra_text or "").strip()
+    combined_input_parts = []
+    if raw_transcript:
+        combined_input_parts.append(f"[TRANSKRYPCJA GŁOSOWA SUBNOTATKI]:\n{raw_transcript}")
+    if extra_clean:
+        combined_input_parts.append(f"[DODATKOWY TEKST UŻYTKOWNIKA]:\n{extra_clean}")
+
+    combined_input = "\n\n".join(combined_input_parts).strip()
+    if not combined_input:
+        raise ValueError("Nie rozpoznano mowy w nagraniu i nie podano tekstu uzupełnienia.")
+
+    base_hash = compute_content_hash(existing_content)
+
+    if not get_candidate_gemini_keys():
+        fallback_append = strip_decorative_emojis(raw_transcript or extra_clean)
+        fallback_merged = f"{(existing_content or '').rstrip()}\n\n### Uzupełnienie\n\n{fallback_append}".strip()
+        return {
+            "base_content_hash": base_hash,
+            "raw_transcript": raw_transcript or extra_clean,
+            "subnote_title": "Uzupełnienie głosowe (Demo)",
+            "summary": "Dodano transkrypcję uzupełnienia (tryb bez klucza AI).",
+            "append_markdown": fallback_append,
+            "merged_markdown": fallback_merged,
+            "suggested_assignees": [],
+            "events": [],
+            "integrity": verify_original_preserved(existing_content, fallback_merged),
+        }
+
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    system_prompt = VOICE_SUPPLEMENT_SYSTEM_PROMPT + f"\nBieżący czas: {now_str} (Strefa: {user_timezone})\n"
+    if team_members:
+        system_prompt += (
+            f"Członkowie zespołu użytkownika: {', '.join(team_members)}. "
+            "Jeśli padają ich imiona, zwróć ich dokładny adres w suggested_assignees.\n"
+        )
+
+    user_message = (
+        f"[TYTUŁ ISTNIEJĄCEJ NOTATKI]: {existing_title or '(brak tytułu)'}\n\n"
+        f"[ISTNIEJĄCA TREŚĆ NOTATKI — NIENARUSZALNA, SKOPIUJ 1:1 W merged_markdown]:\n"
+        f"<<<ORIGINAL_START>>>\n{existing_content or ''}\n<<<ORIGINAL_END>>>\n\n"
+        f"{combined_input}"
+    )
+
+    response_text = _call_gemini_chat(
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_message},
+        ],
+        temperature=0.2,
+        max_tokens=4096,
+    ).strip()
+
+    start_idx = response_text.find("{")
+    end_idx = response_text.rfind("}")
+    if start_idx != -1 and end_idx != -1:
+        response_text = response_text[start_idx : end_idx + 1]
+
+    parsed = json.loads(response_text.strip(), strict=False)
+    subnote_title = strip_decorative_emojis(str(parsed.get("subnote_title") or "Uzupełnienie głosowe")).strip()
+    summary = strip_decorative_emojis(str(parsed.get("summary") or "")).strip()
+    append_md = strip_decorative_emojis(str(parsed.get("append_markdown") or "")).strip()
+    merged_md = strip_decorative_emojis(str(parsed.get("merged_markdown") or "")).strip()
+
+    if not append_md:
+        append_md = strip_decorative_emojis(raw_transcript or extra_clean)
+
+    # Porównujemy z zachowaniem ścisłej kontroli wszystkich oryginalnych linii i checkboxów
+    integrity = verify_original_preserved(existing_content, merged_md)
+
+    return {
+        "base_content_hash": base_hash,
+        "raw_transcript": raw_transcript or extra_clean,
+        "subnote_title": subnote_title,
+        "summary": summary,
+        "append_markdown": append_md,
+        "merged_markdown": merged_md,
+        "suggested_assignees": parsed.get("suggested_assignees") if isinstance(parsed.get("suggested_assignees"), list) else [],
+        "events": parsed.get("events") if isinstance(parsed.get("events"), list) else [],
+        "integrity": integrity,
+    }
