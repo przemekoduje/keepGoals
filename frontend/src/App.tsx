@@ -1,22 +1,35 @@
-import { useEffect } from "react";
+import { Suspense, lazy, useEffect } from "react";
 import { BrowserRouter as Router, Routes, Route, useLocation } from "react-router-dom";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { UserProfilesProvider } from "./contexts/UserProfilesContext";
-import { Login } from "./pages/Login";
-import { Landing } from "./pages/Landing";
 import { Dashboard } from "./pages/Dashboard";
-import { Goals } from "./pages/Goals";
-import { Projects } from "./pages/Projects";
-import { ProjectDetail } from "./pages/ProjectDetail";
-import { Trash } from "./pages/Trash";
-import { Settings } from "./pages/Settings";
-import { Delegated } from "./pages/Delegated";
-import { Admin } from "./pages/Admin";
-import { SharedNoteView } from "./pages/SharedNoteView";
 import { ProtectedRoute } from "./components/ProtectedRoute";
 import { MainLayout } from "./layouts/MainLayout";
 import { CookieNotice } from "./components/CookieNotice";
 import { trackPageView } from "./utils/analytics";
+
+const Login = lazy(() => import("./pages/Login").then((m) => ({ default: m.Login })));
+const Landing = lazy(() => import("./pages/Landing").then((m) => ({ default: m.Landing })));
+const Goals = lazy(() => import("./pages/Goals").then((m) => ({ default: m.Goals })));
+const Projects = lazy(() => import("./pages/Projects").then((m) => ({ default: m.Projects })));
+const ProjectDetail = lazy(() =>
+  import("./pages/ProjectDetail").then((m) => ({ default: m.ProjectDetail }))
+);
+const Trash = lazy(() => import("./pages/Trash").then((m) => ({ default: m.Trash })));
+const Settings = lazy(() => import("./pages/Settings").then((m) => ({ default: m.Settings })));
+const Delegated = lazy(() => import("./pages/Delegated").then((m) => ({ default: m.Delegated })));
+const Admin = lazy(() => import("./pages/Admin").then((m) => ({ default: m.Admin })));
+const SharedNoteView = lazy(() =>
+  import("./pages/SharedNoteView").then((m) => ({ default: m.SharedNoteView }))
+);
+
+function RouteLoadingFallback() {
+  return (
+    <div className="min-h-[60vh] flex items-center justify-center font-sans">
+      <div className="animate-spin rounded-full h-8 w-8 border-2 border-slate-300 border-t-slate-800 dark:border-slate-700 dark:border-t-slate-300" />
+    </div>
+  );
+}
 
 function RouteAnalyticsTracker() {
   const location = useLocation();
@@ -57,29 +70,31 @@ function App() {
       <UserProfilesProvider>
         <Router basename={basename}>
           <RouteAnalyticsTracker />
-          <Routes>
-            <Route path="/login" element={<Login />} />
-            <Route path="/welcome" element={<Landing />} />
-            <Route path="/" element={<HomeEntry />}>
-              <Route index element={<Dashboard />} />
-            </Route>
-            <Route
-              element={
-                <ProtectedRoute>
-                  <MainLayout />
-                </ProtectedRoute>
-              }
-            >
-              <Route path="/projects" element={<Projects />} />
-              <Route path="/projects/:id" element={<ProjectDetail />} />
-              <Route path="/goals" element={<Goals />} />
-              <Route path="/trash" element={<Trash />} />
-              <Route path="/settings" element={<Settings />} />
-              <Route path="/delegated" element={<Delegated />} />
-              <Route path="/admin" element={<Admin />} />
-            </Route>
-            <Route path="/shared/:shareToken" element={<SharedNoteView />} />
-          </Routes>
+          <Suspense fallback={<RouteLoadingFallback />}>
+            <Routes>
+              <Route path="/login" element={<Login />} />
+              <Route path="/welcome" element={<Landing />} />
+              <Route path="/" element={<HomeEntry />}>
+                <Route index element={<Dashboard />} />
+              </Route>
+              <Route
+                element={
+                  <ProtectedRoute>
+                    <MainLayout />
+                  </ProtectedRoute>
+                }
+              >
+                <Route path="/projects" element={<Projects />} />
+                <Route path="/projects/:id" element={<ProjectDetail />} />
+                <Route path="/goals" element={<Goals />} />
+                <Route path="/trash" element={<Trash />} />
+                <Route path="/settings" element={<Settings />} />
+                <Route path="/delegated" element={<Delegated />} />
+                <Route path="/admin" element={<Admin />} />
+              </Route>
+              <Route path="/shared/:shareToken" element={<SharedNoteView />} />
+            </Routes>
+          </Suspense>
           <CookieNotice />
         </Router>
       </UserProfilesProvider>

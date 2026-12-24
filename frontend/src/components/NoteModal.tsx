@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef, useMemo, useCallback } from "react";
+import React, { Suspense, lazy, useEffect, useState, useRef, useMemo, useCallback } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
   ArrowLeft,
@@ -49,7 +49,9 @@ import {
   stripDecorativeEmojis,
   type MarkdownMediaLinkPayload,
 } from "./MarkdownRenderer";
-import { RichMarkdownEditor } from "./RichMarkdownEditor";
+const RichMarkdownEditor = lazy(() =>
+  import("./RichMarkdownEditor").then((m) => ({ default: m.RichMarkdownEditor }))
+);
 import { NoteAIChatModal } from "./NoteAIChatModal";
 import { HandoffModal } from "./HandoffModal";
 import { AgentOSExportModal } from "./AgentOSExportModal";
@@ -1870,13 +1872,24 @@ export const NoteModal: React.FC<NoteModalProps> = ({
             {activeTab === "document" && (
               <>
                 {isEditing ? (
-                  <RichMarkdownEditor
-                    value={editContent}
-                    onChange={setEditContent}
-                    onSaveShortcut={saveEdits}
-                    autoFocus
-                    placeholder="Zacznij pisać treść notatki..."
-                  />
+                  <Suspense
+                    fallback={
+                      <div className="min-h-[440px] rounded-2xl border border-ws-outline-variant/80 dark:border-neutral-800 bg-ws-surface-low/60 dark:bg-neutral-900/40 flex items-center justify-center">
+                        <div className="flex items-center gap-2.5 text-sm text-ws-on-surface-variant dark:text-neutral-400">
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          <span>Ładowanie edytora...</span>
+                        </div>
+                      </div>
+                    }
+                  >
+                    <RichMarkdownEditor
+                      value={editContent}
+                      onChange={setEditContent}
+                      onSaveShortcut={saveEdits}
+                      autoFocus
+                      placeholder="Zacznij pisać treść notatki..."
+                    />
+                  </Suspense>
                 ) : note.content && note.content.trim().length > 0 ? (
                   <MarkdownRenderer
                     variant="document"

@@ -14,6 +14,7 @@ import {
 } from "firebase/auth";
 import type { User } from "firebase/auth";
 import { auth, isDemoMode, setDemoCurrentUser } from "../config/firebase";
+import { clearUserDataCache } from "../utils/notesCache";
 
 export const SOCIAL_AUTH_CONFIG = {
   google: true,
@@ -131,6 +132,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const logout = async () => {
+    clearUserDataCache(user?.uid);
     if (isDemoMode) {
       localStorage.removeItem("mock_user_session");
       setUser(null);

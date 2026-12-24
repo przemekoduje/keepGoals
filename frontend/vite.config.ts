@@ -95,6 +95,10 @@ export default defineConfig({
             if (id.includes('react')) return 'vendor-react'
             if (id.includes('firebase')) return 'vendor-firebase'
             if (id.includes('lucide-react')) return 'vendor-icons'
+            if (id.includes('@tiptap') || id.includes('prosemirror') || id.includes('/marked/')) return 'vendor-tiptap'
+            if (id.includes('@google/genai')) return 'vendor-genai'
+            if (id.includes('react-markdown') || id.includes('remark') || id.includes('micromark') || id.includes('mdast') || id.includes('hast') || id.includes('unist') || id.includes('vfile')) return 'vendor-markdown'
+            if (id.includes('@dnd-kit')) return 'vendor-dnd'
             return 'vendor-libs'
           }
         }

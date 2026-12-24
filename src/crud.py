@@ -1,6 +1,10 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
 from typing import Optional, List, Dict, Any
 from src.schemas import NoteCreate, NoteUpdate, NoteReorderRequest, UserSettingsBase, ProjectCreate, ProjectUpdate, TeamCreate, TeamUpdate, GoalCreate, GoalUpdate, AxisTileItem
+
+# Shared worker pool for parallel Firestore subcollection/projection reads (avoids sequential N+1 latency)
+_FIRESTORE_POOL = ThreadPoolExecutor(max_workers=16)
 
 def get_notes_ref(db, uid: str):
     """
@@ -34,15 +38,25 @@ def create_project(db, uid: str, project_in: ProjectCreate) -> Dict[str, Any]:
 
 def get_projects(db, uid: str) -> List[Dict[str, Any]]:
     projects_ref = get_projects_ref(db, uid)
-    project_docs = projects_ref.stream()
-    
-    # Calculate notes count per project
-    notes = get_notes(db, uid)
+    notes_ref = get_notes_ref(db, uid)
+
+    # Fetch projects and lightweight note project-membership fields in parallel
+    # (avoids re-reading full note bodies, transcripts, and N+1 delegations)
+    projects_future = _FIRESTORE_POOL.submit(lambda: list(projects_ref.stream()))
+    notes_future = _FIRESTORE_POOL.submit(
+        lambda: list(notes_ref.select(["project_id", "project_ids", "is_deleted"]).stream())
+    )
+    project_docs = projects_future.result()
+    note_meta_docs = notes_future.result()
+
     notes_count_map: Dict[str, int] = {}
-    for n in notes:
-        pids = set(n.get("project_ids") or [])
-        if n.get("project_id"):
-            pids.add(n.get("project_id"))
+    for ndoc in note_meta_docs:
+        ndata = ndoc.to_dict() or {}
+        if ndata.get("is_deleted", False):
+            continue
+        pids = set(ndata.get("project_ids") or [])
+        if ndata.get("project_id"):
+            pids.add(ndata.get("project_id"))
         for pid in pids:
             notes_count_map[pid] = notes_count_map.get(pid, 0) + 1
 
@@ -250,14 +264,10 @@ def get_notes(db, uid: str, email: Optional[str] = None, project_id: Optional[st
     # 1. Moje notatki
     notes_ref = get_notes_ref(db, uid)
     docs_my = list(notes_ref.stream())
-    
-    # Unikalne notatki (tylko moje w nowym podejściu)
-    all_docs = {}
-    for doc in docs_my:
-        all_docs[doc.id] = doc
 
     notes = []
-    for doc_id, doc in all_docs.items():
+    matched_refs = []
+    for doc in docs_my:
         data = doc.to_dict()
         # Filter out deleted notes
         if data.get("is_deleted", False):
@@ -273,17 +283,23 @@ def get_notes(db, uid: str, email: Optional[str] = None, project_id: Optional[st
         data["id"] = doc.id
         data["project_ids"] = list(pids)
         data["project_id"] = data["project_ids"][0] if data["project_ids"] else None
-        
+
         assignees = list(data.get("assigned_user_ids") or [])
         if data.get("assigned_to") and data["assigned_to"] not in assignees:
             assignees.append(data["assigned_to"])
         data["assigned_user_ids"] = assignees
         data["assigned_to"] = assignees[0] if assignees else None
-        
-        # Pobierz delegacje (one-to-many)
-        data["delegations"] = get_note_delegations(db, doc.reference)
-        
+
         notes.append(data)
+        matched_refs.append(doc.reference)
+
+    # Pobierz delegacje równolegle zamiast sekwencyjnie (eliminuje opóźnienie N+1)
+    if matched_refs:
+        delegations_lists = list(
+            _FIRESTORE_POOL.map(lambda ref: get_note_delegations(db, ref), matched_refs)
+        )
+        for note_data, dels in zip(notes, delegations_lists):
+            note_data["delegations"] = dels
         
     def get_sort_key(x):
         val = x.get("created_at")

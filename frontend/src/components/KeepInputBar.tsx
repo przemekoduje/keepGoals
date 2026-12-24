@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from "react";
+import React, { Suspense, lazy, useState, useRef, useEffect } from "react";
 import {
   AlertTriangle,
   AlignLeft,
@@ -16,8 +16,12 @@ import {
 } from "lucide-react";
 import { createNote, uploadAudio, uploadVideo, uploadNotePhotos } from "../services/api";
 import type { Note } from "../services/api";
-import { GeminiLiveInspector } from "./GeminiLiveInspector";
-import { ManualInspectionModal } from "./ManualInspectionModal";
+const GeminiLiveInspector = lazy(() =>
+  import("./GeminiLiveInspector").then((m) => ({ default: m.GeminiLiveInspector }))
+);
+const ManualInspectionModal = lazy(() =>
+  import("./ManualInspectionModal").then((m) => ({ default: m.ManualInspectionModal }))
+);
 import { AgentOSExportModal } from "./AgentOSExportModal";
 
 interface LocalCapturedPhoto {
@@ -1122,19 +1126,27 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
       )}
 
       {/* Dedykowany tryb inspekcji na żywo Gemini Live */}
-      <GeminiLiveInspector
-        isOpen={isLiveInspectorOpen}
-        onClose={() => setIsLiveInspectorOpen(false)}
-        onReportCreated={onSuccess}
-      />
+      {isLiveInspectorOpen && (
+        <Suspense fallback={null}>
+          <GeminiLiveInspector
+            isOpen={isLiveInspectorOpen}
+            onClose={() => setIsLiveInspectorOpen(false)}
+            onReportCreated={onSuccess}
+          />
+        </Suspense>
+      )}
 
       {/* Własna notatka z przeglądu budowlanego (import materiałów — bez AI) */}
-      <ManualInspectionModal
-        isOpen={isManualInspectionOpen}
-        onClose={() => setIsManualInspectionOpen(false)}
-        onCreated={() => onSuccess()}
-        projectId={projectId}
-      />
+      {isManualInspectionOpen && (
+        <Suspense fallback={null}>
+          <ManualInspectionModal
+            isOpen={isManualInspectionOpen}
+            onClose={() => setIsManualInspectionOpen(false)}
+            onCreated={() => onSuccess()}
+            projectId={projectId}
+          />
+        </Suspense>
+      )}
 
       {/* Potwierdzenie wysyłki nowo utworzonej notatki nieruchomościowej do AgentOS */}
       {pendingAgentOSNote && (

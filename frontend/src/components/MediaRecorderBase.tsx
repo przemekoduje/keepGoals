@@ -1,7 +1,10 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { Suspense, lazy, useState, useRef, useEffect } from 'react';
 import { uploadAudio, uploadVideo, uploadNotePhotos } from '../services/api';
 import { Loader2, Video, Eye, Camera, X, Maximize2, Minimize2, Mic, Upload } from 'lucide-react';
-import { GeminiLiveInspector } from './GeminiLiveInspector';
+
+const GeminiLiveInspector = lazy(() =>
+  import('./GeminiLiveInspector').then((m) => ({ default: m.GeminiLiveInspector }))
+);
 
 type MediaType = 'audio' | 'video';
 type RecordState = 'inactive' | 'recording' | 'paused' | 'uploading';
@@ -807,16 +810,20 @@ export const MediaRecorderBase: React.FC<MediaRecorderBaseProps> = ({
     </div>
 
     {/* Dedykowany tryb inspekcji na żywo Gemini 4 Live (poza md:hidden, żeby obrót telefonu go nie ukrywał!) */}
-    <GeminiLiveInspector
-      isOpen={isLiveInspectorOpen}
-      onClose={() => {
-        setIsLiveInspectorOpen(false);
-        if (onCloseExternal) onCloseExternal();
-      }}
-      onReportCreated={() => {
-        if (onUploadSuccess) onUploadSuccess();
-      }}
-    />
+    {isLiveInspectorOpen && (
+      <Suspense fallback={null}>
+        <GeminiLiveInspector
+          isOpen={isLiveInspectorOpen}
+          onClose={() => {
+            setIsLiveInspectorOpen(false);
+            if (onCloseExternal) onCloseExternal();
+          }}
+          onReportCreated={() => {
+            if (onUploadSuccess) onUploadSuccess();
+          }}
+        />
+      </Suspense>
+    )}
     </>
   );
 };

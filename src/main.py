@@ -1,6 +1,7 @@
 import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from src.config import settings
 from src.routers.notes import router as notes_router, public_router as public_notes_router
@@ -13,6 +14,8 @@ from src.routers.sources import router as sources_router
 from src.routers.admin import router as admin_router
 
 app = FastAPI(title="KeepGoals API")
+
+app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 app.add_middleware(
     CORSMiddleware,

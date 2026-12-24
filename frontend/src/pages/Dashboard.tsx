@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useOutletContext, useSearchParams } from "react-router-dom";
 import { ArrowUpDown, BookOpen, Building2, Video, Mic, Image as ImageIcon, RefreshCw, Sparkles, X, Archive, ClipboardCheck, KeyRound, SlidersHorizontal, Check, ChevronDown } from "lucide-react";
 import { fetchNotes, fetchProjects, updateNote, deleteNote, restoreNote, reorderNotes, reanalyzeNote } from "../services/api";
@@ -8,10 +8,15 @@ import type { DragEndEvent, DragStartEvent } from "@dnd-kit/core";
 import { SortableContext, rectSortingStrategy, sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 import { KeepInputBar } from "../components/KeepInputBar";
 import { NoteCard, NoteCardSkeleton } from "../components/NoteCard";
-import { NoteModal } from "../components/NoteModal";
 import type { MainLayoutContextType } from "../layouts/MainLayout";
+import { useAuth } from "../context/AuthContext";
 import { useUserProfiles } from "../contexts/UserProfilesContext";
 import { buildNotesFingerprint, useAutoSync } from "../hooks/useAutoSync";
+import { readNotesCache, writeNotesCache, readProjectsCache, writeProjectsCache } from "../utils/notesCache";
+
+const NoteModal = lazy(() =>
+  import("../components/NoteModal").then((m) => ({ default: m.NoteModal }))
+);
 
 type SortOption = "newest" | "oldest" | "updated" | "title_asc" | "title_desc" | "custom";
 type FilterKey = "inspections" | "handovers" | "real_estate" | "video" | "audio" | "photos" | "archived";
@@ -82,15 +87,19 @@ function getTimestamp(dateStr?: string | null): number {
 
 export const Dashboard: React.FC = () => {
   const context = useOutletContext<MainLayoutContextType | null>();
+  const { user } = useAuth();
   const { fetchProfiles } = useUserProfiles();
   const searchQuery = context?.searchQuery || "";
   const isGridView = context?.isGridView ?? true;
   const refreshTrigger = context?.refreshTrigger || 0;
 
   const [searchParams, setSearchParams] = useSearchParams();
-  const [notes, setNotes] = useState<Note[]>([]);
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
+  const initialCachedNotes = useMemo(() => readNotesCache(user?.uid), [user?.uid]);
+  const initialCachedProjects = useMemo(() => readProjectsCache(user?.uid), [user?.uid]);
+  const [notes, setNotes] = useState<Note[]>(() => initialCachedNotes ?? []);
+  const [projects, setProjects] = useState<Project[]>(() => initialCachedProjects ?? []);
+  const [loading, setLoading] = useState<boolean>(() => initialCachedNotes === null);
+  const [hasFetchedFresh, setHasFetchedFresh] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const selectedNoteId = searchParams.get("note");
   const setSelectedNoteId = useCallback(
@@ -154,7 +163,16 @@ export const Dashboard: React.FC = () => {
 
   useEffect(() => {
     notesRef.current = notes;
-  }, [notes]);
+    if (hasFetchedFresh || notes.length > 0) {
+      writeNotesCache(user?.uid, notes);
+    }
+  }, [notes, hasFetchedFresh, user?.uid]);
+
+  useEffect(() => {
+    if (hasFetchedFresh || projects.length > 0) {
+      writeProjectsCache(user?.uid, projects);
+    }
+  }, [projects, hasFetchedFresh, user?.uid]);
 
   const filterOutDeletedNotes = useCallback((list: Note[]) => {
     const now = Date.now();
@@ -208,9 +226,9 @@ export const Dashboard: React.FC = () => {
 
   const selectedNote = notes.find((n) => n.id === selectedNoteId) || null;
 
-  // Clean up stale ?note= param if the note no longer exists after loading finishes
+  // Clean up stale ?note= param only after fresh network fetch completes
   useEffect(() => {
-    if (!loading && selectedNoteId && !notes.some((n) => n.id === selectedNoteId)) {
+    if (hasFetchedFresh && !loading && selectedNoteId && !notes.some((n) => n.id === selectedNoteId)) {
       setSearchParams(
         (prev) => {
           const next = new URLSearchParams(prev);
@@ -221,19 +239,33 @@ export const Dashboard: React.FC = () => {
         { replace: true }
       );
     }
-  }, [loading, selectedNoteId, notes, setSearchParams]);
+  }, [hasFetchedFresh, loading, selectedNoteId, notes, setSearchParams]);
 
   const loadNotes = () => {
-    setLoading(true);
-    fetchProjects().then(setProjects).catch(console.error);
+    if (notesRef.current.length === 0 && initialCachedNotes === null) {
+      setLoading(true);
+    }
+    fetchProjects()
+      .then((projs) => {
+        setProjects(projs);
+        writeProjectsCache(user?.uid, projs);
+      })
+      .catch(console.error);
     fetchNotes()
       .then((data) => {
-        setNotes(filterOutDeletedNotes(data));
+        const cleaned = filterOutDeletedNotes(data);
+        setNotes(cleaned);
+        writeNotesCache(user?.uid, cleaned);
+        setHasFetchedFresh(true);
         setLoading(false);
+        setError(null);
       })
       .catch((err) => {
         console.error(err);
-        setError("Nie udało się pobrać notatek. Upewnij się, że backend jest połączony.");
+        if (notesRef.current.length === 0) {
+          setError("Nie udało się pobrać notatek. Upewnij się, że backend jest połączony.");
+        }
+        setHasFetchedFresh(true);
         setLoading(false);
       });
   };
@@ -1034,7 +1066,7 @@ export const Dashboard: React.FC = () => {
       )}
 
       {/* Loading overlay when refreshing directly on a note URL */}
-      {selectedNoteId && loading && !selectedNote && (
+      {selectedNoteId && (!hasFetchedFresh || loading) && !selectedNote && (
         <div className="fixed inset-0 z-50 bg-ws-surface-lowest dark:bg-[#121316] flex flex-col items-center justify-center gap-3">
           <div className="animate-spin rounded-full h-8 w-8 border-2 border-ws-outline-variant border-t-ws-primary dark:border-neutral-700 dark:border-t-blue-400" />
           <p className="text-sm font-medium text-ws-on-surface-variant dark:text-neutral-400">
@@ -1045,20 +1077,31 @@ export const Dashboard: React.FC = () => {
 
       {/* Note Modal */}
       {selectedNote && (
-        <NoteModal
-          note={selectedNote}
-          projects={projects}
-          onClose={() => setSelectedNoteId(null)}
-          formatNoteDate={formatNoteDate}
-          handleNoteContentChange={handleNoteContentChange}
-          onTogglePin={handleTogglePin}
-          onDelete={handleDeleteNote}
-          onUpdateTitle={handleUpdateTitle}
-          onUpdateLabel={handleUpdateLabel}
-          onUpdateProject={handleUpdateProject}
-          onUpdateProjects={handleUpdateProjects}
-          onReanalyze={handleReanalyzeNote}
-        />
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-50 bg-ws-surface-lowest dark:bg-[#121316] flex flex-col items-center justify-center gap-3">
+              <div className="animate-spin rounded-full h-8 w-8 border-2 border-ws-outline-variant border-t-ws-primary dark:border-neutral-700 dark:border-t-blue-400" />
+              <p className="text-sm font-medium text-ws-on-surface-variant dark:text-neutral-400">
+                Otwieranie notatki...
+              </p>
+            </div>
+          }
+        >
+          <NoteModal
+            note={selectedNote}
+            projects={projects}
+            onClose={() => setSelectedNoteId(null)}
+            formatNoteDate={formatNoteDate}
+            handleNoteContentChange={handleNoteContentChange}
+            onTogglePin={handleTogglePin}
+            onDelete={handleDeleteNote}
+            onUpdateTitle={handleUpdateTitle}
+            onUpdateLabel={handleUpdateLabel}
+            onUpdateProject={handleUpdateProject}
+            onUpdateProjects={handleUpdateProjects}
+            onReanalyze={handleReanalyzeNote}
+          />
+        </Suspense>
       )}
     </main>
   );

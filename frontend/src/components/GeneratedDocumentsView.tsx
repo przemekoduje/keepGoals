@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from "react";
+import React, { Suspense, lazy, useState, useEffect, useRef, useMemo } from "react";
 import {
   FileCheck2,
   Printer,
@@ -28,7 +28,9 @@ import {
   Building2,
 } from "lucide-react";
 import { MarkdownRenderer, type MarkdownMediaLinkPayload } from "./MarkdownRenderer";
-import { RichMarkdownEditor } from "./RichMarkdownEditor";
+const RichMarkdownEditor = lazy(() =>
+  import("./RichMarkdownEditor").then((m) => ({ default: m.RichMarkdownEditor }))
+);
 import { FloorPlanEditor, buildStandaloneFloorPlanSvg } from "./FloorPlanEditor";
 import { getProtocolMeta } from "../services/inspectionTemplate";
 import {
@@ -1261,13 +1263,21 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
 
       {/* Document Body */}
       {isEditing ? (
-        <RichMarkdownEditor
-          value={draftContent}
-          onChange={setDraftContent}
-          autoFocus
-          minHeightClass="min-h-[520px]"
-          placeholder="Edytuj treść dokumentu..."
-        />
+        <Suspense
+          fallback={
+            <div className="min-h-[520px] rounded-2xl border border-ws-outline-variant/80 dark:border-neutral-800 bg-ws-surface-low/60 dark:bg-neutral-900/40 flex items-center justify-center text-sm text-ws-on-surface-variant">
+              Ładowanie edytora...
+            </div>
+          }
+        >
+          <RichMarkdownEditor
+            value={draftContent}
+            onChange={setDraftContent}
+            autoFocus
+            minHeightClass="min-h-[520px]"
+            placeholder="Edytuj treść dokumentu..."
+          />
+        </Suspense>
       ) : (
         <div ref={renderedDocRef} className="pb-4">
           <MarkdownRenderer

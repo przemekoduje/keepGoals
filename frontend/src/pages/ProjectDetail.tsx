@@ -1,14 +1,19 @@
-import React, { useState, useEffect, useCallback, useRef, useMemo } from "react";
+import React, { Suspense, lazy, useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { useParams, useNavigate, useSearchParams } from "react-router-dom";
 import { ArrowLeft, FolderKanban, Layers, AlertCircle, CalendarDays, Sparkles, X } from "lucide-react";
 import { fetchProjectDetails, fetchProjects, updateNote, deleteNote, restoreNote, reanalyzeNote } from "../services/api";
 import type { Project, Note } from "../services/api";
 import { KeepInputBar } from "../components/KeepInputBar";
 import { NoteCard } from "../components/NoteCard";
-import { NoteModal } from "../components/NoteModal";
 import { ProjectTimelineDrawer } from "../components/ProjectTimelineDrawer";
 import Masonry from "react-masonry-css";
 import { buildNotesFingerprint, useAutoSync } from "../hooks/useAutoSync";
+import { useAuth } from "../context/AuthContext";
+import { readNotesCache, readProjectsCache, writeProjectsCache } from "../utils/notesCache";
+
+const NoteModal = lazy(() =>
+  import("../components/NoteModal").then((m) => ({ default: m.NoteModal }))
+);
 
 const breakpointColumnsObj = {
   default: 6,
@@ -22,12 +27,28 @@ const breakpointColumnsObj = {
 export const ProjectDetail: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const { user } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const [project, setProject] = useState<Project | null>(null);
-  const [allProjects, setAllProjects] = useState<Project[]>([]);
-  const [notes, setNotes] = useState<Note[]>([]);
-  const [loading, setLoading] = useState(true);
+  const initialProjects = useMemo(() => readProjectsCache(user?.uid) ?? [], [user?.uid]);
+  const initialProject = useMemo(
+    () => (id ? initialProjects.find((p) => p.id === id) ?? null : null),
+    [id, initialProjects]
+  );
+  const initialProjectNotes = useMemo(() => {
+    if (!id) return null;
+    const cached = readNotesCache(user?.uid);
+    if (!cached) return null;
+    return cached.filter(
+      (n) => n.project_id === id || (Array.isArray(n.project_ids) && n.project_ids.includes(id))
+    );
+  }, [id, user?.uid]);
+
+  const [project, setProject] = useState<Project | null>(() => initialProject);
+  const [allProjects, setAllProjects] = useState<Project[]>(() => initialProjects);
+  const [notes, setNotes] = useState<Note[]>(() => initialProjectNotes ?? []);
+  const [loading, setLoading] = useState<boolean>(() => !initialProject);
+  const [hasFetchedFresh, setHasFetchedFresh] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [isTimelineOpen, setIsTimelineOpen] = useState(false);
 
@@ -106,14 +127,21 @@ export const ProjectDetail: React.FC = () => {
   const loadProjectData = async () => {
     if (!id) return;
     try {
-      setLoading(true);
+      if (!project) setLoading(true);
       setError(null);
-      fetchProjects().then(setAllProjects).catch(console.error);
+      fetchProjects()
+        .then((projs) => {
+          setAllProjects(projs);
+          writeProjectsCache(user?.uid, projs);
+        })
+        .catch(console.error);
       const data = await fetchProjectDetails(id);
       setProject(data);
       setNotes(data.notes || []);
+      setHasFetchedFresh(true);
     } catch (err: any) {
-      setError(err.message || "Błąd pobierania danych projektu.");
+      if (!project) setError(err.message || "Błąd pobierania danych projektu.");
+      setHasFetchedFresh(true);
     } finally {
       setLoading(false);
     }
@@ -347,7 +375,7 @@ export const ProjectDetail: React.FC = () => {
   const selectedNote = notes.find((n) => n.id === selectedNoteId);
 
   useEffect(() => {
-    if (!loading && selectedNoteId && !notes.some((n) => n.id === selectedNoteId)) {
+    if (hasFetchedFresh && !loading && selectedNoteId && !notes.some((n) => n.id === selectedNoteId)) {
       setSearchParams(
         (prev) => {
           const next = new URLSearchParams(prev);
@@ -358,7 +386,7 @@ export const ProjectDetail: React.FC = () => {
         { replace: true }
       );
     }
-  }, [loading, selectedNoteId, notes, setSearchParams]);
+  }, [hasFetchedFresh, loading, selectedNoteId, notes, setSearchParams]);
   const pinnedNotes = notes.filter((n) => n.is_pinned);
   const unpinnedNotes = notes.filter((n) => !n.is_pinned);
 
@@ -560,7 +588,7 @@ export const ProjectDetail: React.FC = () => {
       )}
 
       {/* Loading overlay when refreshing directly on a note URL */}
-      {selectedNoteId && loading && !selectedNote && (
+      {selectedNoteId && (!hasFetchedFresh || loading) && !selectedNote && (
         <div className="fixed inset-0 z-50 bg-ws-surface-lowest dark:bg-[#121316] flex flex-col items-center justify-center gap-3">
           <div className="animate-spin rounded-full h-8 w-8 border-2 border-ws-outline-variant border-t-ws-primary dark:border-neutral-700 dark:border-t-blue-400" />
           <p className="text-sm font-medium text-ws-on-surface-variant dark:text-neutral-400">
@@ -571,23 +599,34 @@ export const ProjectDetail: React.FC = () => {
 
       {/* Note Detail Modal */}
       {selectedNote && (
-        <NoteModal
-          note={selectedNote}
-          projects={displayProjects}
-          onClose={() => setSelectedNoteId(null)}
-          formatNoteDate={formatNoteDate}
-          handleNoteContentChange={handleNoteContentChange}
-          onTogglePin={handleTogglePin}
-          onDelete={(id) => {
-            handleDeleteNote(id);
-            setSelectedNoteId(null);
-          }}
-          onUpdateTitle={handleUpdateTitle}
-          onUpdateLabel={handleUpdateLabel}
-          onUpdateProject={handleUpdateProject}
-          onUpdateProjects={handleUpdateProjects}
-          onReanalyze={handleReanalyzeNote}
-        />
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-50 bg-ws-surface-lowest dark:bg-[#121316] flex flex-col items-center justify-center gap-3">
+              <div className="animate-spin rounded-full h-8 w-8 border-2 border-ws-outline-variant border-t-ws-primary dark:border-neutral-700 dark:border-t-blue-400" />
+              <p className="text-sm font-medium text-ws-on-surface-variant dark:text-neutral-400">
+                Otwieranie notatki...
+              </p>
+            </div>
+          }
+        >
+          <NoteModal
+            note={selectedNote}
+            projects={displayProjects}
+            onClose={() => setSelectedNoteId(null)}
+            formatNoteDate={formatNoteDate}
+            handleNoteContentChange={handleNoteContentChange}
+            onTogglePin={handleTogglePin}
+            onDelete={(id) => {
+              handleDeleteNote(id);
+              setSelectedNoteId(null);
+            }}
+            onUpdateTitle={handleUpdateTitle}
+            onUpdateLabel={handleUpdateLabel}
+            onUpdateProject={handleUpdateProject}
+            onUpdateProjects={handleUpdateProjects}
+            onReanalyze={handleReanalyzeNote}
+          />
+        </Suspense>
       )}
 
       {/* Project Timeline Drawer */}
