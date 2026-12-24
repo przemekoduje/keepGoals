@@ -58,11 +58,13 @@ def get_active_gemini_key() -> str:
     candidates = get_candidate_gemini_keys()
     return candidates[0] if candidates else ""
 
-def get_gemini_client(api_key: str = None) -> OpenAI:
+def get_gemini_client(api_key: str = None, timeout: float = 35.0) -> OpenAI:
     key = api_key or get_active_gemini_key()
     return OpenAI(
         base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
-        api_key=key or "missing-gemini-key"
+        api_key=key or "missing-gemini-key",
+        timeout=timeout,
+        max_retries=0,
     )
 
 def get_ai_client_and_model(task_type: str = "llm") -> tuple[OpenAI, str]:
@@ -155,26 +157,30 @@ def _call_gemini_chat(
     max_tokens: int = 2048,
     response_mime_json: bool = False,
     prefer_flash: bool = False,
+    timeout: float = 30.0,
 ) -> str:
     """
-    Wywołuje model Google Gemini z automatycznym przełączeniem na klucz zapasowy w razie błędu 401/403
-    oraz fallbackiem między gemini-flash-lite-latest a gemini-flash-latest.
+    Wywołuje model Google Gemini z twardym timeoutem, automatycznym przełączeniem na klucz zapasowy
+    w razie błędu autoryzacji oraz szybkim fallbackiem między szybkimi modelami Flash Lite
+    (`gemini-flash-lite-latest`, `gemini-3.5-flash-lite`) i `gemini-flash-latest`.
     """
     global _verified_gemini_key
     candidates = get_candidate_gemini_keys()
     if _verified_gemini_key and _verified_gemini_key in candidates:
         candidates = [_verified_gemini_key] + [k for k in candidates if k != _verified_gemini_key]
 
-    models_order = (
-        ["gemini-flash-latest", "gemini-flash-lite-latest"]
-        if prefer_flash
-        else ["gemini-flash-lite-latest", "gemini-flash-latest"]
-    )
+    # Zawsze zaczynamy od szybkich modeli Flash Lite (odpowiedź ~4-6 s); cięższy gemini-flash-latest
+    # jest dopiero ostatnią deską ratunku z krótkim timeoutem, żeby nigdy nie blokować żądania.
+    models_order = [
+        ("gemini-flash-lite-latest", timeout),
+        ("gemini-3.5-flash-lite", timeout),
+        ("gemini-flash-latest", min(timeout, 25.0)),
+    ]
 
     last_err = None
     for key in candidates:
-        client = get_gemini_client(key)
-        for model in models_order:
+        for model, model_timeout in models_order:
+            client = get_gemini_client(key, timeout=model_timeout)
             try:
                 req_kwargs = {
                     "model": model,
@@ -196,7 +202,19 @@ def _call_gemini_chat(
             except Exception as e:
                 last_err = e
                 err_str = str(e)
-                if any(tok in err_str for tok in ["400", "401", "403", "UNAUTHENTICATED", "API key not valid", "ACCESS_TOKEN_TYPE_UNSUPPORTED"]):
+                print(f"[Gemini] {model} error ({type(e).__name__}): {err_str[:200]}")
+                if any(
+                    tok in err_str
+                    for tok in [
+                        "401",
+                        "403",
+                        "UNAUTHENTICATED",
+                        "API key not valid",
+                        "API_KEY_INVALID",
+                        "Please pass a valid API key",
+                        "ACCESS_TOKEN_TYPE_UNSUPPORTED",
+                    ]
+                ):
                     break
                 continue
     if last_err:
@@ -1184,7 +1202,7 @@ def analyze_voice_supplement(
         temperature=0.2,
         max_tokens=8192,
         response_mime_json=True,
-        prefer_flash=has_sketch,
+        timeout=30.0,
     ).strip()
 
     parsed = _parse_json_lenient(response_text)
@@ -1435,7 +1453,7 @@ def refine_sketch_to_editable_scene(
         temperature=0.2,
         max_tokens=8192,
         response_mime_json=True,
-        prefer_flash=True,
+        timeout=30.0,
     ).strip()
 
     parsed = _parse_json_lenient(response_text)

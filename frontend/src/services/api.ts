@@ -2190,14 +2190,27 @@ export async function analyzeVoiceSupplement(
     formData.append("extra_text", extraText.trim());
   }
 
-  const response = await fetch(
-    `${API_URL}/api/v1/notes/${encodeURIComponent(noteId)}/voice-supplement/analyze`,
-    {
-      method: "POST",
-      headers,
-      body: formData,
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 75000);
+  let response: Response;
+  try {
+    response = await fetch(
+      `${API_URL}/api/v1/notes/${encodeURIComponent(noteId)}/voice-supplement/analyze`,
+      {
+        method: "POST",
+        headers,
+        body: formData,
+        signal: controller.signal,
+      }
+    );
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw new Error("Przekroczono czas oczekiwania na analizę AI. Spróbuj ponownie.");
     }
-  );
+    throw err;
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
   if (!response.ok) {
     const errBody = await response.json().catch(() => null);
     const msg =
@@ -2309,14 +2322,27 @@ export async function refineSketchWithAi(
     formData.append("existing_scene_json", JSON.stringify(existingScene));
   }
 
-  const response = await fetch(
-    `${API_URL}/api/v1/notes/${encodeURIComponent(noteId)}/sketch/ai-refine`,
-    {
-      method: "POST",
-      headers,
-      body: formData,
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 65000);
+  let response: Response;
+  try {
+    response = await fetch(
+      `${API_URL}/api/v1/notes/${encodeURIComponent(noteId)}/sketch/ai-refine`,
+      {
+        method: "POST",
+        headers,
+        body: formData,
+        signal: controller.signal,
+      }
+    );
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw new Error("Przekroczono czas oczekiwania na odpowiedź AI. Spróbuj ponownie.");
     }
-  );
+    throw err;
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
   if (!response.ok) {
     const errBody = await response.json().catch(() => null);
     const msg =

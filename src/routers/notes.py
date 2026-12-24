@@ -8,6 +8,7 @@ import urllib.error
 from datetime import datetime, timezone
 from typing import List
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status, UploadFile, File, Form, BackgroundTasks
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 from src.services.export_service import (
@@ -360,7 +361,7 @@ async def upload_note_photos(
         mime = (upload.content_type or "image/jpeg").split(";")[0].strip() or "image/jpeg"
         ext = "png" if "png" in mime else "webp" if "webp" in mime else "jpg"
         filename = f"{note_id}_{uuid.uuid4().hex[:8]}.{ext}"
-        cloud_url, clean_mime = upload_photo_to_cloud_sync(file_bytes, filename, mime)
+        cloud_url, clean_mime = await run_in_threadpool(upload_photo_to_cloud_sync, file_bytes, filename, mime)
         if not cloud_url:
             # Fallback Data URL tylko dla małych zdjęć
             if len(file_bytes) <= 450 * 1024:
@@ -1400,7 +1401,7 @@ async def append_note_sketch(
     mime = (file.content_type or "image/png").split(";")[0].strip() or "image/png"
     ext = "png" if "png" in mime else "webp" if "webp" in mime else "jpg"
     filename = f"sketch_{note_id}_{uuid.uuid4().hex[:8]}.{ext}"
-    cloud_url, clean_mime = upload_photo_to_cloud_sync(file_bytes, filename, mime)
+    cloud_url, clean_mime = await run_in_threadpool(upload_photo_to_cloud_sync, file_bytes, filename, mime)
     if not cloud_url:
         if len(file_bytes) <= 450 * 1024:
             cloud_url = f"data:{clean_mime};base64,{base64.b64encode(file_bytes).decode('utf-8')}"
@@ -1487,7 +1488,8 @@ async def ai_refine_note_sketch(
     enforce_ai_quota(db, user, category="llm", feature="sketch_ai_refine")
 
     try:
-        scene = refine_sketch_to_editable_scene(
+        scene = await run_in_threadpool(
+            refine_sketch_to_editable_scene,
             sketch_bytes=sketch_bytes,
             sketch_mime=sketch_mime,
             note_title=note.get("title") or "",
@@ -1545,7 +1547,9 @@ async def analyze_note_voice_supplement(
             sketch_mime = (sketch_file.content_type or "image/png").split(";")[0].strip() or "image/png"
             ext = "png" if "png" in sketch_mime else "webp" if "webp" in sketch_mime else "jpg"
             sketch_filename = f"sketch_{note_id}_{uuid.uuid4().hex[:8]}.{ext}"
-            cloud_url, clean_mime = upload_photo_to_cloud_sync(sketch_bytes, sketch_filename, sketch_mime)
+            cloud_url, clean_mime = await run_in_threadpool(
+                upload_photo_to_cloud_sync, sketch_bytes, sketch_filename, sketch_mime
+            )
             if cloud_url:
                 sketch_url = cloud_url
             elif len(sketch_bytes) <= 450 * 1024:
@@ -1563,7 +1567,8 @@ async def analyze_note_voice_supplement(
     user_tz = user_settings.get("timezone", "Europe/Warsaw")
 
     try:
-        result = analyze_voice_supplement(
+        result = await run_in_threadpool(
+            analyze_voice_supplement,
             existing_title=note.get("title") or "",
             existing_content=note.get("content") or "",
             file_bytes=file_bytes,
