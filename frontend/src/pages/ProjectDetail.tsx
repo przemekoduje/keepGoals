@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from "react";
-import { useParams, useNavigate } from "react-router-dom";
+import { useParams, useNavigate, useSearchParams } from "react-router-dom";
 import { ArrowLeft, FolderKanban, Layers, AlertCircle, CalendarDays, Sparkles, X } from "lucide-react";
 import { fetchProjectDetails, fetchProjects, updateNote, deleteNote, restoreNote, reanalyzeNote } from "../services/api";
 import type { Project, Note } from "../services/api";
@@ -22,6 +22,7 @@ const breakpointColumnsObj = {
 export const ProjectDetail: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [project, setProject] = useState<Project | null>(null);
   const [allProjects, setAllProjects] = useState<Project[]>([]);
@@ -30,8 +31,26 @@ export const ProjectDetail: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [isTimelineOpen, setIsTimelineOpen] = useState(false);
 
-  // Selected note for detail modal
-  const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
+  // Selected note for detail modal (persisted in URL ?note=<id> across page refresh)
+  const selectedNoteId = searchParams.get("note");
+  const setSelectedNoteId = useCallback(
+    (nextId: string | null) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          if (nextId) {
+            next.set("note", nextId);
+          } else {
+            next.delete("note");
+            next.delete("tab");
+          }
+          return next;
+        },
+        { replace: false }
+      );
+    },
+    [setSearchParams]
+  );
   const [syncNotice, setSyncNotice] = useState<{
     message: string;
     noteId?: string;
@@ -326,6 +345,20 @@ export const ProjectDetail: React.FC = () => {
   };
 
   const selectedNote = notes.find((n) => n.id === selectedNoteId);
+
+  useEffect(() => {
+    if (!loading && selectedNoteId && !notes.some((n) => n.id === selectedNoteId)) {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.delete("note");
+          next.delete("tab");
+          return next;
+        },
+        { replace: true }
+      );
+    }
+  }, [loading, selectedNoteId, notes, setSearchParams]);
   const pinnedNotes = notes.filter((n) => n.is_pinned);
   const unpinnedNotes = notes.filter((n) => !n.is_pinned);
 
@@ -523,6 +556,16 @@ export const ProjectDetail: React.FC = () => {
           >
             <X className="w-3.5 h-3.5" />
           </button>
+        </div>
+      )}
+
+      {/* Loading overlay when refreshing directly on a note URL */}
+      {selectedNoteId && loading && !selectedNote && (
+        <div className="fixed inset-0 z-50 bg-ws-surface-lowest dark:bg-[#121316] flex flex-col items-center justify-center gap-3">
+          <div className="animate-spin rounded-full h-8 w-8 border-2 border-ws-outline-variant border-t-ws-primary dark:border-neutral-700 dark:border-t-blue-400" />
+          <p className="text-sm font-medium text-ws-on-surface-variant dark:text-neutral-400">
+            Wczytywanie notatki...
+          </p>
         </div>
       )}
 

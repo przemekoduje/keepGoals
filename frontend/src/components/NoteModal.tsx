@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useRef, useMemo, useCallback } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
   ArrowLeft,
   Share2,
@@ -120,6 +121,15 @@ interface ExtractedImage {
 
 type ActiveTab = "document" | "generated" | "sources" | "transcript" | "photos" | "events";
 
+const VALID_TABS: readonly ActiveTab[] = [
+  "document",
+  "generated",
+  "sources",
+  "transcript",
+  "photos",
+  "events",
+];
+
 function extractMarkdownImages(markdown: string): ExtractedImage[] {
   const results: ExtractedImage[] = [];
   const seen = new Set<string>();
@@ -200,7 +210,29 @@ export const NoteModal: React.FC<NoteModalProps> = ({
     [projects, currentProjectIds]
   );
 
-  const [activeTab, setActiveTab] = useState<ActiveTab>("document");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [activeTab, setActiveTabState] = useState<ActiveTab>(() => {
+    const raw = searchParams.get("tab") as ActiveTab | null;
+    return raw && VALID_TABS.includes(raw) ? raw : "document";
+  });
+  const setActiveTab = useCallback(
+    (tab: ActiveTab) => {
+      setActiveTabState(tab);
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          if (tab === "document") {
+            next.delete("tab");
+          } else {
+            next.set("tab", tab);
+          }
+          return next;
+        },
+        { replace: true }
+      );
+    },
+    [setSearchParams]
+  );
   const [activeHeadingId, setActiveHeadingId] = useState<string | null>(null);
   const [isProjectDropdownOpen, setIsProjectDropdownOpen] = useState(false);
   const [isMenuOpen, setIsMenuOpen] = useState(false);

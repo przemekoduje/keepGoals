@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useOutletContext } from "react-router-dom";
+import { useOutletContext, useSearchParams } from "react-router-dom";
 import { ArrowUpDown, BookOpen, Building2, Video, Mic, Image as ImageIcon, RefreshCw, Sparkles, X, Archive, ClipboardCheck, KeyRound, SlidersHorizontal, Check, ChevronDown } from "lucide-react";
 import { fetchNotes, fetchProjects, updateNote, deleteNote, restoreNote, reorderNotes, reanalyzeNote } from "../services/api";
 import type { Note, Project } from "../services/api";
@@ -87,11 +87,30 @@ export const Dashboard: React.FC = () => {
   const isGridView = context?.isGridView ?? true;
   const refreshTrigger = context?.refreshTrigger || 0;
 
+  const [searchParams, setSearchParams] = useSearchParams();
   const [notes, setNotes] = useState<Note[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
-  const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
+  const selectedNoteId = searchParams.get("note");
+  const setSelectedNoteId = useCallback(
+    (nextId: string | null) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          if (nextId) {
+            next.set("note", nextId);
+          } else {
+            next.delete("note");
+            next.delete("tab");
+          }
+          return next;
+        },
+        { replace: false }
+      );
+    },
+    [setSearchParams]
+  );
   const [activeId, setActiveId] = useState<string | null>(null);
   const [sortBy, setSortBy] = useState<SortOption>(() => {
     try {
@@ -188,6 +207,21 @@ export const Dashboard: React.FC = () => {
   };
 
   const selectedNote = notes.find((n) => n.id === selectedNoteId) || null;
+
+  // Clean up stale ?note= param if the note no longer exists after loading finishes
+  useEffect(() => {
+    if (!loading && selectedNoteId && !notes.some((n) => n.id === selectedNoteId)) {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.delete("note");
+          next.delete("tab");
+          return next;
+        },
+        { replace: true }
+      );
+    }
+  }, [loading, selectedNoteId, notes, setSearchParams]);
 
   const loadNotes = () => {
     setLoading(true);
@@ -996,6 +1030,16 @@ export const Dashboard: React.FC = () => {
           >
             <X className="w-3.5 h-3.5" />
           </button>
+        </div>
+      )}
+
+      {/* Loading overlay when refreshing directly on a note URL */}
+      {selectedNoteId && loading && !selectedNote && (
+        <div className="fixed inset-0 z-50 bg-ws-surface-lowest dark:bg-[#121316] flex flex-col items-center justify-center gap-3">
+          <div className="animate-spin rounded-full h-8 w-8 border-2 border-ws-outline-variant border-t-ws-primary dark:border-neutral-700 dark:border-t-blue-400" />
+          <p className="text-sm font-medium text-ws-on-surface-variant dark:text-neutral-400">
+            Wczytywanie notatki...
+          </p>
         </div>
       )}
 
