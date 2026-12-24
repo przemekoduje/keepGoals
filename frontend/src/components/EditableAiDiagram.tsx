@@ -21,6 +21,9 @@ import {
   Grid3x3,
   Sparkles,
   Loader2,
+  Plus,
+  Download,
+  Layers,
 } from "lucide-react";
 import {
   refineSketchWithAi,
@@ -67,10 +70,28 @@ type DragState =
       element: EditableDiagramElement;
     };
 
+const TOOL_LABELS: Record<Exclude<EditorTool, "select">, string> = {
+  rect: "Blok / prostokąt",
+  ellipse: "Owal / okrąg",
+  arrow: "Strzałka",
+  line: "Linia prosta",
+  text: "Napis tekstowy",
+  freehand: "Rysunek odręczny",
+};
+
+const ELEMENT_TYPE_LABELS: Record<EditableDiagramElement["type"], string> = {
+  rect: "Blok / Prostokąt",
+  ellipse: "Owal / Okrąg",
+  arrow: "Strzałka",
+  line: "Linia prosta",
+  text: "Napis tekstowy",
+  freehand: "Rysunek odręczny",
+};
+
 const STROKE_SWATCHES = [
   { value: "#191C23", label: "Grafit" },
-  { value: "#005BBF", label: "Granat" },
-  { value: "#DC2626", label: "Czerwień" },
+  { value: "#0B57D0", label: "Granat techniczny" },
+  { value: "#DC2626", label: "Czerwień uwagowa" },
   { value: "#15803D", label: "Zieleń" },
   { value: "#D97706", label: "Bursztyn" },
 ];
@@ -82,7 +103,7 @@ const FILL_SWATCHES = [
   { value: "#FEF6E0", label: "Krem" },
   { value: "#FDEFEF", label: "Koral" },
   { value: "#F4F6FA", label: "Szare" },
-  { value: "transparent", label: "Brak tła" },
+  { value: "transparent", label: "Przezroczyste" },
 ];
 
 function wrapTextLines(
@@ -146,13 +167,19 @@ function renderSceneToCanvas(
   ctx.fillRect(0, 0, width, height);
 
   if (showGrid) {
-    ctx.fillStyle = "#D5DCE6";
-    for (let gx = 20; gx < width; gx += 20) {
-      for (let gy = 20; gy < height; gy += 20) {
-        ctx.beginPath();
-        ctx.arc(gx, gy, 0.85, 0, Math.PI * 2);
-        ctx.fill();
-      }
+    ctx.strokeStyle = "#EEF2F6";
+    ctx.lineWidth = 1;
+    for (let gx = 40; gx < width; gx += 40) {
+      ctx.beginPath();
+      ctx.moveTo(gx, 0);
+      ctx.lineTo(gx, height);
+      ctx.stroke();
+    }
+    for (let gy = 40; gy < height; gy += 40) {
+      ctx.beginPath();
+      ctx.moveTo(0, gy);
+      ctx.lineTo(width, gy);
+      ctx.stroke();
     }
   }
 
@@ -173,7 +200,7 @@ function renderSceneToCanvas(
     if (el.type === "rect") {
       const w = el.w ?? 160;
       const h = el.h ?? 80;
-      drawRoundedRectPath(ctx, el.x, el.y, w, h, 12);
+      drawRoundedRectPath(ctx, el.x, el.y, w, h, 10);
       if (fill && fill !== "transparent") {
         ctx.fillStyle = fill;
         ctx.fill();
@@ -182,8 +209,8 @@ function renderSceneToCanvas(
 
       if (el.label) {
         ctx.setLineDash([]);
-        ctx.fillStyle = "#191C23";
-        ctx.font = `500 ${fs}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
+        ctx.fillStyle = "#1F2328";
+        ctx.font = `600 ${fs}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         const lines = wrapTextLines(ctx, el.label, Math.max(40, w - 20));
@@ -208,8 +235,8 @@ function renderSceneToCanvas(
 
       if (el.label) {
         ctx.setLineDash([]);
-        ctx.fillStyle = "#191C23";
-        ctx.font = `500 ${fs}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
+        ctx.fillStyle = "#1F2328";
+        ctx.font = `600 ${fs}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         const lines = wrapTextLines(ctx, el.label, Math.max(40, w - 26));
@@ -253,11 +280,11 @@ function renderSceneToCanvas(
       if (el.label) {
         ctx.setLineDash([]);
         const mx = (el.x + x2) / 2;
-        const my = (el.y + y2) / 2 - 10;
-        ctx.font = `500 ${Math.min(13, fs)}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
+        const my = (el.y + y2) / 2 - 11;
+        ctx.font = `600 ${Math.min(13, fs)}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
         const tw = ctx.measureText(el.label).width;
-        ctx.fillStyle = "rgba(255,255,255,0.92)";
-        ctx.fillRect(mx - tw / 2 - 5, my - 9, tw + 10, 18);
+        ctx.fillStyle = "rgba(255,255,255,0.95)";
+        ctx.fillRect(mx - tw / 2 - 6, my - 9, tw + 12, 18);
         ctx.fillStyle = stroke;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
@@ -285,13 +312,28 @@ function renderSceneToCanvas(
   return canvas;
 }
 
+function snapAxisIfShift(
+  startX: number,
+  startY: number,
+  endX: number,
+  endY: number,
+  shiftKey: boolean
+): { x: number; y: number } {
+  if (!shiftKey) return { x: endX, y: endY };
+  const dx = Math.abs(endX - startX);
+  const dy = Math.abs(endY - startY);
+  return dx >= dy ? { x: endX, y: startY } : { x: startX, y: endY };
+}
+
 export const EditableAiDiagram = forwardRef<EditableAiDiagramHandle, EditableAiDiagramProps>(
   ({ noteId, initialScene, onSceneChange, compact = false }, ref) => {
     const [scene, setScene] = useState<EditableDiagramScene>(initialScene);
     const [history, setHistory] = useState<EditableDiagramScene[]>([]);
     const [redoStack, setRedoStack] = useState<EditableDiagramScene[]>([]);
     const [tool, setTool] = useState<EditorTool>("select");
-    const [selectedId, setSelectedId] = useState<string | null>(null);
+    const [selectedId, setSelectedId] = useState<string | null>(
+      () => initialScene.elements[0]?.id ?? null
+    );
     const [showGrid, setShowGrid] = useState(true);
     const [activeColor, setActiveColor] = useState("#191C23");
     const [draftElement, setDraftElement] = useState<EditableDiagramElement | null>(null);
@@ -350,37 +392,90 @@ export const EditableAiDiagram = forwardRef<EditableAiDiagramHandle, EditableAiD
       const cloned: EditableDiagramElement = {
         ...orig,
         id: copyId,
-        x: Math.min((scene.width || 800) - 40, orig.x + 22),
-        y: Math.min((scene.height || 440) - 30, orig.y + 22),
-        ...(orig.x2 !== undefined ? { x2: Math.min((scene.width || 800) - 20, orig.x2 + 22) } : {}),
-        ...(orig.y2 !== undefined ? { y2: Math.min((scene.height || 440) - 20, orig.y2 + 22) } : {}),
+        x: Math.min((scene.width || 800) - 40, orig.x + 24),
+        y: Math.min((scene.height || 440) - 30, orig.y + 24),
+        ...(orig.x2 !== undefined ? { x2: Math.min((scene.width || 800) - 20, orig.x2 + 24) } : {}),
+        ...(orig.y2 !== undefined ? { y2: Math.min((scene.height || 440) - 20, orig.y2 + 24) } : {}),
         ...(orig.points ? { points: orig.points.map((p) => ({ x: p.x + 20, y: p.y + 20 })) } : {}),
       };
       commitScene({ ...scene, elements: [...scene.elements, cloned] });
       setSelectedId(copyId);
     }, [selectedId, scene, commitScene]);
 
-    // Delete key shortcut when element is selected
+    const handleQuickAddBlock = useCallback(() => {
+      const newId = `el_${Date.now().toString(36)}`;
+      const offset = (scene.elements.length % 5) * 18;
+      const created: EditableDiagramElement = {
+        id: newId,
+        type: "rect",
+        x: Math.min(580, 120 + offset),
+        y: Math.min(310, 90 + offset),
+        w: 170,
+        h: 82,
+        label: `Element ${scene.elements.length + 1}`,
+        stroke: "#191C23",
+        fill: "#EDF4FF",
+        strokeWidth: 2,
+        fontSize: 14,
+        dashed: false,
+      };
+      commitScene({ ...scene, elements: [...scene.elements, created] });
+      setSelectedId(newId);
+      setTool("select");
+      window.setTimeout(() => labelInputRef.current?.select(), 20);
+    }, [scene, commitScene]);
+
+    const handleUndo = useCallback(() => {
+      if (history.length === 0) return;
+      const prev = history[history.length - 1];
+      setHistory((h) => h.slice(0, -1));
+      setRedoStack((r) => [...r, scene]);
+      setScene(prev);
+      setSelectedId(null);
+    }, [history, scene]);
+
+    const handleRedo = useCallback(() => {
+      if (redoStack.length === 0) return;
+      const next = redoStack[redoStack.length - 1];
+      setRedoStack((r) => r.slice(0, -1));
+      setHistory((h) => [...h, scene]);
+      setScene(next);
+      setSelectedId(null);
+    }, [redoStack, scene]);
+
+    // Keyboard shortcuts (Delete, Escape to exit draw mode, Cmd/Ctrl+Z)
     useEffect(() => {
       const onKeyDown = (e: KeyboardEvent) => {
-        if (!selectedId) return;
         const target = e.target as HTMLElement | null;
-        if (
+        const inInput =
           target &&
           (target.tagName === "INPUT" ||
             target.tagName === "TEXTAREA" ||
-            target.isContentEditable)
-        ) {
+            target.tagName === "SELECT" ||
+            target.isContentEditable);
+
+        if (e.key === "Escape" && tool !== "select") {
+          e.preventDefault();
+          e.stopPropagation();
+          setTool("select");
           return;
         }
-        if (e.key === "Delete" || e.key === "Backspace") {
+        if (inInput) return;
+
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
+          e.preventDefault();
+          if (e.shiftKey) handleRedo();
+          else handleUndo();
+          return;
+        }
+        if ((e.key === "Delete" || e.key === "Backspace") && selectedId) {
           e.preventDefault();
           deleteSelected();
         }
       };
       window.addEventListener("keydown", onKeyDown);
       return () => window.removeEventListener("keydown", onKeyDown);
-    }, [selectedId, deleteSelected]);
+    }, [selectedId, tool, deleteSelected, handleUndo, handleRedo]);
 
     useImperativeHandle(
       ref,
@@ -395,6 +490,18 @@ export const EditableAiDiagram = forwardRef<EditableAiDiagramHandle, EditableAiD
       }),
       [scene, showGrid]
     );
+
+    const handleDownloadPng = async () => {
+      const canvas = renderSceneToCanvas(scene, showGrid);
+      const url = canvas.toDataURL("image/png");
+      const a = document.createElement("a");
+      a.href = url;
+      const safeTitle = (scene.title || "grafika_ai").replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 48);
+      a.download = `${safeTitle || "grafika_ai"}.png`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    };
 
     const toSvgPoint = (e: React.PointerEvent) => {
       const svg = svgRef.current;
@@ -453,6 +560,7 @@ export const EditableAiDiagram = forwardRef<EditableAiDiagramHandle, EditableAiD
           fill: tool === "rect" ? "#EDF4FF" : "#FFFFFF",
           strokeWidth: 2,
           fontSize: 14,
+          dashed: false,
         };
       } else if (tool === "arrow" || tool === "line") {
         created = {
@@ -467,6 +575,7 @@ export const EditableAiDiagram = forwardRef<EditableAiDiagramHandle, EditableAiD
           fill: "transparent",
           strokeWidth: 2,
           fontSize: 13,
+          dashed: false,
         };
       } else {
         created = {
@@ -524,7 +633,8 @@ export const EditableAiDiagram = forwardRef<EditableAiDiagramHandle, EditableAiD
           const h = Math.max(20, Math.abs(pt.y - el.y));
           updated = { ...el, x, y, w, h };
         } else if (el.type === "arrow" || el.type === "line") {
-          updated = { ...el, x2: pt.x, y2: pt.y };
+          const snapped = snapAxisIfShift(el.x, el.y, pt.x, pt.y, e.shiftKey);
+          updated = { ...el, x2: snapped.x, y2: snapped.y };
         } else if (el.type === "freehand") {
           const pts = [...(el.points || []), pt];
           updated = { ...el, points: pts };
@@ -572,14 +682,22 @@ export const EditableAiDiagram = forwardRef<EditableAiDiagramHandle, EditableAiD
           h: Math.max(28, Math.min(maxH - o.y - 6, (o.h ?? 70) + dy)),
         });
       } else if (drag.kind === "endpoint-start") {
+        const snapped = snapAxisIfShift(
+          drag.orig.x2 ?? drag.orig.x + 100,
+          drag.orig.y2 ?? drag.orig.y,
+          pt.x,
+          pt.y,
+          e.shiftKey
+        );
         updateElement(drag.id, {
-          x: Math.max(4, Math.min(maxW - 4, pt.x)),
-          y: Math.max(4, Math.min(maxH - 4, pt.y)),
+          x: Math.max(4, Math.min(maxW - 4, snapped.x)),
+          y: Math.max(4, Math.min(maxH - 4, snapped.y)),
         });
       } else if (drag.kind === "endpoint-end") {
+        const snapped = snapAxisIfShift(drag.orig.x, drag.orig.y, pt.x, pt.y, e.shiftKey);
         updateElement(drag.id, {
-          x2: Math.max(4, Math.min(maxW - 4, pt.x)),
-          y2: Math.max(4, Math.min(maxH - 4, pt.y)),
+          x2: Math.max(4, Math.min(maxW - 4, snapped.x)),
+          y2: Math.max(4, Math.min(maxH - 4, snapped.y)),
         });
       }
     };
@@ -595,16 +713,13 @@ export const EditableAiDiagram = forwardRef<EditableAiDiagramHandle, EditableAiD
         const finalEl = draftElement || drag.element;
         setDraftElement(null);
         dragRef.current = null;
-        if (
-          finalEl.type === "freehand" &&
-          (!finalEl.points || finalEl.points.length < 2)
-        ) {
+        if (finalEl.type === "freehand" && (!finalEl.points || finalEl.points.length < 2)) {
           return;
         }
         const normalized: EditableDiagramElement =
           (finalEl.type === "rect" || finalEl.type === "ellipse") &&
           ((finalEl.w ?? 0) < 30 || (finalEl.h ?? 0) < 24)
-            ? { ...finalEl, w: 150, h: 72 }
+            ? { ...finalEl, w: 160, h: 76 }
             : finalEl;
         commitScene({ ...scene, elements: [...scene.elements, normalized] });
         if (normalized.type !== "freehand") {
@@ -625,25 +740,8 @@ export const EditableAiDiagram = forwardRef<EditableAiDiagramHandle, EditableAiD
       dragRef.current = null;
     };
 
-    const handleUndo = () => {
-      if (history.length === 0) return;
-      const prev = history[history.length - 1];
-      setHistory((h) => h.slice(0, -1));
-      setRedoStack((r) => [...r, scene]);
-      setScene(prev);
-      setSelectedId(null);
-    };
-
-    const handleRedo = () => {
-      if (redoStack.length === 0) return;
-      const next = redoStack[redoStack.length - 1];
-      setRedoStack((r) => r.slice(0, -1));
-      setHistory((h) => [...h, scene]);
-      setScene(next);
-      setSelectedId(null);
-    };
-
-    const handleAiIterate = async () => {
+    const handleAiIterate = async (e?: React.FormEvent) => {
+      e?.preventDefault();
       const trimmed = aiPrompt.trim();
       if (!trimmed || isRefiningAi) return;
       setIsRefiningAi(true);
@@ -651,7 +749,7 @@ export const EditableAiDiagram = forwardRef<EditableAiDiagramHandle, EditableAiD
       try {
         const updated = await refineSketchWithAi(noteId, null, trimmed, scene);
         commitScene(updated);
-        setSelectedId(null);
+        setSelectedId(updated.elements[0]?.id ?? null);
         setAiPrompt("");
       } catch (err) {
         setAiError(err instanceof Error ? err.message : "Nie udało się zastosować poprawki AI.");
@@ -661,13 +759,18 @@ export const EditableAiDiagram = forwardRef<EditableAiDiagramHandle, EditableAiD
     };
 
     const selectedEl = scene.elements.find((e) => e.id === selectedId) || null;
+    const width = scene.width || 800;
+    const height = scene.height || 440;
 
-    const toolBtn = (active: boolean) =>
-      `inline-flex items-center justify-center w-8 h-8 rounded-lg transition-colors cursor-pointer ${
+    const pillToolCls = (active: boolean) =>
+      `inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
         active
-          ? "bg-ws-primary-container text-ws-primary dark:bg-[#005BBF]/30 dark:text-blue-200"
-          : "text-ws-on-surface-variant dark:text-neutral-300 hover:bg-ws-surface-container dark:hover:bg-neutral-800 hover:text-ws-on-surface"
+          ? "bg-ws-primary text-white shadow-xs"
+          : "text-ws-on-surface-variant hover:text-ws-on-surface dark:text-neutral-300 dark:hover:text-white"
       }`;
+
+    const actionPillCls =
+      "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-ws-surface-lowest dark:bg-neutral-800 border border-ws-outline-variant dark:border-neutral-700 hover:border-ws-primary text-xs font-medium text-ws-on-surface dark:text-neutral-200 cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed";
 
     const renderElementSvg = (el: EditableDiagramElement, isDraft = false) => {
       const isSelected = !isDraft && selectedId === el.id;
@@ -675,8 +778,8 @@ export const EditableAiDiagram = forwardRef<EditableAiDiagramHandle, EditableAiD
       const fill = el.fill || "transparent";
       const sw = el.strokeWidth || 2;
       const fs = el.fontSize || 14;
-      const dash = el.dashed ? "6 5" : undefined;
-      const cursorCls = tool === "select" ? "cursor-move" : "pointer-events-none";
+      const dash = el.dashed ? "6 4" : undefined;
+      const cursorCls = tool === "select" ? "cursor-grab active:cursor-grabbing" : "pointer-events-none";
 
       if (el.type === "rect") {
         const w = el.w ?? 160;
@@ -689,7 +792,7 @@ export const EditableAiDiagram = forwardRef<EditableAiDiagramHandle, EditableAiD
             onDoubleClick={(e) => {
               e.stopPropagation();
               setSelectedId(el.id);
-              window.setTimeout(() => labelInputRef.current?.focus(), 10);
+              window.setTimeout(() => labelInputRef.current?.select(), 10);
             }}
           >
             <rect
@@ -697,47 +800,41 @@ export const EditableAiDiagram = forwardRef<EditableAiDiagramHandle, EditableAiD
               y={el.y}
               width={w}
               height={h}
-              rx={12}
+              rx={10}
               fill={fill === "transparent" ? "none" : fill}
-              stroke={stroke}
-              strokeWidth={sw}
+              stroke={isSelected ? "#0B57D0" : stroke}
+              strokeWidth={isSelected ? Math.max(sw + 1, 3) : sw}
               strokeDasharray={dash}
             />
             {el.label && (
-              <foreignObject x={el.x + 8} y={el.y + 4} width={Math.max(20, w - 16)} height={Math.max(18, h - 8)}>
+              <foreignObject
+                x={el.x + 8}
+                y={el.y + 4}
+                width={Math.max(20, w - 16)}
+                height={Math.max(18, h - 8)}
+                className="pointer-events-none"
+              >
                 <div
                   style={{ fontSize: `${fs}px`, lineHeight: 1.3 }}
-                  className="w-full h-full flex items-center justify-center text-center font-medium text-[#191C23] select-none break-words overflow-hidden"
+                  className="w-full h-full flex items-center justify-center text-center font-semibold text-[#1F2328] select-none break-words overflow-hidden"
                 >
                   {el.label}
                 </div>
               </foreignObject>
             )}
-            {isSelected && (
-              <>
-                <rect
-                  x={el.x - 3}
-                  y={el.y - 3}
-                  width={w + 6}
-                  height={h + 6}
-                  rx={14}
-                  fill="none"
-                  stroke="#005BBF"
-                  strokeWidth={1.5}
-                  strokeDasharray="4 3"
-                  className="pointer-events-none"
-                />
-                <circle
-                  cx={el.x + w}
-                  cy={el.y + h}
-                  r={6}
-                  fill="#FFFFFF"
-                  stroke="#005BBF"
-                  strokeWidth={2}
-                  className="cursor-nwse-resize"
-                  onPointerDown={(e) => startElementDrag(e, el, "resize-se")}
-                />
-              </>
+            {isSelected && tool === "select" && (
+              <rect
+                x={el.x + w - 9}
+                y={el.y + h - 9}
+                width={16}
+                height={16}
+                rx={4}
+                fill="#0B57D0"
+                stroke="#FFFFFF"
+                strokeWidth={2}
+                style={{ cursor: "nwse-resize" }}
+                onPointerDown={(e) => startElementDrag(e, el, "resize-se")}
+              />
             )}
           </g>
         );
@@ -754,7 +851,7 @@ export const EditableAiDiagram = forwardRef<EditableAiDiagramHandle, EditableAiD
             onDoubleClick={(e) => {
               e.stopPropagation();
               setSelectedId(el.id);
-              window.setTimeout(() => labelInputRef.current?.focus(), 10);
+              window.setTimeout(() => labelInputRef.current?.select(), 10);
             }}
           >
             <ellipse
@@ -763,42 +860,50 @@ export const EditableAiDiagram = forwardRef<EditableAiDiagramHandle, EditableAiD
               rx={Math.max(8, w / 2)}
               ry={Math.max(8, h / 2)}
               fill={fill === "transparent" ? "none" : fill}
-              stroke={stroke}
-              strokeWidth={sw}
+              stroke={isSelected ? "#0B57D0" : stroke}
+              strokeWidth={isSelected ? Math.max(sw + 1, 3) : sw}
               strokeDasharray={dash}
             />
             {el.label && (
-              <foreignObject x={el.x + 12} y={el.y + 6} width={Math.max(20, w - 24)} height={Math.max(18, h - 12)}>
+              <foreignObject
+                x={el.x + 12}
+                y={el.y + 6}
+                width={Math.max(20, w - 24)}
+                height={Math.max(18, h - 12)}
+                className="pointer-events-none"
+              >
                 <div
                   style={{ fontSize: `${fs}px`, lineHeight: 1.25 }}
-                  className="w-full h-full flex items-center justify-center text-center font-medium text-[#191C23] select-none break-words overflow-hidden"
+                  className="w-full h-full flex items-center justify-center text-center font-semibold text-[#1F2328] select-none break-words overflow-hidden"
                 >
                   {el.label}
                 </div>
               </foreignObject>
             )}
-            {isSelected && (
+            {isSelected && tool === "select" && (
               <>
                 <rect
-                  x={el.x - 3}
-                  y={el.y - 3}
-                  width={w + 6}
-                  height={h + 6}
+                  x={el.x - 2}
+                  y={el.y - 2}
+                  width={w + 4}
+                  height={h + 4}
                   rx={6}
                   fill="none"
-                  stroke="#005BBF"
-                  strokeWidth={1.5}
+                  stroke="#0B57D0"
+                  strokeWidth={1.25}
                   strokeDasharray="4 3"
                   className="pointer-events-none"
                 />
-                <circle
-                  cx={el.x + w}
-                  cy={el.y + h}
-                  r={6}
-                  fill="#FFFFFF"
-                  stroke="#005BBF"
+                <rect
+                  x={el.x + w - 9}
+                  y={el.y + h - 9}
+                  width={16}
+                  height={16}
+                  rx={4}
+                  fill="#0B57D0"
+                  stroke="#FFFFFF"
                   strokeWidth={2}
-                  className="cursor-nwse-resize"
+                  style={{ cursor: "nwse-resize" }}
                   onPointerDown={(e) => startElementDrag(e, el, "resize-se")}
                 />
               </>
@@ -812,6 +917,7 @@ export const EditableAiDiagram = forwardRef<EditableAiDiagramHandle, EditableAiD
         const y2 = el.y2 ?? el.y;
         const dx = x2 - el.x;
         const dy = y2 - el.y;
+        const lenPx = Math.round(Math.hypot(dx, dy));
         const angle = Math.atan2(dy, dx);
         const head = Math.max(10, sw * 4.5);
         const ax1 = x2 - head * Math.cos(angle - Math.PI / 6);
@@ -819,84 +925,109 @@ export const EditableAiDiagram = forwardRef<EditableAiDiagramHandle, EditableAiD
         const ax2 = x2 - head * Math.cos(angle + Math.PI / 6);
         const ay2 = y2 - head * Math.sin(angle + Math.PI / 6);
         const mx = (el.x + x2) / 2;
-        const my = (el.y + y2) / 2 - 10;
+        const my = (el.y + y2) / 2;
 
         return (
           <g
             key={el.id}
-            className={cursorCls}
+            className={tool === "select" ? "cursor-move" : "pointer-events-none"}
             onPointerDown={(e) => startElementDrag(e, el, "move")}
             onDoubleClick={(e) => {
               e.stopPropagation();
               setSelectedId(el.id);
-              window.setTimeout(() => labelInputRef.current?.focus(), 10);
+              window.setTimeout(() => labelInputRef.current?.select(), 10);
             }}
           >
-            {/* Invisible thicker hit area for effortless clicking */}
-            <line x1={el.x} y1={el.y} x2={x2} y2={y2} stroke="transparent" strokeWidth={14} />
+            <line x1={el.x} y1={el.y} x2={x2} y2={y2} stroke="transparent" strokeWidth={16} />
             <line
               x1={el.x}
               y1={el.y}
               x2={x2}
               y2={y2}
-              stroke={isSelected ? "#005BBF" : stroke}
-              strokeWidth={sw}
+              stroke={isSelected ? "#0B57D0" : stroke}
+              strokeWidth={isSelected ? sw + 1.2 : sw}
               strokeDasharray={dash}
               strokeLinecap="round"
+              pointerEvents="none"
             />
-            {el.type === "arrow" && Math.hypot(dx, dy) > 4 && (
+            {el.type === "arrow" && lenPx > 4 && (
               <path
                 d={`M ${ax1} ${ay1} L ${x2} ${y2} L ${ax2} ${ay2}`}
                 fill="none"
-                stroke={isSelected ? "#005BBF" : stroke}
-                strokeWidth={sw}
+                stroke={isSelected ? "#0B57D0" : stroke}
+                strokeWidth={isSelected ? sw + 1 : sw}
                 strokeLinecap="round"
                 strokeLinejoin="round"
+                pointerEvents="none"
               />
             )}
             {el.label && (
-              <g>
+              <g pointerEvents="none">
                 <rect
-                  x={mx - Math.max(24, el.label.length * 3.8)}
-                  y={my - 9}
-                  width={Math.max(48, el.label.length * 7.6)}
+                  x={mx - Math.max(26, el.label.length * 3.9)}
+                  y={my - 20}
+                  width={Math.max(52, el.label.length * 7.8)}
                   height={18}
-                  rx={4}
-                  fill="rgba(255,255,255,0.92)"
+                  rx={9}
+                  fill="rgba(255,255,255,0.95)"
+                  stroke="#E2E8F0"
+                  strokeWidth={1}
                 />
                 <text
                   x={mx}
-                  y={my + 4}
+                  y={my - 7}
                   textAnchor="middle"
-                  fontSize={Math.min(13, fs)}
-                  fontWeight={500}
-                  fill={stroke}
-                  className="select-none"
+                  fontSize={Math.min(12.5, fs)}
+                  fontWeight={600}
+                  fill={isSelected ? "#0B57D0" : stroke}
                 >
                   {el.label}
                 </text>
               </g>
             )}
-            {isSelected && (
+            {(isSelected || isDraft) && (
               <>
+                {!el.label && lenPx > 10 && (
+                  <g pointerEvents="none">
+                    <rect
+                      x={mx - 24}
+                      y={my - 22}
+                      width={48}
+                      height={16}
+                      rx={8}
+                      fill="#0B57D0"
+                    />
+                    <text
+                      x={mx}
+                      y={my - 11}
+                      textAnchor="middle"
+                      fontSize={9.5}
+                      fontWeight={700}
+                      fill="#FFFFFF"
+                      fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+                    >
+                      {lenPx}px
+                    </text>
+                  </g>
+                )}
                 <circle
                   cx={el.x}
                   cy={el.y}
-                  r={6}
-                  fill="#FFFFFF"
-                  stroke="#005BBF"
+                  r={6.5}
+                  fill="#0B57D0"
+                  stroke="#FFFFFF"
                   strokeWidth={2}
-                  className="cursor-grab"
+                  style={{ cursor: "pointer" }}
                   onPointerDown={(e) => startElementDrag(e, el, "endpoint-start")}
                 />
                 <circle
                   cx={x2}
                   cy={y2}
-                  r={6}
-                  fill="#FFFFFF"
-                  stroke="#005BBF"
+                  r={6.5}
+                  fill="#0B57D0"
+                  stroke="#FFFFFF"
                   strokeWidth={2}
-                  className="cursor-grab"
+                  style={{ cursor: "pointer" }}
                   onPointerDown={(e) => startElementDrag(e, el, "endpoint-end")}
                 />
               </>
@@ -914,19 +1045,19 @@ export const EditableAiDiagram = forwardRef<EditableAiDiagramHandle, EditableAiD
             onDoubleClick={(e) => {
               e.stopPropagation();
               setSelectedId(el.id);
-              window.setTimeout(() => labelInputRef.current?.focus(), 10);
+              window.setTimeout(() => labelInputRef.current?.select(), 10);
             }}
           >
             {isSelected && (
               <rect
-                x={el.x - 5}
+                x={el.x - 6}
                 y={el.y - fs}
-                width={Math.max(40, el.label.length * (fs * 0.6) + 12)}
+                width={Math.max(44, el.label.length * (fs * 0.6) + 14)}
                 height={fs * 1.45}
-                rx={5}
-                fill="rgba(0,91,191,0.08)"
-                stroke="#005BBF"
-                strokeWidth={1.2}
+                rx={6}
+                fill="rgba(11,87,208,0.08)"
+                stroke="#0B57D0"
+                strokeWidth={1.4}
                 strokeDasharray="4 3"
               />
             )}
@@ -935,7 +1066,7 @@ export const EditableAiDiagram = forwardRef<EditableAiDiagramHandle, EditableAiD
               y={el.y}
               fontSize={fs}
               fontWeight={600}
-              fill={stroke}
+              fill={isSelected ? "#0B57D0" : stroke}
               className="select-none"
             >
               {el.label}
@@ -954,14 +1085,15 @@ export const EditableAiDiagram = forwardRef<EditableAiDiagramHandle, EditableAiD
             className={cursorCls}
             onPointerDown={(e) => startElementDrag(e, el, "move")}
           >
-            <path d={d} fill="none" stroke="transparent" strokeWidth={12} />
+            <path d={d} fill="none" stroke="transparent" strokeWidth={14} />
             <path
               d={d}
               fill="none"
-              stroke={isSelected ? "#005BBF" : stroke}
-              strokeWidth={sw}
+              stroke={isSelected ? "#0B57D0" : stroke}
+              strokeWidth={isSelected ? sw + 1 : sw}
               strokeLinecap="round"
               strokeLinejoin="round"
+              pointerEvents="none"
             />
           </g>
         );
@@ -970,292 +1102,541 @@ export const EditableAiDiagram = forwardRef<EditableAiDiagramHandle, EditableAiD
       return null;
     };
 
+    const selectedLineLen =
+      selectedEl && (selectedEl.type === "arrow" || selectedEl.type === "line")
+        ? Math.round(
+            Math.hypot(
+              (selectedEl.x2 ?? selectedEl.x + 100) - selectedEl.x,
+              (selectedEl.y2 ?? selectedEl.y) - selectedEl.y
+            )
+          )
+        : 0;
+
     return (
       <div className="space-y-3">
-        {/* AI summary line */}
-        {scene.summary && (
-          <div className="flex items-center justify-between gap-2 text-xs text-ws-on-surface-variant dark:text-neutral-400">
-            <span>
-              <strong className="text-ws-on-surface dark:text-neutral-200">{scene.title}:</strong>{" "}
-              {scene.summary}
-            </span>
-            <span className="shrink-0 text-[11px] opacity-80">
-              Kliknij element, aby przesunąć, zmienić rozmiar lub edytować tekst
-            </span>
-          </div>
-        )}
-
-        <div className="rounded-2xl border border-ws-outline-variant/85 dark:border-neutral-800 bg-white dark:bg-[#191B20] overflow-hidden">
-          {/* Top Vector Toolbar */}
-          <div
-            className={`flex flex-wrap items-center justify-between gap-2 bg-ws-surface-low/90 dark:bg-neutral-900/80 border-b border-ws-outline-variant/70 dark:border-neutral-800 ${
-              compact ? "px-2.5 py-1.5" : "px-3 py-2"
-            }`}
-          >
-            <div className="flex flex-wrap items-center gap-0.5">
+        {/* Górny pasek narzędzi w stylu FloorPlanEditor (pigułki + korekta AI) */}
+        <div className="p-2.5 rounded-2xl bg-ws-surface-low dark:bg-neutral-900/60 border border-ws-outline-variant/65 dark:border-neutral-800 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {/* Pigułkowy przełącznik narzędzi */}
+            <div className="inline-flex flex-wrap items-center gap-0.5 bg-ws-surface-lowest dark:bg-neutral-900 rounded-full border border-ws-outline-variant dark:border-neutral-700 p-0.5">
               <button
                 type="button"
                 onClick={() => setTool("select")}
-                className={toolBtn(tool === "select")}
-                title="Zaznacz, przesuwaj i edytuj elementy"
+                className={pillToolCls(tool === "select")}
+                title="Zaznacz, przesuwaj i zmieniaj rozmiary elementów"
               >
-                <MousePointer2 className="w-4 h-4 stroke-[1.75]" />
+                <MousePointer2 className="w-3.5 h-3.5 stroke-[1.75]" />
+                <span>Przesuń</span>
               </button>
-
-              <div className="w-px h-4 bg-ws-outline-variant/70 dark:bg-neutral-700 mx-1" />
-
               <button
                 type="button"
                 onClick={() => setTool("rect")}
-                className={toolBtn(tool === "rect")}
-                title="Dodaj blok / prostokąt"
+                className={pillToolCls(tool === "rect")}
+                title="Przeciągnij na płótnie, aby narysować blok / prostokąt"
               >
-                <Square className="w-4 h-4 stroke-[1.75]" />
+                <Square className="w-3.5 h-3.5 stroke-[1.75]" />
+                <span>Blok</span>
               </button>
               <button
                 type="button"
                 onClick={() => setTool("ellipse")}
-                className={toolBtn(tool === "ellipse")}
-                title="Dodaj owal / okrąg"
+                className={pillToolCls(tool === "ellipse")}
+                title="Przeciągnij na płótnie, aby narysować owal / okrąg"
               >
-                <Circle className="w-4 h-4 stroke-[1.75]" />
+                <Circle className="w-3.5 h-3.5 stroke-[1.75]" />
+                <span>Owal</span>
               </button>
               <button
                 type="button"
                 onClick={() => setTool("arrow")}
-                className={toolBtn(tool === "arrow")}
-                title="Dodaj strzałkę"
+                className={pillToolCls(tool === "arrow")}
+                title="Przeciągnij na płótnie, aby narysować strzałkę (Shift = pion/poziom)"
               >
-                <MoveUpRight className="w-4 h-4 stroke-[1.75]" />
+                <MoveUpRight className="w-3.5 h-3.5 stroke-[1.75]" />
+                <span>Strzałka</span>
               </button>
               <button
                 type="button"
                 onClick={() => setTool("line")}
-                className={toolBtn(tool === "line")}
-                title="Dodaj linię"
+                className={pillToolCls(tool === "line")}
+                title="Przeciągnij na płótnie, aby narysować linię (Shift = pion/poziom)"
               >
-                <Minus className="w-4 h-4 stroke-[1.75]" />
+                <Minus className="w-3.5 h-3.5 stroke-[1.75]" />
+                <span>Linia</span>
               </button>
               <button
                 type="button"
                 onClick={() => setTool("text")}
-                className={toolBtn(tool === "text")}
-                title="Dodaj napis"
+                className={pillToolCls(tool === "text")}
+                title="Kliknij na płótnie, aby dodać napis"
               >
-                <Type className="w-4 h-4 stroke-[1.75]" />
+                <Type className="w-3.5 h-3.5 stroke-[1.75]" />
+                <span>Tekst</span>
               </button>
               <button
                 type="button"
                 onClick={() => setTool("freehand")}
-                className={toolBtn(tool === "freehand")}
+                className={pillToolCls(tool === "freehand")}
                 title="Dorysuj odręcznie piórem"
               >
-                <PenTool className="w-4 h-4 stroke-[1.75]" />
+                <PenTool className="w-3.5 h-3.5 stroke-[1.75]" />
+                <span>Rysuj</span>
               </button>
-
-              <div className="w-px h-4 bg-ws-outline-variant/70 dark:bg-neutral-700 mx-1.5" />
-
-              <div className="flex items-center gap-1.5 px-0.5">
-                {STROKE_SWATCHES.map((s) => (
-                  <button
-                    key={s.value}
-                    type="button"
-                    onClick={() => {
-                      setActiveColor(s.value);
-                      if (selectedId) {
-                        updateElement(selectedId, { stroke: s.value }, true);
-                      }
-                    }}
-                    style={{ backgroundColor: s.value }}
-                    className={`w-4 h-4 rounded-full cursor-pointer transition-transform ${
-                      (selectedEl?.stroke || activeColor) === s.value
-                        ? "ring-2 ring-offset-2 ring-ws-primary scale-110"
-                        : "opacity-80 hover:opacity-100"
-                    }`}
-                    title={`Kolor linii/tekstu: ${s.label}`}
-                  />
-                ))}
-              </div>
             </div>
 
-            <div className="flex items-center gap-0.5">
+            {/* Pigułki akcji */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button type="button" onClick={handleQuickAddBlock} className={actionPillCls}>
+                <Plus className="w-3.5 h-3.5 stroke-[1.75]" />
+                <span>Dodaj blok</span>
+              </button>
               <button
                 type="button"
                 onClick={() => setShowGrid((g) => !g)}
-                className={toolBtn(showGrid)}
-                title="Siatka kropkowa"
+                className={`${actionPillCls} ${showGrid ? "border-ws-primary/50" : ""}`}
+                title="Pokaż lub ukryj siatkę"
               >
-                <Grid3x3 className="w-4 h-4 stroke-[1.75]" />
+                <Grid3x3 className="w-3.5 h-3.5 stroke-[1.75]" />
+                {!compact && <span>Siatka</span>}
               </button>
               <button
                 type="button"
                 onClick={handleUndo}
                 disabled={history.length === 0}
-                className={`${toolBtn(false)} disabled:opacity-35 disabled:cursor-not-allowed`}
-                title="Cofnij"
+                className={actionPillCls}
+                title="Cofnij (Ctrl/Cmd+Z)"
               >
-                <Undo2 className="w-4 h-4 stroke-[1.75]" />
+                <Undo2 className="w-3.5 h-3.5 stroke-[1.75]" />
               </button>
               <button
                 type="button"
                 onClick={handleRedo}
                 disabled={redoStack.length === 0}
-                className={`${toolBtn(false)} disabled:opacity-35 disabled:cursor-not-allowed`}
-                title="Ponów"
+                className={actionPillCls}
+                title="Ponów (Ctrl/Cmd+Shift+Z)"
               >
-                <Redo2 className="w-4 h-4 stroke-[1.75]" />
+                <Redo2 className="w-3.5 h-3.5 stroke-[1.75]" />
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDownloadPng()}
+                className={actionPillCls}
+                title="Pobierz grafikę w jakości 2× PNG"
+              >
+                <Download className="w-3.5 h-3.5 stroke-[1.75]" />
+                <span>PNG</span>
               </button>
             </div>
           </div>
 
-          {/* Live Selected Element Property Strip */}
-          {selectedEl && (
-            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-ws-primary-container/25 dark:bg-[#005BBF]/15 border-b border-ws-outline-variant/60 dark:border-neutral-800">
-              <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[200px]">
-                {selectedEl.type !== "freehand" && (
-                  <input
-                    ref={labelInputRef}
-                    type="text"
-                    value={selectedEl.label || ""}
-                    onChange={(e) => updateElement(selectedEl.id, { label: e.target.value })}
-                    placeholder="Wpisz etykietę elementu..."
-                    className="h-7 px-2.5 flex-1 min-w-[160px] max-w-xs rounded-lg bg-white dark:bg-neutral-900 border border-ws-outline-variant dark:border-neutral-700 text-xs text-ws-on-surface dark:text-neutral-100 outline-none focus:border-ws-primary"
-                  />
-                )}
-
-                {(selectedEl.type === "rect" || selectedEl.type === "ellipse") && (
-                  <div className="flex items-center gap-1">
-                    <span className="text-[11px] text-ws-on-surface-variant dark:text-neutral-400 mr-0.5">
-                      Tło:
-                    </span>
-                    {FILL_SWATCHES.map((f) => (
-                      <button
-                        key={f.value}
-                        type="button"
-                        onClick={() => updateElement(selectedEl.id, { fill: f.value }, true)}
-                        style={{
-                          backgroundColor: f.value === "transparent" ? "#FFFFFF" : f.value,
-                        }}
-                        className={`w-4 h-4 rounded border border-slate-300 cursor-pointer ${
-                          selectedEl.fill === f.value ? "ring-2 ring-ws-primary" : ""
-                        }`}
-                        title={`Wypełnienie: ${f.label}`}
-                      />
-                    ))}
-                  </div>
-                )}
-
-                {selectedEl.type !== "text" && selectedEl.type !== "freehand" && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      updateElement(selectedEl.id, { dashed: !selectedEl.dashed }, true)
-                    }
-                    className={`h-7 px-2 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer ${
-                      selectedEl.dashed
-                        ? "bg-ws-primary text-white border-ws-primary"
-                        : "bg-white dark:bg-neutral-900 text-ws-on-surface-variant border-ws-outline-variant dark:border-neutral-700"
-                    }`}
-                  >
-                    Przerywana
-                  </button>
-                )}
-              </div>
-
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={duplicateSelected}
-                  className={toolBtn(false)}
-                  title="Duplikuj element"
-                >
-                  <Copy className="w-3.5 h-3.5 stroke-[1.75]" />
-                </button>
-                <button
-                  type="button"
-                  onClick={deleteSelected}
-                  className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
-                  title="Usuń element (Delete)"
-                >
-                  <Trash2 className="w-3.5 h-3.5 stroke-[1.75]" />
-                </button>
-              </div>
+          {tool !== "select" && (
+            <div className="px-3 py-1.5 rounded-xl bg-ws-primary-container/60 dark:bg-[#005BBF]/20 text-[11px] text-ws-on-primary-container dark:text-blue-200 flex items-center justify-between gap-2">
+              <span>
+                Tryb rysowania: <strong>{TOOL_LABELS[tool]}</strong> — kliknij i przeciągnij na
+                płótnie (<code>Shift</code> = idealny pion/poziom, <code>Esc</code> = zakończ).
+              </span>
+              <button
+                type="button"
+                onClick={() => setTool("select")}
+                className="text-xs font-semibold underline shrink-0 cursor-pointer"
+              >
+                Zakończ rysowanie
+              </button>
             </div>
           )}
 
-          {/* Interactive SVG Surface */}
-          <div className="w-full bg-white relative select-none">
+          {/* Szybka korekta AI tekstem (1:1 jak w FloorPlanEditor) */}
+          <form onSubmit={(e) => void handleAiIterate(e)} className="flex items-center gap-1.5">
+            <input
+              type="text"
+              value={aiPrompt}
+              onChange={(e) => setAiPrompt(e.target.value)}
+              placeholder="Popraw grafikę przez AI (np. wyrównaj bloki w 2 kolumnach, dodaj sekcję filtrów, zamień kolory)..."
+              className="flex-1 px-3.5 py-1.5 text-xs rounded-full border border-ws-outline-variant dark:border-neutral-700 bg-ws-surface-lowest dark:bg-neutral-900 text-ws-on-surface dark:text-neutral-100 placeholder:text-ws-outline outline-none focus:border-ws-primary"
+            />
+            <button
+              type="submit"
+              disabled={isRefiningAi || !aiPrompt.trim()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-ws-primary hover:bg-[#004A9F] text-white text-xs font-medium cursor-pointer disabled:opacity-45 shrink-0 transition-colors"
+            >
+              {isRefiningAi ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin stroke-[1.75]" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5 stroke-[1.75]" />
+              )}
+              <span>{isRefiningAi ? "Poprawiam..." : "Popraw AI"}</span>
+            </button>
+          </form>
+
+          {aiError && <div className="text-xs text-rose-600 dark:text-rose-400 px-1">{aiError}</div>}
+        </div>
+
+        {/* Główna dwukolumnowa strefa robocza: Kanwa SVG + Panel właściwości (290px jak FloorPlanEditor) */}
+        <div
+          className={`grid grid-cols-1 ${
+            compact ? "lg:grid-cols-[minmax(0,1fr)_250px]" : "lg:grid-cols-[minmax(0,1fr)_280px]"
+          } gap-4 items-start`}
+        >
+          {/* Lewa kolumna: Interaktywna kanwa SVG */}
+          <div className="rounded-2xl border border-ws-outline-variant/80 dark:border-neutral-700 bg-white overflow-hidden p-2 select-none shadow-xs">
             <svg
               ref={svgRef}
-              viewBox={`0 0 ${scene.width || 800} ${scene.height || 440}`}
-              style={{ touchAction: "none" }}
+              viewBox={`0 0 ${width} ${height}`}
+              style={{
+                touchAction: "none",
+                cursor: tool === "select" ? "default" : "crosshair",
+              }}
               onPointerDown={handleCanvasPointerDown}
               onPointerMove={handleCanvasPointerMove}
               onPointerUp={handleCanvasPointerUp}
               onPointerCancel={handleCanvasPointerUp}
-              className={`w-full h-auto block ${
-                tool === "select" ? "cursor-default" : "cursor-crosshair"
-              }`}
+              className="w-full h-auto max-h-[500px] block"
             >
+              {/* Architektoniczna siatka 40px (#EEF2F6 jak w FloorPlanEditor) */}
               {showGrid && (
-                <defs>
-                  <pattern
-                    id="kg-ai-dot-grid"
-                    width="20"
-                    height="20"
-                    patternUnits="userSpaceOnUse"
-                  >
-                    <circle cx="10" cy="10" r="0.9" fill="#CBD5E1" />
-                  </pattern>
-                </defs>
+                <g pointerEvents="none">
+                  {Array.from({ length: Math.floor(width / 40) }).map((_, i) => {
+                    const x = (i + 1) * 40;
+                    return (
+                      <line
+                        key={`gx_${x}`}
+                        x1={x}
+                        y1={0}
+                        x2={x}
+                        y2={height}
+                        stroke="#EEF2F6"
+                        strokeWidth={1}
+                      />
+                    );
+                  })}
+                  {Array.from({ length: Math.floor(height / 40) }).map((_, i) => {
+                    const y = (i + 1) * 40;
+                    return (
+                      <line
+                        key={`gy_${y}`}
+                        x1={0}
+                        y1={y}
+                        x2={width}
+                        y2={y}
+                        stroke="#EEF2F6"
+                        strokeWidth={1}
+                      />
+                    );
+                  })}
+                </g>
               )}
-              <rect
-                x="0"
-                y="0"
-                width={scene.width || 800}
-                height={scene.height || 440}
-                fill={showGrid ? "url(#kg-ai-dot-grid)" : "#FFFFFF"}
-              />
 
               {scene.elements.map((el) => renderElementSvg(el))}
               {draftElement && renderElementSvg(draftElement, true)}
             </svg>
           </div>
-        </div>
 
-        {/* Live Iterative AI Refinement Bar */}
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-          <input
-            type="text"
-            value={aiPrompt}
-            onChange={(e) => setAiPrompt(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                void handleAiIterate();
-              }
-            }}
-            placeholder="Poproś AI o korektę na żywo (np. wyrównaj w 2 kolumnach, dodaj blok 'Balkon', połącz strzałką)..."
-            className="flex-1 h-9 px-3.5 rounded-xl bg-ws-surface-low dark:bg-neutral-900 border border-ws-outline-variant/80 dark:border-neutral-800 text-xs text-ws-on-surface dark:text-neutral-100 outline-none focus:border-ws-primary"
-          />
-          <button
-            type="button"
-            disabled={!aiPrompt.trim() || isRefiningAi}
-            onClick={handleAiIterate}
-            className="inline-flex items-center justify-center gap-1.5 h-9 px-4 rounded-xl bg-ws-surface-lowest dark:bg-neutral-900 border border-ws-outline-variant dark:border-neutral-700 text-xs font-medium text-ws-on-surface dark:text-neutral-100 hover:bg-ws-surface-container dark:hover:bg-neutral-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer shrink-0"
-          >
-            {isRefiningAi ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin stroke-[1.75]" />
+          {/* Prawa kolumna: Panel właściwości (Inspektor jak w FloorPlanEditor) */}
+          <div className="rounded-2xl border border-ws-outline-variant/75 dark:border-neutral-800 bg-ws-surface-low dark:bg-neutral-900/50 p-4 space-y-3">
+            {selectedEl ? (
+              <>
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-ws-outline-variant/60 dark:border-neutral-800">
+                  <span className="text-xs font-semibold text-ws-on-surface dark:text-neutral-100 truncate">
+                    {ELEMENT_TYPE_LABELS[selectedEl.type]}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={duplicateSelected}
+                      className="p-1 rounded-full text-ws-on-surface-variant hover:text-ws-on-surface hover:bg-ws-surface-container dark:hover:bg-neutral-800 cursor-pointer transition-colors"
+                      title="Duplikuj element"
+                    >
+                      <Copy className="w-3.5 h-3.5 stroke-[1.75]" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={deleteSelected}
+                      className="p-1 rounded-full text-ws-on-surface-variant hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer transition-colors"
+                      title="Usuń element (Del)"
+                    >
+                      <Trash2 className="w-3.5 h-3.5 stroke-[1.75]" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Badge wymiarów / długości */}
+                {(selectedEl.type === "rect" || selectedEl.type === "ellipse") && (
+                  <div className="text-[11px] font-wsmono text-ws-primary dark:text-blue-300 bg-ws-primary-container/45 dark:bg-[#005BBF]/20 px-2.5 py-1.5 rounded-xl flex items-center justify-between">
+                    <span>Wymiary:</span>
+                    <strong>
+                      {Math.round(selectedEl.w ?? 160)} × {Math.round(selectedEl.h ?? 80)} px
+                    </strong>
+                  </div>
+                )}
+
+                {(selectedEl.type === "arrow" || selectedEl.type === "line") && (
+                  <div className="text-[11px] font-wsmono text-ws-primary dark:text-blue-300 bg-ws-primary-container/45 dark:bg-[#005BBF]/20 px-2.5 py-1.5 rounded-xl flex items-center justify-between">
+                    <span>Długość odcinka:</span>
+                    <strong>{selectedLineLen} px</strong>
+                  </div>
+                )}
+
+                {/* Etykieta / tekst */}
+                {selectedEl.type !== "freehand" && (
+                  <div>
+                    <label className="block text-[11px] font-medium text-ws-on-surface-variant mb-1">
+                      Tekst / etykieta
+                    </label>
+                    <input
+                      ref={labelInputRef}
+                      type="text"
+                      value={selectedEl.label || ""}
+                      onChange={(e) => updateElement(selectedEl.id, { label: e.target.value })}
+                      placeholder="Wpisz opis elementu..."
+                      className="w-full px-3 py-1.5 text-xs rounded-xl border border-ws-outline-variant dark:border-neutral-700 bg-ws-surface-lowest dark:bg-neutral-900 text-ws-on-surface dark:text-neutral-100 outline-none focus:border-ws-primary"
+                    />
+                  </div>
+                )}
+
+                {/* Przełącznik kształtu / typu linii */}
+                {(selectedEl.type === "rect" || selectedEl.type === "ellipse") && (
+                  <div>
+                    <label className="block text-[11px] font-medium text-ws-on-surface-variant mb-1">
+                      Kształt
+                    </label>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {(["rect", "ellipse"] as const).map((t) => (
+                        <button
+                          key={t}
+                          type="button"
+                          onClick={() => updateElement(selectedEl.id, { type: t }, true)}
+                          className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
+                            selectedEl.type === t
+                              ? "bg-ws-primary text-white border-ws-primary"
+                              : "bg-ws-surface-lowest dark:bg-neutral-900 border-ws-outline-variant dark:border-neutral-700 text-ws-on-surface dark:text-neutral-200 hover:border-ws-primary"
+                          }`}
+                        >
+                          {t === "rect" ? "Prostokąt" : "Owal"}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {(selectedEl.type === "arrow" || selectedEl.type === "line") && (
+                  <div>
+                    <label className="block text-[11px] font-medium text-ws-on-surface-variant mb-1">
+                      Typ połączenia
+                    </label>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {(["arrow", "line"] as const).map((t) => (
+                        <button
+                          key={t}
+                          type="button"
+                          onClick={() => updateElement(selectedEl.id, { type: t }, true)}
+                          className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
+                            selectedEl.type === t
+                              ? "bg-ws-primary text-white border-ws-primary"
+                              : "bg-ws-surface-lowest dark:bg-neutral-900 border-ws-outline-variant dark:border-neutral-700 text-ws-on-surface dark:text-neutral-200 hover:border-ws-primary"
+                          }`}
+                        >
+                          {t === "arrow" ? "Strzałka" : "Linia prosta"}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Wymiary liczbowe */}
+                {(selectedEl.type === "rect" || selectedEl.type === "ellipse") && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-medium text-ws-on-surface-variant mb-1">
+                        Szerokość (px)
+                      </label>
+                      <input
+                        type="number"
+                        step="10"
+                        min="44"
+                        max={width - 20}
+                        value={Math.round(selectedEl.w ?? 160)}
+                        onChange={(e) => {
+                          const v = parseInt(e.target.value, 10);
+                          if (!Number.isNaN(v) && v >= 44 && v <= width - 20) {
+                            updateElement(selectedEl.id, { w: v }, true);
+                          }
+                        }}
+                        className="w-full px-2.5 py-1.5 text-xs font-wsmono rounded-xl border border-ws-outline-variant dark:border-neutral-700 bg-ws-surface-lowest dark:bg-neutral-900 text-ws-on-surface dark:text-neutral-100 outline-none focus:border-ws-primary"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-ws-on-surface-variant mb-1">
+                        Wysokość (px)
+                      </label>
+                      <input
+                        type="number"
+                        step="10"
+                        min="28"
+                        max={height - 20}
+                        value={Math.round(selectedEl.h ?? 80)}
+                        onChange={(e) => {
+                          const v = parseInt(e.target.value, 10);
+                          if (!Number.isNaN(v) && v >= 28 && v <= height - 20) {
+                            updateElement(selectedEl.id, { h: v }, true);
+                          }
+                        }}
+                        className="w-full px-2.5 py-1.5 text-xs font-wsmono rounded-xl border border-ws-outline-variant dark:border-neutral-700 bg-ws-surface-lowest dark:bg-neutral-900 text-ws-on-surface dark:text-neutral-100 outline-none focus:border-ws-primary"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* Rozmiar czcionki & styl linii */}
+                <div className="grid grid-cols-2 gap-2">
+                  {selectedEl.type !== "freehand" && (
+                    <div>
+                      <label className="block text-[11px] font-medium text-ws-on-surface-variant mb-1">
+                        Czcionka (px)
+                      </label>
+                      <input
+                        type="number"
+                        min="10"
+                        max="28"
+                        value={Math.round(selectedEl.fontSize ?? 14)}
+                        onChange={(e) => {
+                          const v = parseInt(e.target.value, 10);
+                          if (!Number.isNaN(v) && v >= 10 && v <= 28) {
+                            updateElement(selectedEl.id, { fontSize: v }, true);
+                          }
+                        }}
+                        className="w-full px-2.5 py-1.5 text-xs font-wsmono rounded-xl border border-ws-outline-variant dark:border-neutral-700 bg-ws-surface-lowest dark:bg-neutral-900 text-ws-on-surface dark:text-neutral-100 outline-none focus:border-ws-primary"
+                      />
+                    </div>
+                  )}
+                  {selectedEl.type !== "text" && (
+                    <div>
+                      <label className="block text-[11px] font-medium text-ws-on-surface-variant mb-1">
+                        Styl linii
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateElement(selectedEl.id, { dashed: !selectedEl.dashed }, true)
+                        }
+                        className={`w-full px-2.5 py-1.5 text-xs font-medium rounded-xl border transition-colors cursor-pointer ${
+                          selectedEl.dashed
+                            ? "bg-ws-primary text-white border-ws-primary"
+                            : "bg-ws-surface-lowest dark:bg-neutral-900 border-ws-outline-variant dark:border-neutral-700 text-ws-on-surface dark:text-neutral-200 hover:border-ws-primary"
+                        }`}
+                      >
+                        {selectedEl.dashed ? "Przerywana" : "Ciągła"}
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Kolor obramowania / tekstu */}
+                <div>
+                  <label className="block text-[11px] font-medium text-ws-on-surface-variant mb-1.5">
+                    Kolor obramowania / tekstu
+                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {STROKE_SWATCHES.map((s) => (
+                      <button
+                        key={s.value}
+                        type="button"
+                        onClick={() => {
+                          setActiveColor(s.value);
+                          updateElement(selectedEl.id, { stroke: s.value }, true);
+                        }}
+                        style={{ backgroundColor: s.value }}
+                        className={`w-5 h-5 rounded-full cursor-pointer transition-transform ${
+                          (selectedEl.stroke || "#191C23") === s.value
+                            ? "ring-2 ring-offset-2 ring-ws-primary scale-110"
+                            : "opacity-80 hover:opacity-100"
+                        }`}
+                        title={s.label}
+                      />
+                    ))}
+                  </div>
+                </div>
+
+                {/* Kolor wypełnienia */}
+                {(selectedEl.type === "rect" || selectedEl.type === "ellipse") && (
+                  <div>
+                    <label className="block text-[11px] font-medium text-ws-on-surface-variant mb-1.5">
+                      Wypełnienie tła
+                    </label>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {FILL_SWATCHES.map((f) => (
+                        <button
+                          key={f.value}
+                          type="button"
+                          onClick={() => updateElement(selectedEl.id, { fill: f.value }, true)}
+                          style={{
+                            backgroundColor: f.value === "transparent" ? "#FFFFFF" : f.value,
+                          }}
+                          className={`w-5 h-5 rounded-md border border-slate-300 cursor-pointer transition-transform ${
+                            selectedEl.fill === f.value
+                              ? "ring-2 ring-offset-1 ring-ws-primary scale-110"
+                              : "hover:scale-105"
+                          }`}
+                          title={f.label}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={deleteSelected}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-full bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-xs font-medium hover:bg-rose-100 dark:hover:bg-rose-950/60 cursor-pointer transition-colors"
+                >
+                  <Trash2 className="w-3.5 h-3.5 stroke-[1.75]" />
+                  <span>Usuń ten element</span>
+                </button>
+              </>
             ) : (
-              <Sparkles className="w-3.5 h-3.5 stroke-[1.75]" />
-            )}
-            <span>{isRefiningAi ? "Poprawiam..." : "Popraw przez AI"}</span>
-          </button>
-        </div>
+              <>
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-ws-outline-variant/60 dark:border-neutral-800">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-ws-on-surface dark:text-neutral-100">
+                    <Layers className="w-3.5 h-3.5 text-ws-on-surface-variant stroke-[1.75]" />
+                    <span>Elementy grafiki ({scene.elements.length})</span>
+                  </span>
+                </div>
 
-        {aiError && (
-          <div className="text-xs text-rose-600 dark:text-rose-400">{aiError}</div>
-        )}
+                {scene.summary && (
+                  <p className="text-[11px] text-ws-on-surface-variant dark:text-neutral-400 leading-relaxed">
+                    {scene.summary}
+                  </p>
+                )}
+
+                {/* Klikalna lista warstw */}
+                <div className="space-y-1 max-h-56 overflow-y-auto pr-0.5">
+                  {scene.elements.map((el, idx) => (
+                    <button
+                      key={el.id}
+                      type="button"
+                      onClick={() => {
+                        setTool("select");
+                        setSelectedId(el.id);
+                      }}
+                      className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-ws-surface-lowest dark:bg-neutral-900 border border-ws-outline-variant/65 dark:border-neutral-800 hover:border-ws-primary text-left text-xs text-ws-on-surface dark:text-neutral-200 transition-colors cursor-pointer"
+                    >
+                      <span className="truncate font-medium">
+                        {el.label?.trim() || `${ELEMENT_TYPE_LABELS[el.type]} #${idx + 1}`}
+                      </span>
+                      <span className="text-[10px] text-ws-on-surface-variant shrink-0">
+                        {ELEMENT_TYPE_LABELS[el.type].split(" ")[0]}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+
+                <p className="text-[11px] text-ws-on-surface-variant leading-relaxed pt-1 border-t border-ws-outline-variant/50 dark:border-neutral-800">
+                  Kliknij dowolny element na płótnie lub z listy powyżej, aby zmienić jego napis,
+                  wymiary, kolor lub przesunąć.
+                </p>
+              </>
+            )}
+          </div>
+        </div>
       </div>
     );
   }

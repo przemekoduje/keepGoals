@@ -260,6 +260,10 @@ export const NoteModal: React.FC<NoteModalProps> = ({
   const [showAiChat, setShowAiChat] = useState(false);
   const [showVoiceSupplement, setShowVoiceSupplement] = useState(false);
   const [showSketchModal, setShowSketchModal] = useState(false);
+  const [sketchEditTarget, setSketchEditTarget] = useState<{
+    url: string;
+    caption: string;
+  } | null>(null);
   const [pendingVoiceSketch, setPendingVoiceSketch] = useState<{
     blob: Blob;
     caption: string;
@@ -2091,6 +2095,10 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                           });
                         }
                       }}
+                      onRefineSketchInEditor={(sketchUrl, title) => {
+                        setSketchEditTarget({ url: sketchUrl, caption: title });
+                        setShowSketchModal(true);
+                      }}
                       onImageClick={openLightboxBySrc}
                     />
                   </>
@@ -3115,9 +3123,15 @@ export const NoteModal: React.FC<NoteModalProps> = ({
         <Suspense fallback={null}>
           <NoteSketchModal
             note={{ ...note, content: editContent }}
-            onClose={() => setShowSketchModal(false)}
+            initialImageUrl={sketchEditTarget?.url ?? null}
+            initialCaption={sketchEditTarget?.caption ?? ""}
+            onClose={() => {
+              setShowSketchModal(false);
+              setSketchEditTarget(null);
+            }}
             onSaved={(updatedNote, revisionId) => {
               setShowSketchModal(false);
+              setSketchEditTarget(null);
               setEditContent(updatedNote.content);
               setLastSupplementRevision({
                 revisionId,
@@ -3131,6 +3145,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
             }}
             onSendToAiSupplement={(sketchBlob, caption) => {
               setShowSketchModal(false);
+              setSketchEditTarget(null);
               setPendingVoiceSketch({ blob: sketchBlob, caption });
               setShowVoiceSupplement(true);
             }}

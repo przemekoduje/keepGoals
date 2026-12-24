@@ -10,6 +10,7 @@ import {
   Loader2,
   Check,
   X,
+  Sparkles,
 } from "lucide-react";
 import type { NoteSubnote } from "../services/api";
 import { MarkdownRenderer, stripDecorativeEmojis } from "./MarkdownRenderer";
@@ -51,6 +52,7 @@ interface SubnotesSectionProps {
   onAddSketch: () => void;
   onUpdateContent: (subnoteId: string, newContent: string) => Promise<void>;
   onDeleteSubnote: (subnoteId: string) => Promise<void>;
+  onRefineSketchInEditor?: (sketchUrl: string, title: string) => void;
   onImageClick?: (src: string, alt?: string) => void;
 }
 
@@ -73,6 +75,7 @@ export const SubnotesSection: React.FC<SubnotesSectionProps> = ({
   onAddSketch,
   onUpdateContent,
   onDeleteSubnote,
+  onRefineSketchInEditor,
   onImageClick,
 }) => {
   const [sectionOpen, setSectionOpen] = useState(true);
@@ -219,6 +222,18 @@ export const SubnotesSection: React.FC<SubnotesSectionProps> = ({
 
                   {/* Delete / Confirm Inline Actions */}
                   <div className="flex items-center gap-1.5 shrink-0">
+                    {sub.sketch_url && onRefineSketchInEditor && !isCollapsed && (
+                      <button
+                        type="button"
+                        onClick={() => onRefineSketchInEditor(sub.sketch_url!, sub.title || "Szkic")}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium border bg-white dark:bg-neutral-900 border-ws-outline-variant/75 dark:border-neutral-700 text-ws-on-surface-variant hover:text-ws-primary hover:border-ws-primary/50 transition-colors cursor-pointer"
+                        title="Otwórz w edytorze wektorowym AI, aby dopracować grafikę"
+                      >
+                        <Sparkles className="w-3 h-3 stroke-[1.75]" />
+                        <span className="hidden md:inline">Edytuj grafikę AI</span>
+                      </button>
+                    )}
+
                     {sub.raw_transcript && !isCollapsed && (
                       <button
                         type="button"

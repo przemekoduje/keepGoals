@@ -534,6 +534,8 @@ interface NoteSketchModalProps {
   onClose: () => void;
   onSaved: (updatedNote: Note, revisionId: string) => void;
   onSendToAiSupplement: (sketchBlob: Blob, caption: string) => void;
+  initialImageUrl?: string | null;
+  initialCaption?: string;
 }
 
 export const NoteSketchModal: React.FC<NoteSketchModalProps> = ({
@@ -541,10 +543,12 @@ export const NoteSketchModal: React.FC<NoteSketchModalProps> = ({
   onClose,
   onSaved,
   onSendToAiSupplement,
+  initialImageUrl = null,
+  initialCaption = "",
 }) => {
   const sketchRef = useRef<SketchPadHandle>(null);
   const aiDiagramRef = useRef<EditableAiDiagramHandle>(null);
-  const [caption, setCaption] = useState("");
+  const [caption, setCaption] = useState(initialCaption);
   const [hasDrawing, setHasDrawing] = useState(false);
   const [activeView, setActiveView] = useState<"sketch" | "ai">("sketch");
   const [aiScene, setAiScene] = useState<EditableDiagramScene | null>(null);
@@ -552,6 +556,43 @@ export const NoteSketchModal: React.FC<NoteSketchModalProps> = ({
   const [isGeneratingAi, setIsGeneratingAi] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const autoRefinedRef = useRef(false);
+
+  // If opened directly from an existing saved sketch/image to refine with AI
+  useEffect(() => {
+    if (!initialImageUrl || autoRefinedRef.current) return;
+    autoRefinedRef.current = true;
+    let cancelled = false;
+    setIsGeneratingAi(true);
+    setErrorMsg(null);
+    fetch(initialImageUrl)
+      .then((r) => {
+        if (!r.ok) throw new Error("Nie udało się wczytać zapisanej grafiki.");
+        return r.blob();
+      })
+      .then((blob) => refineSketchWithAi(note.id, blob, initialCaption))
+      .then((scene) => {
+        if (cancelled) return;
+        setAiScene(scene);
+        setAiSceneGenId((n) => n + 1);
+        if (!initialCaption && scene.title) setCaption(scene.title);
+        setActiveView("ai");
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setErrorMsg(
+          err instanceof Error
+            ? err.message
+            : "Nie udało się otworzyć zapisanej grafiki w edytorze AI."
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setIsGeneratingAi(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [initialImageUrl, initialCaption, note.id]);
 
   const exportActiveBlob = async (): Promise<Blob | null> => {
     if (activeView === "ai" && aiDiagramRef.current) {
@@ -620,7 +661,9 @@ export const NoteSketchModal: React.FC<NoteSketchModalProps> = ({
       }}
     >
       <div
-        className="w-full max-w-4xl max-h-[92vh] flex flex-col rounded-3xl bg-ws-surface-lowest dark:bg-[#191B20] border border-ws-outline-variant/85 dark:border-neutral-800 shadow-2xl overflow-hidden"
+        className={`w-full ${
+          activeView === "ai" ? "max-w-6xl" : "max-w-4xl"
+        } max-h-[92vh] flex flex-col rounded-3xl bg-ws-surface-lowest dark:bg-[#191B20] border border-ws-outline-variant/85 dark:border-neutral-800 shadow-2xl overflow-hidden transition-[max-width] duration-200`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-3 px-6 py-4 border-b border-ws-outline-variant/70 dark:border-neutral-800 shrink-0">
@@ -720,19 +763,30 @@ export const NoteSketchModal: React.FC<NoteSketchModalProps> = ({
             </button>
           </div>
 
-          {/* Keep hand-drawn SketchPad mounted even when viewing AI version so nothing is lost */}
-          <div className={activeView === "sketch" ? "" : "hidden"}>
-            <SketchPad ref={sketchRef} height={380} onHasDrawingChange={setHasDrawing} />
-          </div>
+          {initialImageUrl && isGeneratingAi && !aiScene ? (
+            <div className="py-20 flex flex-col items-center justify-center gap-3 rounded-2xl border border-ws-outline-variant/75 dark:border-neutral-800 bg-ws-surface-low/60 dark:bg-neutral-900/40">
+              <Loader2 className="w-7 h-7 animate-spin text-ws-primary stroke-[1.75]" />
+              <div className="text-sm font-medium text-ws-on-surface dark:text-neutral-200">
+                Przygotowuję edytowalną wersję grafiki w edytorze AI...
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* Keep hand-drawn SketchPad mounted even when viewing AI version so nothing is lost */}
+              <div className={activeView === "sketch" ? "" : "hidden"}>
+                <SketchPad ref={sketchRef} height={380} onHasDrawingChange={setHasDrawing} />
+              </div>
 
-          {activeView === "ai" && aiScene && (
-            <EditableAiDiagram
-              key={aiSceneGenId}
-              ref={aiDiagramRef}
-              noteId={note.id}
-              initialScene={aiScene}
-              onSceneChange={setAiScene}
-            />
+              {activeView === "ai" && aiScene && (
+                <EditableAiDiagram
+                  key={aiSceneGenId}
+                  ref={aiDiagramRef}
+                  noteId={note.id}
+                  initialScene={aiScene}
+                  onSceneChange={setAiScene}
+                />
+              )}
+            </>
           )}
         </div>
 

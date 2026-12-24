@@ -424,7 +424,11 @@ export const VoiceSupplementModal: React.FC<VoiceSupplementModalProps> = ({
     >
       <div
         className={`w-full ${
-          showSketchPad && step === "record" ? "max-w-4xl" : "max-w-3xl"
+          showSketchPad && step === "record"
+            ? sketchSubView === "ai"
+              ? "max-w-6xl"
+              : "max-w-4xl"
+            : "max-w-3xl"
         } max-h-[92vh] flex flex-col rounded-3xl bg-ws-surface-lowest dark:bg-[#191B20] border border-ws-outline-variant/85 dark:border-neutral-800 shadow-2xl overflow-hidden transition-[max-width] duration-200`}
         onClick={(e) => e.stopPropagation()}
       >
