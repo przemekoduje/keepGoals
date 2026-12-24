@@ -52,6 +52,7 @@ import {
   stripDecorativeEmojis,
   type MarkdownMediaLinkPayload,
 } from "./MarkdownRenderer";
+import { SubnotesSection, hasLegacyInlineSubnotes } from "./SubnotesSection";
 const RichMarkdownEditor = lazy(() =>
   import("./RichMarkdownEditor").then((m) => ({ default: m.RichMarkdownEditor }))
 );
@@ -95,6 +96,9 @@ import {
   downloadNoteZip,
   downloadNoteMediaFile,
   restoreNoteRevision,
+  updateNoteSubnote,
+  deleteNoteSubnote,
+  organizeLegacySubnotes,
 } from "../services/api";
 import type {
   Note,
@@ -262,9 +266,10 @@ export const NoteModal: React.FC<NoteModalProps> = ({
   } | null>(null);
   const [lastSupplementRevision, setLastSupplementRevision] = useState<{
     revisionId: string;
-    mode: "append" | "merge";
+    message: string;
   } | null>(null);
   const [isRestoringRevision, setIsRestoringRevision] = useState(false);
+  const organizedLegacyNoteIdRef = useRef<string | null>(null);
   const [editContent, setEditContent] = useState(note.content);
   const [isSaving, setIsSaving] = useState(false);
   const [copiedNote, setCopiedNote] = useState(false);
@@ -310,7 +315,25 @@ export const NoteModal: React.FC<NoteModalProps> = ({
   };
 
   // Extracted content metadata
-  const extractedImages = useMemo(() => extractMarkdownImages(note.content), [note.content]);
+  const extractedImages = useMemo(() => {
+    const base = extractMarkdownImages(note.content);
+    const seen = new Set(base.map((img) => img.src));
+    for (const sub of note.subnotes || []) {
+      if (sub.sketch_url && !seen.has(sub.sketch_url)) {
+        seen.add(sub.sketch_url);
+        base.push({ src: sub.sketch_url, alt: sub.title || "Szkic" });
+      }
+      if (sub.content) {
+        for (const img of extractMarkdownImages(sub.content)) {
+          if (!seen.has(img.src)) {
+            seen.add(img.src);
+            base.push(img);
+          }
+        }
+      }
+    }
+    return base;
+  }, [note.content, note.subnotes]);
   const noteVideos = useMemo<NoteVideoSource[]>(() => {
     const list: NoteVideoSource[] = [];
     const seen = new Set<string>();
@@ -822,6 +845,33 @@ export const NoteModal: React.FC<NoteModalProps> = ({
       setEditContent(note.content);
     }
   }, [note.content, isEditing]);
+
+  // Automatically organize any legacy inline subnotes/sketches from note.content into structured note.subnotes
+  useEffect(() => {
+    if (isEditing) return;
+    if (organizedLegacyNoteIdRef.current === note.id) return;
+    if (!hasLegacyInlineSubnotes(note.content)) return;
+    organizedLegacyNoteIdRef.current = note.id;
+
+    organizeLegacySubnotes(note.id)
+      .then((res) => {
+        if (res.migrated_count > 0) {
+          setEditContent(res.note.content);
+          if (onNoteUpdated) {
+            onNoteUpdated(res.note);
+          }
+          if (res.revision_id) {
+            setLastSupplementRevision({
+              revisionId: res.revision_id,
+              message: `Uporządkowano ${res.migrated_count} wcześniejsze dopiski do sekcji „Subnotatki i szkice” (możesz je teraz usuwać pojedynczo).`,
+            });
+          }
+        }
+      })
+      .catch((err) => {
+        console.warn("Nie udało się automatycznie uporządkować subnotatek:", err);
+      });
+  }, [note.id, note.content, isEditing, onNoteUpdated]);
 
   useEffect(() => {
     if (!isEditingTitle) {
@@ -1956,10 +2006,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                       <div className="mb-4 flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-emerald-50/90 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/60">
                         <div className="flex items-center gap-2 text-xs text-emerald-900 dark:text-emerald-200">
                           <ShieldCheck className="w-4 h-4 shrink-0 stroke-[1.75]" />
-                          <span>
-                            Subnotatka głosowa została dopisana. Kopia bezpieczeństwa poprzedniej
-                            wersji została zapisana.
-                          </span>
+                          <span>{lastSupplementRevision.message}</span>
                         </div>
                         <div className="flex items-center gap-2">
                           <button
@@ -1996,7 +2043,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                             ) : (
                               <RotateCcw className="w-3.5 h-3.5 stroke-[1.75]" />
                             )}
-                            <span>Cofnij uzupełnienie</span>
+                            <span>Cofnij zmianę</span>
                           </button>
                           <button
                             type="button"
@@ -2019,25 +2066,31 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                       activeMediaUrl={activeViewerMedia?.url || null}
                     />
 
-                    <div className="mt-8 pt-5 border-t border-ws-outline-variant/50 dark:border-neutral-800/80 flex flex-wrap items-center gap-2.5">
-                      <button
-                        type="button"
-                        onClick={() => setShowVoiceSupplement(true)}
-                        className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-ws-surface-low dark:bg-neutral-900 border border-ws-outline-variant/80 dark:border-neutral-700 text-xs sm:text-sm font-medium text-ws-on-surface-variant dark:text-neutral-300 hover:text-ws-on-surface dark:hover:text-white hover:border-ws-primary/50 hover:bg-ws-surface-container/60 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
-                      >
-                        <Mic className="w-4 h-4 stroke-[1.75]" />
-                        <span>Dodaj subnotatkę głosową (AI)</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setShowSketchModal(true)}
-                        className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-ws-surface-low dark:bg-neutral-900 border border-ws-outline-variant/80 dark:border-neutral-700 text-xs sm:text-sm font-medium text-ws-on-surface-variant dark:text-neutral-300 hover:text-ws-on-surface dark:hover:text-white hover:border-ws-primary/50 hover:bg-ws-surface-container/60 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
-                      >
-                        <PenTool className="w-4 h-4 stroke-[1.75]" />
-                        <span>Dodaj szkic</span>
-                      </button>
-                    </div>
+                    <SubnotesSection
+                      subnotes={note.subnotes || []}
+                      onAddVoice={() => setShowVoiceSupplement(true)}
+                      onAddSketch={() => setShowSketchModal(true)}
+                      onUpdateContent={async (subnoteId, newContent) => {
+                        const updated = await updateNoteSubnote(note.id, subnoteId, {
+                          content: newContent,
+                        });
+                        if (onNoteUpdated) {
+                          onNoteUpdated(updated);
+                        }
+                      }}
+                      onDeleteSubnote={async (subnoteId) => {
+                        const res = await deleteNoteSubnote(note.id, subnoteId);
+                        if (onNoteUpdated) {
+                          onNoteUpdated(res.note);
+                        }
+                        setLastSupplementRevision({
+                          revisionId: res.revision_id,
+                          message:
+                            "Wybrana subnotatka została usunięta (główna notatka pozostała nienaruszona).",
+                        });
+                      }}
+                      onImageClick={openLightboxBySrc}
+                    />
                   </>
                 ) : (
                   <button
@@ -3064,7 +3117,10 @@ export const NoteModal: React.FC<NoteModalProps> = ({
             onSaved={(updatedNote, revisionId) => {
               setShowSketchModal(false);
               setEditContent(updatedNote.content);
-              setLastSupplementRevision({ revisionId, mode: "append" });
+              setLastSupplementRevision({
+                revisionId,
+                message: "Szkic został zapisany w sekcji „Subnotatki i szkice” (z kopią bezpieczeństwa).",
+              });
               if (onNoteUpdated) {
                 onNoteUpdated(updatedNote);
               } else {
@@ -3090,11 +3146,15 @@ export const NoteModal: React.FC<NoteModalProps> = ({
               setShowVoiceSupplement(false);
               setPendingVoiceSketch(null);
             }}
-            onApplied={(updatedNote, revisionId, appliedMode) => {
+            onApplied={(updatedNote, revisionId) => {
               setShowVoiceSupplement(false);
               setPendingVoiceSketch(null);
               setEditContent(updatedNote.content);
-              setLastSupplementRevision({ revisionId, mode: appliedMode });
+              setLastSupplementRevision({
+                revisionId,
+                message:
+                  "Subnotatka głosowa została zapisana (z kopią bezpieczeństwa poprzedniej wersji).",
+              });
               if (onNoteUpdated) {
                 onNoteUpdated(updatedNote);
               } else {

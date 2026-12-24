@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from "react";
 import { createPortal } from "react-dom";
-import { Palette, Bell, Share2, Image, Archive, ArchiveRestore, MoreVertical, Pin, Check, Trash2, Type, Tag, GripHorizontal, Play, Headphones, CalendarDays, FolderKanban, X, RotateCw, Loader2, AlertCircle, Clock, Eye, CheckCircle2, Building2, ExternalLink, ArrowRight, Sparkles } from "lucide-react";
+import { Palette, Bell, Share2, Image, Archive, ArchiveRestore, MoreVertical, Pin, Check, Trash2, Type, Tag, GripHorizontal, Play, Headphones, CalendarDays, FolderKanban, X, RotateCw, Loader2, AlertCircle, Clock, Eye, CheckCircle2, Building2, ExternalLink, ArrowRight, Sparkles, Layers } from "lucide-react";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { MarkdownRenderer, stripDecorativeEmojis } from "./MarkdownRenderer";
@@ -864,6 +864,20 @@ export const NoteCard: React.FC<NoteCardProps> = ({
             )}
           </span>
         </div>
+
+        {note.subnotes && note.subnotes.length > 0 && (
+          <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-ws-on-surface-variant dark:text-slate-400">
+            <Layers className="w-3.5 h-3.5 stroke-[1.75]" />
+            <span>
+              {note.subnotes.length}{" "}
+              {note.subnotes.length === 1
+                ? "subnotatka / szkic"
+                : note.subnotes.length < 5
+                  ? "subnotatki / szkice"
+                  : "subnotatek / szkiców"}
+            </span>
+          </div>
+        )}
 
         {/* Kółeczka ze zdjęciami / inicjałami użytkowników dla delegowanych i przypisanych zadań */}
         {avatarBadges.length > 0 && (

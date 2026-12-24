@@ -9,6 +9,17 @@ export interface NoteEvent {
   description?: string;
 }
 
+export interface NoteSubnote {
+  id: string;
+  kind: "voice" | "sketch" | "voice_sketch" | "text" | string;
+  title: string;
+  content: string;
+  summary?: string;
+  raw_transcript?: string | null;
+  sketch_url?: string | null;
+  created_at: string;
+}
+
 export interface Delegation {
   id: string;
   note_id: string;
@@ -57,6 +68,7 @@ export interface Note {
   color?: string | null;
   is_archived?: boolean;
   reminder_at?: string | null;
+  subnotes?: NoteSubnote[];
 }
 
 export interface Project {
@@ -2311,6 +2323,61 @@ export async function refineSketchWithAi(
       (typeof errBody?.detail === "string" ? errBody.detail : null) ||
       `Nie udało się wygenerować wersji AI szkicu (${response.status})`;
     throw new Error(msg);
+  }
+  return response.json();
+}
+
+export async function updateNoteSubnote(
+  noteId: string,
+  subnoteId: string,
+  patch: { title?: string; content?: string }
+): Promise<Note> {
+  const headers = await getAuthHeaders();
+  const response = await fetch(
+    `${API_URL}/api/v1/notes/${encodeURIComponent(noteId)}/subnotes/${encodeURIComponent(subnoteId)}`,
+    {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify(patch),
+    }
+  );
+  if (!response.ok) {
+    throw new Error(`Nie udało się zaktualizować subnotatki (${response.status})`);
+  }
+  return response.json();
+}
+
+export async function deleteNoteSubnote(
+  noteId: string,
+  subnoteId: string
+): Promise<{ note: Note; revision_id: string }> {
+  const headers = await getAuthHeaders();
+  const response = await fetch(
+    `${API_URL}/api/v1/notes/${encodeURIComponent(noteId)}/subnotes/${encodeURIComponent(subnoteId)}`,
+    {
+      method: "DELETE",
+      headers,
+    }
+  );
+  if (!response.ok) {
+    throw new Error(`Nie udało się usunąć subnotatki (${response.status})`);
+  }
+  return response.json();
+}
+
+export async function organizeLegacySubnotes(
+  noteId: string
+): Promise<{ note: Note; revision_id: string | null; migrated_count: number }> {
+  const headers = await getAuthHeaders();
+  const response = await fetch(
+    `${API_URL}/api/v1/notes/${encodeURIComponent(noteId)}/subnotes/organize-legacy`,
+    {
+      method: "POST",
+      headers,
+    }
+  );
+  if (!response.ok) {
+    throw new Error(`Nie udało się uporządkować subnotatek (${response.status})`);
   }
   return response.json();
 }

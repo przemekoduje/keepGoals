@@ -69,6 +69,16 @@ class NoteEvent(BaseModel):
     date_end: Optional[str] = Field(default=None, description="Data i czas zakończenia (format ISO, np. 20240101T130000Z)")
     description: Optional[str] = Field(default="", description="Opis wydarzenia")
 
+class NoteSubnote(BaseModel):
+    id: str = Field(..., description="Unikalny identyfikator subnotatki")
+    kind: str = Field(default="voice", description="Typ: voice | sketch | voice_sketch | text")
+    title: str = Field(default="Subnotatka", description="Tytuł subnotatki lub szkicu")
+    content: str = Field(default="", description="Treść Markdown subnotatki")
+    summary: Optional[str] = Field(default="", description="Krótkie podsumowanie AI")
+    raw_transcript: Optional[str] = Field(default=None, description="Surowa transkrypcja nagrania")
+    sketch_url: Optional[str] = Field(default=None, description="URL zapisanego szkicu")
+    created_at: str = Field(default="", description="Data utworzenia (ISO lub czytelny format)")
+
 class NoteBase(BaseModel):
     title: Optional[str] = Field(default=None, description="Opcjonalny tytuł notatki")
     content: str = Field(..., description="Główna treść notatki")
@@ -101,6 +111,7 @@ class NoteBase(BaseModel):
     color: Optional[str] = Field(default=None, description="Opcjonalny klucz koloru tła kafelki notatki")
     is_archived: bool = Field(default=False, description="Czy notatka jest zarchiwizowana")
     reminder_at: Optional[str] = Field(default=None, description="Opcjonalna data i godzina przypomnienia (ISO)")
+    subnotes: Optional[List[NoteSubnote]] = Field(default=[], description="Ustrukturyzowana lista subnotatek głosowych i szkiców")
 
 class NoteCreate(NoteBase):
     pass

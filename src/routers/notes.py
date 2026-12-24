@@ -705,8 +705,22 @@ def ai_chat_note(
     from src.routers.sources import build_sources_text_context
     sources_ctx = build_sources_text_context(db, uid, note_id)
 
+    combined_note_content = note.get("content") or ""
+    structured_subnotes = note.get("subnotes") or []
+    if structured_subnotes:
+        sub_parts = []
+        for s in structured_subnotes:
+            if not isinstance(s, dict):
+                continue
+            st = (s.get("title") or "Subnotatka").strip()
+            sc = (s.get("content") or "").strip()
+            if sc:
+                sub_parts.append(f"### {st}\n{sc}")
+        if sub_parts:
+            combined_note_content = f"{combined_note_content.rstrip()}\n\n[SUBNOTATKI]:\n" + "\n\n".join(sub_parts)
+
     ai_response = chat_with_ai_about_note(
-        note_content=note["content"], 
+        note_content=combined_note_content,
         chat_history=trimmed_history,
         media_url=note.get("media_url"),
         media_type=note.get("media_type"),
@@ -1251,6 +1265,113 @@ class VoiceSupplementApplyRequest(BaseModel):
     allow_modifications_consent: bool = Field(default=False, description="Dodatkowa zgoda, jeśli walidator wykrył modyfikację starych linii")
 
 
+def _save_note_revision(note_ref, note: dict, reason: str, subnote_title: str = "") -> str:
+    rev_ref = note_ref.collection("revisions").document()
+    rev_ref.set({
+        "content": note.get("content") or "",
+        "subnotes": list(note.get("subnotes") or []),
+        "captured_photos": list(note.get("captured_photos") or []),
+        "raw_transcript": note.get("raw_transcript"),
+        "events": list(note.get("events") or []),
+        "suggested_assignees": list(note.get("suggested_assignees") or []),
+        "created_at": datetime.now(timezone.utc),
+        "reason": reason,
+        "subnote_title": subnote_title,
+    })
+    return rev_ref.id
+
+
+_LEGACY_SUBNOTE_HEADING_RE = re.compile(
+    r"^###\s+(?:(Uzupełnienie(?:\s+głosowe)?)\s*\(([^)]+)\)(?:\s*[—–-]\s*(.+))?|(Szkic)\s*\(([^)]+)\)(?:\s*[—–-]\s*(.+))?|(.+))$",
+    re.IGNORECASE,
+)
+_SKETCH_IMG_RE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)\)")
+
+
+def _is_legacy_subnote_block(block_text: str) -> bool:
+    lines = [l for l in block_text.strip().splitlines() if l.strip()]
+    if not lines:
+        return False
+    first = lines[0].strip()
+    if not first.startswith("### "):
+        return False
+    heading_body = first[4:].strip()
+    if re.match(r"^(?:Uzupełnienie(?:\s+głosowe)?|Szkic)\b", heading_body, re.IGNORECASE):
+        return True
+    # Also recognize custom-titled sketch blocks appended earlier (heading + sketch image)
+    body = "\n".join(lines[1:]).strip()
+    img_m = _SKETCH_IMG_RE.search(body)
+    if img_m and ("sketch_" in img_m.group(2) or "szkic" in img_m.group(1).lower()):
+        return True
+    return False
+
+
+def _extract_legacy_inline_subnotes(content: str) -> tuple[str, list[dict]]:
+    """
+    Wydziela wcześniejsze dopiski (subnotatki i szkice oddzielone linią `---` i nagłówkiem `### ...`)
+    z `note.content` do czystej listy obiektów `subnotes`, nie ruszając głównej treści notatki.
+    """
+    if not content or "\n---" not in content:
+        return content or "", []
+
+    parts = re.split(r"\n[ \t]*---[ \t]*\n", content)
+    if len(parts) < 2:
+        return content, []
+
+    main_parts = [parts[0]]
+    extracted: list[dict] = []
+
+    for segment in parts[1:]:
+        if not _is_legacy_subnote_block(segment):
+            main_parts.append(segment)
+            continue
+
+        lines = segment.strip().splitlines()
+        first = lines[0].strip()
+        body = "\n".join(lines[1:]).strip()
+
+        title = first[4:].strip()
+        created_at = ""
+        m = re.match(r"^Uzupełnienie(?:\s+głosowe)?\s*\(([^)]+)\)(?:\s*[—–-]\s*(.+))?$", title, re.IGNORECASE)
+        if m:
+            created_at = m.group(1).strip()
+            title = (m.group(2) or "Uzupełnienie głosowe").strip()
+        else:
+            m2 = re.match(r"^Szkic\s*\(([^)]+)\)(?:\s*[—–-]\s*(.+))?$", title, re.IGNORECASE)
+            if m2:
+                created_at = m2.group(1).strip()
+                title = (m2.group(2) or "Szkic").strip()
+
+        sketch_url = None
+        img_m = _SKETCH_IMG_RE.search(body)
+        if img_m:
+            sketch_url = img_m.group(2).strip()
+            # Remove standalone sketch image line from markdown body so it renders cleanly once
+            body_without_img = _SKETCH_IMG_RE.sub("", body).strip()
+        else:
+            body_without_img = body
+
+        kind = "sketch" if (sketch_url and not body_without_img) else ("voice_sketch" if sketch_url else "voice")
+        extracted.append({
+            "id": f"sub_{uuid.uuid4().hex[:10]}",
+            "kind": kind,
+            "title": strip_decorative_emojis(title) or "Subnotatka",
+            "content": strip_decorative_emojis(body_without_img),
+            "summary": "",
+            "raw_transcript": None,
+            "sketch_url": sketch_url,
+            "created_at": created_at or datetime.now().strftime("%d.%m.%Y %H:%M"),
+        })
+
+    clean_main = "\n\n---\n\n".join(p.strip() for p in main_parts if p.strip()).strip()
+    return clean_main, extracted
+
+
+class SubnoteUpdateRequest(BaseModel):
+    title: Optional[str] = None
+    content: Optional[str] = None
+
+
 @router.post("/{note_id}/sketch")
 async def append_note_sketch(
     note_id: str,
@@ -1260,8 +1381,8 @@ async def append_note_sketch(
     db = Depends(get_db),
 ):
     """
-    Zapisuje odręczny szkic PNG w chmurze i bezpiecznie dopisuje go na końcu notatki
-    (z pełną kopią bezpieczeństwa w `revisions`, bez modyfikacji istniejącej treści).
+    Zapisuje odręczny szkic PNG w chmurze jako czystą, niezależną subnotatkę w `subnotes`
+    (bez naruszania ani zaśmiecania głównej treści `content`, z kopią bezpieczeństwa w `revisions`).
     """
     uid = user["uid"]
     note = get_note(db, uid, note_id)
@@ -1288,38 +1409,34 @@ async def append_note_sketch(
 
     now_utc = datetime.now(timezone.utc)
     now_local_str = datetime.now().strftime("%d.%m.%Y %H:%M")
-    clean_caption = strip_decorative_emojis(caption or "").strip() or f"Szkic ({now_local_str})"
+    clean_caption = strip_decorative_emojis(caption or "").strip() or "Szkic"
 
-    original_content = note.get("content") or ""
     note_ref = get_notes_ref(db, uid).document(note_id)
-    rev_ref = note_ref.collection("revisions").document()
-    rev_ref.set({
-        "content": original_content,
-        "raw_transcript": note.get("raw_transcript"),
-        "events": note.get("events") or [],
-        "suggested_assignees": note.get("suggested_assignees") or [],
-        "created_at": now_utc,
-        "reason": "before_sketch_append",
-        "subnote_title": clean_caption,
-    })
+    rev_id = _save_note_revision(note_ref, note, "before_sketch_append", clean_caption)
 
-    sketch_block = f"### {clean_caption}\n\n![{clean_caption}]({cloud_url})"
-    final_content = (
-        f"{original_content.rstrip()}\n\n---\n\n{sketch_block}"
-        if original_content.strip()
-        else sketch_block
-    )
+    existing_subnotes = list(note.get("subnotes") or [])
+    new_subnote = {
+        "id": f"sub_{uuid.uuid4().hex[:10]}",
+        "kind": "sketch",
+        "title": clean_caption,
+        "content": "",
+        "summary": "",
+        "raw_transcript": None,
+        "sketch_url": cloud_url,
+        "created_at": now_local_str,
+    }
+    existing_subnotes.append(new_subnote)
 
     existing_photos = list(note.get("captured_photos") or [])
     existing_photos.append({"url": cloud_url, "caption": clean_caption})
 
     note_ref.update({
-        "content": final_content,
+        "subnotes": existing_subnotes,
         "captured_photos": existing_photos,
         "updated_at": now_utc,
     })
     updated_note = get_note(db, uid, note_id)
-    return {"note": updated_note, "revision_id": rev_ref.id, "sketch_url": cloud_url}
+    return {"note": updated_note, "revision_id": rev_id, "sketch_url": cloud_url, "subnote": new_subnote}
 
 
 @router.post("/{note_id}/sketch/ai-refine")
@@ -1507,25 +1624,26 @@ def apply_note_voice_supplement(
     now_utc = datetime.now(timezone.utc)
     now_local_str = datetime.now().strftime("%d.%m.%Y %H:%M")
     clean_sketch_url = (req.sketch_url or "").strip() or None
-    clean_title = strip_decorative_emojis(req.subnote_title or "").strip()
+    clean_title = strip_decorative_emojis(req.subnote_title or "").strip() or "Uzupełnienie głosowe"
     sketch_alt = clean_title or f"Szkic ({now_local_str})"
+    existing_subnotes = list(note.get("subnotes") or [])
 
     if mode == "append":
         clean_append = strip_decorative_emojis(req.append_markdown or "").strip()
         if not clean_append and not clean_sketch_url:
             raise HTTPException(status_code=400, detail={"message": "Treść uzupełnienia nie może być pusta."})
-        title_suffix = f" — {clean_title}" if clean_title and clean_title.lower() != "uzupełnienie głosowe" else ""
-        header = f"### Uzupełnienie ({now_local_str}){title_suffix}"
-        parts = [header]
-        if clean_append:
-            parts.append(clean_append)
-        if clean_sketch_url and clean_sketch_url not in clean_append:
-            parts.append(f"![Szkic: {sketch_alt}]({clean_sketch_url})")
-        section_body = "\n\n".join(parts)
-        if original_content.strip():
-            final_content = f"{original_content.rstrip()}\n\n---\n\n{section_body}"
-        else:
-            final_content = section_body
+        # Główna treść `original_content` pozostaje w 100% nietknięta — subnotatka trafia do czystej listy `subnotes`!
+        final_content = original_content
+        existing_subnotes.append({
+            "id": f"sub_{uuid.uuid4().hex[:10]}",
+            "kind": "voice_sketch" if clean_sketch_url else "voice",
+            "title": clean_title,
+            "content": clean_append,
+            "summary": strip_decorative_emojis(req.summary or "").strip(),
+            "raw_transcript": (req.raw_transcript or "").strip() or None,
+            "sketch_url": clean_sketch_url,
+            "created_at": now_local_str,
+        })
     else:
         if not req.explicit_consent:
             raise HTTPException(
@@ -1550,21 +1668,21 @@ def apply_note_voice_supplement(
                 },
             )
         final_content = proposed_merged
-        if clean_sketch_url and clean_sketch_url not in final_content:
-            final_content = f"{final_content.rstrip()}\n\n![Szkic: {sketch_alt}]({clean_sketch_url})"
+        if clean_sketch_url:
+            existing_subnotes.append({
+                "id": f"sub_{uuid.uuid4().hex[:10]}",
+                "kind": "sketch",
+                "title": clean_title,
+                "content": "",
+                "summary": strip_decorative_emojis(req.summary or "").strip(),
+                "raw_transcript": None,
+                "sketch_url": clean_sketch_url,
+                "created_at": now_local_str,
+            })
 
     # 1. Zapisz pełną kopię bezpieczeństwa (snapshot) sprzed uzupełnienia w subkolekcji `revisions`
     note_ref = get_notes_ref(db, uid).document(note_id)
-    rev_ref = note_ref.collection("revisions").document()
-    rev_ref.set({
-        "content": original_content,
-        "raw_transcript": note.get("raw_transcript"),
-        "events": note.get("events") or [],
-        "suggested_assignees": note.get("suggested_assignees") or [],
-        "created_at": now_utc,
-        "reason": f"before_voice_supplement_{mode}",
-        "subnote_title": req.subnote_title or "Uzupełnienie głosowe",
-    })
+    rev_id = _save_note_revision(note_ref, note, f"before_voice_supplement_{mode}", clean_title)
 
     # 2. Doklej nową transkrypcję (nigdy nie kasując starej)
     existing_transcript = (note.get("raw_transcript") or "").strip()
@@ -1597,6 +1715,7 @@ def apply_note_voice_supplement(
     # 4. Zapisz zaktualizowaną notatkę (+ dopisz szkic do captured_photos jeśli istnieje)
     update_payload = {
         "content": final_content,
+        "subnotes": existing_subnotes,
         "updated_at": now_utc,
         "events": existing_events,
         "suggested_assignees": existing_assignees,
@@ -1613,9 +1732,124 @@ def apply_note_voice_supplement(
     updated_note = get_note(db, uid, note_id)
     return {
         "note": updated_note,
-        "revision_id": rev_ref.id,
+        "revision_id": rev_id,
         "mode": mode,
     }
+
+
+@router.patch("/{note_id}/subnotes/{subnote_id}", response_model=NoteResponse)
+def update_note_subnote(
+    note_id: str,
+    subnote_id: str,
+    req: SubnoteUpdateRequest,
+    user: dict = Depends(verify_token),
+    db = Depends(get_db),
+):
+    """Aktualizuje treść (np. odhaczanie checkboxów) lub tytuł pojedynczej subnotatki."""
+    uid = user["uid"]
+    note = get_note(db, uid, note_id)
+    if not note:
+        raise HTTPException(status_code=404, detail={"message": "Notatka nie została znaleziona."})
+
+    subnotes = list(note.get("subnotes") or [])
+    found = False
+    for s in subnotes:
+        if isinstance(s, dict) and s.get("id") == subnote_id:
+            if req.title is not None:
+                s["title"] = strip_decorative_emojis(req.title).strip() or s.get("title", "Subnotatka")
+            if req.content is not None:
+                s["content"] = strip_decorative_emojis(req.content)
+            found = True
+            break
+
+    if not found:
+        raise HTTPException(status_code=404, detail={"message": "Subnotatka nie została znaleziona."})
+
+    note_ref = get_notes_ref(db, uid).document(note_id)
+    note_ref.update({
+        "subnotes": subnotes,
+        "updated_at": datetime.now(timezone.utc),
+    })
+    return get_note(db, uid, note_id)
+
+
+@router.delete("/{note_id}/subnotes/{subnote_id}")
+def delete_note_subnote(
+    note_id: str,
+    subnote_id: str,
+    user: dict = Depends(verify_token),
+    db = Depends(get_db),
+):
+    """
+    Usuwa pojedynczą subnotatkę lub szkic z listy `subnotes` (bez naruszania głównej treści notatki),
+    zapisując wcześniej kopię bezpieczeństwa w `revisions` (możliwość cofnięcia 1 kliknięciem).
+    """
+    uid = user["uid"]
+    note = get_note(db, uid, note_id)
+    if not note:
+        raise HTTPException(status_code=404, detail={"message": "Notatka nie została znaleziona."})
+
+    subnotes = list(note.get("subnotes") or [])
+    target = next((s for s in subnotes if isinstance(s, dict) and s.get("id") == subnote_id), None)
+    if not target:
+        raise HTTPException(status_code=404, detail={"message": "Subnotatka nie została znaleziona."})
+
+    note_ref = get_notes_ref(db, uid).document(note_id)
+    rev_id = _save_note_revision(note_ref, note, "before_subnote_delete", target.get("title") or "Subnotatka")
+
+    remaining = [s for s in subnotes if not (isinstance(s, dict) and s.get("id") == subnote_id)]
+    update_payload = {
+        "subnotes": remaining,
+        "updated_at": datetime.now(timezone.utc),
+    }
+
+    removed_url = target.get("sketch_url")
+    if removed_url:
+        still_used = any(isinstance(s, dict) and s.get("sketch_url") == removed_url for s in remaining)
+        if not still_used and removed_url not in (note.get("content") or ""):
+            existing_photos = list(note.get("captured_photos") or [])
+            update_payload["captured_photos"] = [
+                p for p in existing_photos if not (isinstance(p, dict) and p.get("url") == removed_url)
+            ]
+
+    note_ref.update(update_payload)
+    updated_note = get_note(db, uid, note_id)
+    return {"note": updated_note, "revision_id": rev_id}
+
+
+@router.post("/{note_id}/subnotes/organize-legacy")
+def organize_legacy_inline_subnotes(
+    note_id: str,
+    user: dict = Depends(verify_token),
+    db = Depends(get_db),
+):
+    """
+    Porządkuje wcześniejsze dopiski (subnotatki i szkice wklejone bezpośrednio do `note.content`),
+    przenosząc je do czystej, zarządzalnej listy `subnotes` z możliwością usuwania każdego elementu osobno.
+    """
+    uid = user["uid"]
+    note = get_note(db, uid, note_id)
+    if not note:
+        raise HTTPException(status_code=404, detail={"message": "Notatka nie została znaleziona."})
+
+    original_content = note.get("content") or ""
+    clean_main, extracted = _extract_legacy_inline_subnotes(original_content)
+    if not extracted:
+        return {"note": note, "revision_id": None, "migrated_count": 0}
+
+    note_ref = get_notes_ref(db, uid).document(note_id)
+    rev_id = _save_note_revision(note_ref, note, "before_organize_legacy_subnotes", "Porządkowanie subnotatek")
+
+    existing_subnotes = list(note.get("subnotes") or [])
+    merged_subnotes = extracted + existing_subnotes
+
+    note_ref.update({
+        "content": clean_main,
+        "subnotes": merged_subnotes,
+        "updated_at": datetime.now(timezone.utc),
+    })
+    updated_note = get_note(db, uid, note_id)
+    return {"note": updated_note, "revision_id": rev_id, "migrated_count": len(extracted)}
 
 
 @router.post("/{note_id}/revisions/{revision_id}/restore", response_model=NoteResponse)
@@ -1625,7 +1859,7 @@ def restore_note_revision(
     user: dict = Depends(verify_token),
     db = Depends(get_db),
 ):
-    """Przywraca dokładną kopię bezpieczeństwa notatki sprzed uzupełnienia."""
+    """Przywraca dokładną kopię bezpieczeństwa notatki (treść + subnotatki + zdjęcia)."""
     uid = user["uid"]
     note = get_note(db, uid, note_id)
     if not note:
@@ -1640,14 +1874,7 @@ def restore_note_revision(
     now_utc = datetime.now(timezone.utc)
 
     # Zapisz stan bieżący jako rewizję przed cofnięciem (żeby nawet cofnięcie było bezpieczne)
-    note_ref.collection("revisions").document().set({
-        "content": note.get("content") or "",
-        "raw_transcript": note.get("raw_transcript"),
-        "events": note.get("events") or [],
-        "suggested_assignees": note.get("suggested_assignees") or [],
-        "created_at": now_utc,
-        "reason": "before_revision_restore",
-    })
+    _save_note_revision(note_ref, note, "before_revision_restore")
 
     restore_payload = {
         "content": rev_data.get("content", ""),
@@ -1656,6 +1883,11 @@ def restore_note_revision(
         "suggested_assignees": rev_data.get("suggested_assignees") or [],
         "updated_at": now_utc,
     }
+    if "subnotes" in rev_data:
+        restore_payload["subnotes"] = rev_data.get("subnotes") or []
+    if "captured_photos" in rev_data:
+        restore_payload["captured_photos"] = rev_data.get("captured_photos") or []
+
     note_ref.update(restore_payload)
     return get_note(db, uid, note_id)
 
