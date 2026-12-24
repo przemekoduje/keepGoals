@@ -28,6 +28,7 @@ import {
   Building2,
 } from "lucide-react";
 import { MarkdownRenderer, type MarkdownMediaLinkPayload } from "./MarkdownRenderer";
+import { RichMarkdownEditor } from "./RichMarkdownEditor";
 import { FloorPlanEditor, buildStandaloneFloorPlanSvg } from "./FloorPlanEditor";
 import { getProtocolMeta } from "../services/inspectionTemplate";
 import {
@@ -1260,11 +1261,12 @@ export const GeneratedDocumentsView: React.FC<GeneratedDocumentsViewProps> = ({
 
       {/* Document Body */}
       {isEditing ? (
-        <textarea
+        <RichMarkdownEditor
           value={draftContent}
-          onChange={(e) => setDraftContent(e.target.value)}
-          rows={28}
-          className="w-full bg-ws-surface-low dark:bg-neutral-900/50 border border-ws-outline-variant dark:border-neutral-800 rounded-2xl p-4 sm:p-5 text-sm leading-7 font-body text-ws-on-surface dark:text-neutral-200 outline-none focus:bg-ws-surface-lowest focus:border-ws-primary focus:ring-1 focus:ring-ws-primary"
+          onChange={setDraftContent}
+          autoFocus
+          minHeightClass="min-h-[520px]"
+          placeholder="Edytuj treść dokumentu..."
         />
       ) : (
         <div ref={renderedDocRef} className="pb-4">

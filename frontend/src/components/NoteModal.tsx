@@ -7,13 +7,6 @@ import {
   Trash2,
   Type,
   Tag,
-  Bold,
-  Italic,
-  Underline,
-  Eraser,
-  List,
-  ListOrdered,
-  ListTodo,
   Sparkles,
   CalendarDays,
   X,
@@ -55,6 +48,7 @@ import {
   stripDecorativeEmojis,
   type MarkdownMediaLinkPayload,
 } from "./MarkdownRenderer";
+import { RichMarkdownEditor } from "./RichMarkdownEditor";
 import { NoteAIChatModal } from "./NoteAIChatModal";
 import { HandoffModal } from "./HandoffModal";
 import { AgentOSExportModal } from "./AgentOSExportModal";
@@ -764,7 +758,6 @@ export const NoteModal: React.FC<NoteModalProps> = ({
 
   const menuRef = useRef<HTMLDivElement>(null);
   const projectMenuRef = useRef<HTMLDivElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const centerScrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -894,14 +887,16 @@ export const NoteModal: React.FC<NoteModalProps> = ({
           e.key === "ArrowRight" &&
           allViewerMedia.length > 1 &&
           !(e.target instanceof HTMLInputElement) &&
-          !(e.target instanceof HTMLTextAreaElement)
+          !(e.target instanceof HTMLTextAreaElement) &&
+          !(e.target instanceof HTMLElement && e.target.isContentEditable)
         ) {
           stepViewerMedia(1);
         } else if (
           e.key === "ArrowLeft" &&
           allViewerMedia.length > 1 &&
           !(e.target instanceof HTMLInputElement) &&
-          !(e.target instanceof HTMLTextAreaElement)
+          !(e.target instanceof HTMLTextAreaElement) &&
+          !(e.target instanceof HTMLElement && e.target.isContentEditable)
         ) {
           stepViewerMedia(-1);
         }
@@ -963,18 +958,6 @@ export const NoteModal: React.FC<NoteModalProps> = ({
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, [isMenuOpen, isProjectDropdownOpen]);
 
-  // Auto-resize textarea cleanly
-  useEffect(() => {
-    if (isEditing && textareaRef.current) {
-      const scrollTop = centerScrollRef.current?.scrollTop ?? 0;
-      textareaRef.current.style.height = "auto";
-      textareaRef.current.style.height = `${Math.max(460, textareaRef.current.scrollHeight)}px`;
-      if (centerScrollRef.current) {
-        centerScrollRef.current.scrollTop = scrollTop;
-      }
-    }
-  }, [editContent, isEditing]);
-
   const scrollToHeading = (id: string) => {
     setActiveHeadingId(id);
     if (activeTab !== "document") {
@@ -987,127 +970,6 @@ export const NoteModal: React.FC<NoteModalProps> = ({
       const el = document.getElementById(id);
       el?.scrollIntoView({ behavior: "smooth", block: "start" });
     }
-  };
-
-  const applyFormatting = (prefix: string, suffix: string = "") => {
-    if (!textareaRef.current) return;
-    const start = textareaRef.current.selectionStart;
-    const end = textareaRef.current.selectionEnd;
-    const selectedText = editContent.substring(start, end);
-    const newText =
-      editContent.substring(0, start) + prefix + selectedText + suffix + editContent.substring(end);
-    setEditContent(newText);
-    setTimeout(() => {
-      if (textareaRef.current) {
-        textareaRef.current.focus();
-        textareaRef.current.setSelectionRange(start + prefix.length, end + prefix.length);
-      }
-    }, 0);
-  };
-
-  const toggleHeader = (level: number) => {
-    if (!textareaRef.current) return;
-    const start = textareaRef.current.selectionStart;
-    const end = textareaRef.current.selectionEnd;
-    const textBefore = editContent.substring(0, start);
-    const textAfter = editContent.substring(end);
-    const selectedText = editContent.substring(start, end);
-
-    const lastNewline = textBefore.lastIndexOf("\n");
-    const lineStart = lastNewline === -1 ? 0 : lastNewline + 1;
-    const textBeforeLine = editContent.substring(0, lineStart);
-    let currentLine = editContent.substring(lineStart, end);
-
-    currentLine = currentLine.replace(/^#{1,6}\s/, "");
-    const newPrefix = level === 0 ? "" : "#".repeat(level) + " ";
-
-    const newText = textBeforeLine + newPrefix + currentLine + textAfter;
-    setEditContent(newText);
-
-    setTimeout(() => {
-      if (textareaRef.current) {
-        textareaRef.current.focus();
-        const newCursor = lineStart + newPrefix.length + (start - lineStart);
-        textareaRef.current.setSelectionRange(newCursor, newCursor + selectedText.length);
-      }
-    }, 0);
-  };
-
-  const clearFormatting = () => {
-    if (!textareaRef.current) return;
-    const start = textareaRef.current.selectionStart;
-    const end = textareaRef.current.selectionEnd;
-    let selectedText = editContent.substring(start, end);
-
-    selectedText = selectedText.replace(/\*\*(.*?)\*\*/g, "$1");
-    selectedText = selectedText.replace(/\*(.*?)\*/g, "$1");
-    selectedText = selectedText.replace(/<u>(.*?)<\/u>/g, "$1");
-
-    const newText = editContent.substring(0, start) + selectedText + editContent.substring(end);
-    setEditContent(newText);
-    setTimeout(() => {
-      if (textareaRef.current) {
-        textareaRef.current.focus();
-        textareaRef.current.setSelectionRange(start, start + selectedText.length);
-      }
-    }, 0);
-  };
-
-  const toggleList = (type: "bullet" | "ordered" | "todo") => {
-    if (!textareaRef.current) return;
-    const start = textareaRef.current.selectionStart;
-    const end = textareaRef.current.selectionEnd;
-
-    const textBefore = editContent.substring(0, start);
-    const textAfter = editContent.substring(end);
-
-    const lastNewlineBefore = textBefore.lastIndexOf("\n");
-    const lineStart = lastNewlineBefore === -1 ? 0 : lastNewlineBefore + 1;
-
-    const firstNewlineAfter = textAfter.indexOf("\n");
-    const lineEnd = firstNewlineAfter === -1 ? editContent.length : end + firstNewlineAfter;
-
-    const textBeforeLines = editContent.substring(0, lineStart);
-    const textAfterLines = editContent.substring(lineEnd);
-    const selectedLinesText = editContent.substring(lineStart, lineEnd);
-
-    const lines = selectedLinesText.split("\n");
-
-    const isBullet = (l: string) => /^\s*[-*]\s(?!\[)/.test(l);
-    const isOrdered = (l: string) => /^\s*\d+\.\s/.test(l);
-    const isTodo = (l: string) => /^\s*-\s\[[ x]\]\s/i.test(l);
-
-    let allHavePrefix = false;
-    if (type === "bullet") allHavePrefix = lines.every((l) => l.trim() === "" || isBullet(l));
-    if (type === "ordered") allHavePrefix = lines.every((l) => l.trim() === "" || isOrdered(l));
-    if (type === "todo") allHavePrefix = lines.every((l) => l.trim() === "" || isTodo(l));
-
-    let counter = 1;
-    const newLines = lines.map((line) => {
-      if (line.trim() === "") return line;
-      const cleanLine = line.replace(/^\s*([-*]\s\[[ x]\]\s|[-*]\s|\d+\.\s)/i, "");
-
-      if (allHavePrefix) {
-        return cleanLine;
-      } else {
-        if (type === "bullet") return `- ${cleanLine}`;
-        if (type === "ordered") return `${counter++}. ${cleanLine}`;
-        if (type === "todo") return `- [ ] ${cleanLine}`;
-        return cleanLine;
-      }
-    });
-
-    const newSelectedText = newLines.join("\n");
-    const newText = textBeforeLines + newSelectedText + textAfterLines;
-
-    setEditContent(newText);
-
-    setTimeout(() => {
-      if (textareaRef.current) {
-        textareaRef.current.focus();
-        textareaRef.current.setSelectionRange(lineStart, lineStart + newSelectedText.length);
-      }
-    }, 0);
   };
 
   const openMediaInViewer = (media: MarkdownMediaLinkPayload) => {
@@ -1976,152 +1838,13 @@ export const NoteModal: React.FC<NoteModalProps> = ({
             {activeTab === "document" && (
               <>
                 {isEditing ? (
-                  <div className="space-y-3">
-                    {/* Slim Perplexity-Style Formatting Bar */}
-                    <div className="sticky top-0 z-10 bg-white/95 dark:bg-[#191A1A]/95 backdrop-blur border border-neutral-200 dark:border-neutral-800 rounded-xl p-1 flex flex-wrap items-center gap-0.5">
-                      <button
-                        type="button"
-                        onClick={() => toggleHeader(1)}
-                        className="px-2.5 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-xs font-semibold text-neutral-700 dark:text-neutral-200 cursor-pointer"
-                        title="Nagłówek 1"
-                      >
-                        H1
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => toggleHeader(2)}
-                        className="px-2.5 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-xs font-semibold text-neutral-700 dark:text-neutral-200 cursor-pointer"
-                        title="Nagłówek 2"
-                      >
-                        H2
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => toggleHeader(0)}
-                        className="px-2.5 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-xs font-medium text-neutral-700 dark:text-neutral-200 cursor-pointer"
-                        title="Zwykły tekst"
-                      >
-                        Aa
-                      </button>
-                      <div className="w-px h-4 bg-neutral-200 dark:bg-neutral-700 mx-1" />
-                      <button
-                        type="button"
-                        onClick={() => applyFormatting("**", "**")}
-                        className="p-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-300 cursor-pointer"
-                        title="Pogrubienie"
-                      >
-                        <Bold className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => applyFormatting("*", "*")}
-                        className="p-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-300 cursor-pointer"
-                        title="Kursywa"
-                      >
-                        <Italic className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => applyFormatting("<u>", "</u>")}
-                        className="p-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-300 cursor-pointer"
-                        title="Podkreślenie"
-                      >
-                        <Underline className="w-4 h-4" />
-                      </button>
-                      <div className="w-px h-4 bg-neutral-200 dark:bg-neutral-700 mx-1" />
-                      <button
-                        type="button"
-                        onClick={() => toggleList("bullet")}
-                        className="p-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-300 cursor-pointer"
-                        title="Lista wypunktowana"
-                      >
-                        <List className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => toggleList("ordered")}
-                        className="p-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-300 cursor-pointer"
-                        title="Lista numerowana"
-                      >
-                        <ListOrdered className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => toggleList("todo")}
-                        className="p-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-300 cursor-pointer"
-                        title="Lista zadań"
-                      >
-                        <ListTodo className="w-4 h-4" />
-                      </button>
-                      <div className="w-px h-4 bg-neutral-200 dark:bg-neutral-700 mx-1" />
-                      <button
-                        type="button"
-                        onClick={clearFormatting}
-                        className="p-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-300 cursor-pointer"
-                        title="Usuń formatowanie"
-                      >
-                        <Eraser className="w-4 h-4" />
-                      </button>
-                    </div>
-
-                    <textarea
-                      ref={textareaRef}
-                      value={editContent}
-                      onChange={(e) => setEditContent(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          const target = e.currentTarget;
-                          const start = target.selectionStart;
-                          const end = target.selectionEnd;
-                          const value = target.value;
-
-                          const textBefore = value.substring(0, start);
-                          const lines = textBefore.split("\n");
-                          const currentLine = lines[lines.length - 1];
-
-                          const match = currentLine.match(
-                            /^(\s*)([-*]\s\[[ x]\]\s|[-*]\s|\d+\.\s)/i
-                          );
-                          if (match) {
-                            e.preventDefault();
-                            const indent = match[1];
-                            const prefix = match[2];
-
-                            if (currentLine.trim() === prefix.trim()) {
-                              const newTextBefore = lines.slice(0, -1).join("\n") + "\n" + indent;
-                              setEditContent(newTextBefore + value.substring(end));
-                              setTimeout(() => {
-                                if (textareaRef.current) {
-                                  textareaRef.current.selectionStart =
-                                    textareaRef.current.selectionEnd = newTextBefore.length;
-                                }
-                              }, 0);
-                            } else {
-                              let newPrefix = prefix;
-                              if (/^\d+\.\s/.test(prefix)) {
-                                const num = parseInt(prefix, 10);
-                                newPrefix = `${num + 1}. `;
-                              } else if (/\[x\]/i.test(prefix)) {
-                                newPrefix = prefix.replace(/x/i, " ");
-                              }
-
-                              const insert = `\n${indent}${newPrefix}`;
-                              setEditContent(textBefore + insert + value.substring(end));
-                              setTimeout(() => {
-                                if (textareaRef.current) {
-                                  textareaRef.current.selectionStart =
-                                    textareaRef.current.selectionEnd = start + insert.length;
-                                }
-                              }, 0);
-                            }
-                          }
-                        }
-                      }}
-                      autoFocus
-                      className="w-full min-h-[460px] bg-ws-surface-low dark:bg-neutral-900/50 border border-ws-outline-variant dark:border-neutral-800 rounded-2xl p-4 sm:p-5 text-ws-on-surface dark:text-neutral-200 font-body text-[15px] leading-[1.72] outline-none focus:bg-ws-surface-lowest focus:border-ws-primary focus:ring-1 focus:ring-ws-primary resize-none"
-                      placeholder="Wpisz treść notatki (Markdown)..."
-                    />
-                  </div>
+                  <RichMarkdownEditor
+                    value={editContent}
+                    onChange={setEditContent}
+                    onSaveShortcut={saveEdits}
+                    autoFocus
+                    placeholder="Zacznij pisać treść notatki..."
+                  />
                 ) : note.content && note.content.trim().length > 0 ? (
                   <MarkdownRenderer
                     variant="document"
