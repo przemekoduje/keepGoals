@@ -71,7 +71,91 @@ def get_ai_client_and_model(task_type: str = "llm") -> tuple[OpenAI, str]:
     """
     return get_gemini_client(), "gemini-flash-lite-latest"
 
-def _call_gemini_chat(messages: list, temperature: float = 0.4, max_tokens: int = 2048) -> str:
+def _parse_json_lenient(raw_text: str) -> dict:
+    """
+    Odporny parser JSON dla odpowiedzi modeli AI:
+    - usuwa bloki ```json ... ```,
+    - naprawia najczęstszy błąd LLM (trailing commas przed `}` lub `]`),
+    - potrafi odzyskać kompletne obiekty `elements` w razie ucięcia odpowiedzi.
+    """
+    text = (raw_text or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", text)
+        text = re.sub(r"\s*```$", "", text).strip()
+
+    start_idx = text.find("{")
+    end_idx = text.rfind("}")
+    if start_idx != -1 and end_idx != -1 and end_idx > start_idx:
+        candidate = text[start_idx : end_idx + 1]
+    elif start_idx != -1:
+        candidate = text[start_idx:]
+    else:
+        candidate = text
+
+    # 1. Próba standardowa
+    try:
+        return json.loads(candidate, strict=False)
+    except Exception:
+        pass
+
+    # 2. Usunięcie trailing commas (np. `"rounded": false,\n    }`)
+    cleaned = re.sub(r",(\s*[}\]])", r"\1", candidate)
+    try:
+        return json.loads(cleaned, strict=False)
+    except Exception:
+        pass
+
+    # 3. Usunięcie ewentualnych komentarzy `// ...` poza cudzysłowami + trailing commas
+    no_comments_lines = []
+    for line in cleaned.splitlines():
+        if re.match(r"^\s*//", line):
+            continue
+        no_comments_lines.append(line)
+    cleaned2 = re.sub(r",(\s*[}\]])", r"\1", "\n".join(no_comments_lines))
+    try:
+        return json.loads(cleaned2, strict=False)
+    except Exception as final_err:
+        # 4. Odzyskiwanie uciętej sceny wektorowej z `"elements": [...]`
+        el_pos = cleaned2.find('"elements"')
+        if el_pos != -1:
+            bracket_start = cleaned2.find("[", el_pos)
+            if bracket_start != -1:
+                recovered_elements = []
+                dec = json.JSONDecoder(strict=False)
+                pos = bracket_start + 1
+                length = len(cleaned2)
+                while pos < length:
+                    while pos < length and cleaned2[pos] in " \t\r\n,":
+                        pos += 1
+                    if pos >= length or cleaned2[pos] == "]":
+                        break
+                    try:
+                        obj, next_pos = dec.raw_decode(cleaned2, pos)
+                        if isinstance(obj, dict):
+                            recovered_elements.append(obj)
+                        pos = next_pos
+                    except Exception:
+                        break
+                if recovered_elements:
+                    title_m = re.search(r'"title"\s*:\s*"([^"]*)"', cleaned2)
+                    summary_m = re.search(r'"summary"\s*:\s*"([^"]*)"', cleaned2)
+                    return {
+                        "width": 800,
+                        "height": 440,
+                        "title": title_m.group(1) if title_m else "Wersja AI szkicu",
+                        "summary": summary_m.group(1) if summary_m else "",
+                        "elements": recovered_elements,
+                    }
+        raise final_err
+
+
+def _call_gemini_chat(
+    messages: list,
+    temperature: float = 0.4,
+    max_tokens: int = 2048,
+    response_mime_json: bool = False,
+    prefer_flash: bool = False,
+) -> str:
     """
     Wywołuje model Google Gemini z automatycznym przełączeniem na klucz zapasowy w razie błędu 401/403
     oraz fallbackiem między gemini-flash-lite-latest a gemini-flash-latest.
@@ -81,17 +165,26 @@ def _call_gemini_chat(messages: list, temperature: float = 0.4, max_tokens: int 
     if _verified_gemini_key and _verified_gemini_key in candidates:
         candidates = [_verified_gemini_key] + [k for k in candidates if k != _verified_gemini_key]
 
+    models_order = (
+        ["gemini-flash-latest", "gemini-flash-lite-latest"]
+        if prefer_flash
+        else ["gemini-flash-lite-latest", "gemini-flash-latest"]
+    )
+
     last_err = None
     for key in candidates:
         client = get_gemini_client(key)
-        for model in ["gemini-flash-lite-latest", "gemini-flash-latest"]:
+        for model in models_order:
             try:
-                response = client.chat.completions.create(
-                    model=model,
-                    messages=messages,
-                    temperature=temperature,
-                    max_tokens=max_tokens
-                )
+                req_kwargs = {
+                    "model": model,
+                    "messages": messages,
+                    "temperature": temperature,
+                    "max_tokens": max_tokens,
+                }
+                if response_mime_json:
+                    req_kwargs["response_format"] = {"type": "json_object"}
+                response = client.chat.completions.create(**req_kwargs)
                 content = response.choices[0].message.content
                 if content:
                     _verified_gemini_key = key
@@ -1089,15 +1182,12 @@ def analyze_voice_supplement(
             {"role": "user", "content": user_payload},
         ],
         temperature=0.2,
-        max_tokens=4096,
+        max_tokens=8192,
+        response_mime_json=True,
+        prefer_flash=has_sketch,
     ).strip()
 
-    start_idx = response_text.find("{")
-    end_idx = response_text.rfind("}")
-    if start_idx != -1 and end_idx != -1:
-        response_text = response_text[start_idx : end_idx + 1]
-
-    parsed = json.loads(response_text.strip(), strict=False)
+    parsed = _parse_json_lenient(response_text)
     subnote_title = strip_decorative_emojis(str(parsed.get("subnote_title") or "Uzupełnienie głosowe")).strip()
     summary = strip_decorative_emojis(str(parsed.get("summary") or "")).strip()
     append_md = strip_decorative_emojis(str(parsed.get("append_markdown") or "")).strip()
@@ -1342,14 +1432,11 @@ def refine_sketch_to_editable_scene(
             {"role": "system", "content": SKETCH_REFINE_SYSTEM_PROMPT},
             {"role": "user", "content": user_payload},
         ],
-        temperature=0.25,
-        max_tokens=4096,
+        temperature=0.2,
+        max_tokens=8192,
+        response_mime_json=True,
+        prefer_flash=True,
     ).strip()
 
-    start_idx = response_text.find("{")
-    end_idx = response_text.rfind("}")
-    if start_idx != -1 and end_idx != -1:
-        response_text = response_text[start_idx : end_idx + 1]
-
-    parsed = json.loads(response_text.strip(), strict=False)
+    parsed = _parse_json_lenient(response_text)
     return _normalize_diagram_scene(parsed)
