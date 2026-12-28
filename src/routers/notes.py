@@ -859,6 +859,7 @@ def reject_invite(
 class NoteHandoffRequest(BaseModel):
     delegate_name: str = Field(..., description="Imię/Nazwa odbiorcy")
     delegate_email: Optional[str] = Field(default=None, description="Opcjonalny e-mail odbiorcy")
+    custom_message: Optional[str] = Field(default=None, description="Opcjonalna uwaga od nadawcy dla odbiorcy")
 
 @router.post("/{id}/handoff")
 def handoff_note(
@@ -874,42 +875,157 @@ def handoff_note(
         
     enforce_ai_quota(db, user, category="llm", feature="handoff_summary")
     share_token = str(uuid.uuid4())
-    ai_summary = generate_handoff_summary(note["content"], handoff_in.delegate_name)
+    # Dołącz również treść subnotatek głosowych, aby AI widziało pełny kontekst delegacji
+    full_content = note.get("content") or ""
+    subnotes_text = "\n\n".join(
+        f"### {s.get('title') or 'Ciąg dalszy'}\n{s.get('content') or ''}"
+        for s in (note.get("subnotes") or [])
+        if isinstance(s, dict) and (s.get("content") or "").strip()
+    )
+    if subnotes_text:
+        full_content = f"{full_content}\n\n{subnotes_text}".strip()
+
+    ai_summary = generate_handoff_summary(
+        full_content,
+        handoff_in.delegate_name,
+        custom_message=handoff_in.custom_message or "",
+        note_title=note.get("title") or "",
+        events=note.get("events") or [],
+    )
     
     note_ref = get_notes_ref(db, uid).document(id)
     delegation_ref = note_ref.collection("delegations").document()
+    now_utc = datetime.now(timezone.utc)
     
     delegation_data = {
-        "delegated_to_name": handoff_in.delegate_name,
-        "delegated_to_email": handoff_in.delegate_email,
+        "delegated_to_name": handoff_in.delegate_name.strip(),
+        "delegated_to_email": (handoff_in.delegate_email or "").strip() or None,
         "delegation_status": "sent",
         "share_token": share_token,
         "ai_summary_for_delegate": ai_summary,
-        "created_at": datetime.now(timezone.utc)
+        "custom_message": (handoff_in.custom_message or "").strip() or None,
+        "created_at": now_utc,
     }
     delegation_ref.set(delegation_data)
+
+    # Zapisz także bezpośredni indeks O(1) w top-level `public_delegations/{share_token}`,
+    # dzięki czemu Magic Link działa natychmiast bez wymagania indeksu Firestore collection_group!
+    try:
+        db.collection("public_delegations").document(share_token).set({
+            "uid": uid,
+            "note_id": id,
+            "delegation_id": delegation_ref.id,
+            "title": note.get("title") or "Przekazane zadanie",
+            "delegated_to_name": delegation_data["delegated_to_name"],
+            "delegated_to_email": delegation_data["delegated_to_email"],
+            "delegation_status": "sent",
+            "share_token": share_token,
+            "ai_summary_for_delegate": ai_summary,
+            "events": note.get("events") or [],
+            "created_at": now_utc,
+        })
+    except Exception as pub_err:
+        print(f"[Handoff] Nie udało się zapisać public_delegations/{share_token}: {pub_err}")
     
-    if handoff_in.delegate_email:
+    email_sent = False
+    email_error = None
+    if delegation_data["delegated_to_email"]:
         try:
             from src.services.email_service import send_delegation_email
-            send_delegation_email(
-                recipient_email=handoff_in.delegate_email,
-                delegate_name=handoff_in.delegate_name,
+            email_sent = bool(send_delegation_email(
+                recipient_email=delegation_data["delegated_to_email"],
+                delegate_name=delegation_data["delegated_to_name"],
                 note_title=note.get("title", ""),
                 ai_summary=ai_summary,
-                share_token=share_token
-            )
+                share_token=share_token,
+            ))
         except Exception as e:
+            email_error = str(e)
             print(f"Failed to send delegation email: {e}")
-    
-    return get_note(db, uid, id)
+
+    updated_note = get_note(db, uid, id) or {}
+    created_delegation = {
+        "id": delegation_ref.id,
+        "note_id": id,
+        **delegation_data,
+        "created_at": now_utc.isoformat(),
+    }
+    # Zwróć pełną notatkę ORAZ bezpośrednie pola nowo utworzonej delegacji (kompatybilne z HandoffModal)
+    return {
+        **updated_note,
+        "share_token": share_token,
+        "ai_summary_for_delegate": ai_summary,
+        "delegated_to_name": delegation_data["delegated_to_name"],
+        "delegated_to_email": delegation_data["delegated_to_email"],
+        "delegation_status": "sent",
+        "delegation": created_delegation,
+        "email_sent": email_sent,
+        "email_error": email_error,
+    }
+
+
+@router.delete("/{id}/delegations/{delegation_id}")
+def delete_note_delegation(
+    id: str,
+    delegation_id: str,
+    user: dict = Depends(verify_token),
+    db = Depends(get_db),
+):
+    uid = user["uid"]
+    note_ref = get_notes_ref(db, uid).document(id)
+    del_ref = note_ref.collection("delegations").document(delegation_id)
+    snap = del_ref.get()
+    if snap.exists:
+        share_token = (snap.to_dict() or {}).get("share_token")
+        del_ref.delete()
+        if share_token:
+            try:
+                db.collection("public_delegations").document(share_token).delete()
+            except Exception:
+                pass
+    return {"note": get_note(db, uid, id)}
+
 
 public_router = APIRouter(prefix="/api/v1/public/notes", tags=["public_notes"])
 
 @public_router.get("/{share_token}")
 def get_public_note(share_token: str, db = Depends(get_db)):
-    delegations_group = db.collection_group("delegations").where("share_token", "==", share_token).stream()
-    docs = list(delegations_group)
+    # 1. Szybki odczyt O(1) z top-level `public_delegations/{share_token}`
+    pub_ref = db.collection("public_delegations").document(share_token)
+    pub_snap = pub_ref.get()
+    if pub_snap.exists:
+        data = pub_snap.to_dict() or {}
+        if data.get("delegation_status") == "sent":
+            pub_ref.update({"delegation_status": "viewed"})
+            data["delegation_status"] = "viewed"
+            uid = data.get("uid")
+            note_id = data.get("note_id")
+            del_id = data.get("delegation_id")
+            if uid and note_id and del_id:
+                try:
+                    get_notes_ref(db, uid).document(note_id).collection("delegations").document(del_id).update(
+                        {"delegation_status": "viewed"}
+                    )
+                except Exception:
+                    pass
+        return {
+            "id": data.get("delegation_id") or share_token,
+            "note_id": data.get("note_id") or "",
+            "title": data.get("title") or "Przekazane zadanie",
+            "delegated_to_name": data.get("delegated_to_name"),
+            "delegated_to_email": data.get("delegated_to_email"),
+            "delegation_status": data.get("delegation_status") or "viewed",
+            "ai_summary_for_delegate": data.get("ai_summary_for_delegate"),
+            "events": data.get("events") or [],
+            "created_at": data.get("created_at"),
+        }
+
+    # 2. Fallback dla starszych delegacji sprzed indeksu `public_delegations`
+    try:
+        delegations_group = db.collection_group("delegations").where("share_token", "==", share_token).stream()
+        docs = list(delegations_group)
+    except Exception:
+        docs = []
     if not docs:
         raise HTTPException(status_code=404, detail="Delegacja nie istnieje")
         
@@ -1960,8 +2076,30 @@ def restore_note_revision(
 
 @public_router.post("/{share_token}/complete")
 def complete_public_note(share_token: str, db = Depends(get_db)):
-    delegations_group = db.collection_group("delegations").where("share_token", "==", share_token).stream()
-    docs = list(delegations_group)
+    # 1. Szybka ścieżka O(1) przez `public_delegations/{share_token}`
+    pub_ref = db.collection("public_delegations").document(share_token)
+    pub_snap = pub_ref.get()
+    if pub_snap.exists:
+        data = pub_snap.to_dict() or {}
+        pub_ref.update({"delegation_status": "done"})
+        uid = data.get("uid")
+        note_id = data.get("note_id")
+        del_id = data.get("delegation_id")
+        if uid and note_id and del_id:
+            try:
+                get_notes_ref(db, uid).document(note_id).collection("delegations").document(del_id).update(
+                    {"delegation_status": "done"}
+                )
+            except Exception:
+                pass
+        return {"status": "success", "message": "Zadanie oznaczone jako zrealizowane"}
+
+    # 2. Fallback dla starszych delegacji
+    try:
+        delegations_group = db.collection_group("delegations").where("share_token", "==", share_token).stream()
+        docs = list(delegations_group)
+    except Exception:
+        docs = []
     if not docs:
         raise HTTPException(status_code=404, detail="Delegacja nie istnieje")
         

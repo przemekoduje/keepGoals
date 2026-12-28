@@ -910,28 +910,50 @@ def chat_with_ai_about_note(note_content: str, chat_history: list, media_url: st
         print(f"Błąd Gemini API w czacie notatki: {e}")
         return "Przepraszam, wystąpił problem z serwerami AI. Spróbuj ponownie później."
 
-def generate_handoff_summary(note_content: str, delegate_name: str) -> str:
+def generate_handoff_summary(
+    note_content: str,
+    delegate_name: str,
+    custom_message: str = "",
+    note_title: str = "",
+    events: list = None,
+) -> str:
     """
-    Analizuje treść notatki i generuje zwięzłe podsumowanie zadań przeznaczonych dla konkretnego delegata.
+    Analizuje treść notatki (oraz terminy i opcjonalną uwagę nadawcy) i generuje
+    zwięzły pakiet zadań przeznaczony dla konkretnego delegata.
     """
     try:
         prompt = (
-            f"Przeanalizuj poniższą notatkę i przygotuj zwięzłe, uporządkowane podsumowanie zadań oraz wątków, "
-            f"które dotyczą wyłącznie osoby o imieniu/nazwie '{delegate_name}'. "
-            f"Stwórz jasną listę punktów do zrealizowania dla tej osoby. "
-            f"Nie dodawaj wstępów, zbędnych wyjaśnień ani emoji, sformatuj tekst czytelnie w Markdown."
+            f"Przeanalizuj poniższą notatkę i przygotuj zwięzły, konkretny pakiet zadań dla osoby o imieniu/nazwie '{delegate_name}'. "
+            "Wyciągnij wszystkie zadania, ustalenia i terminy dotyczące tej osoby (a jeśli notatka dotyczy jednego wspólnego tematu, podaj pełny kontekst zadań do wykonania). "
+            "Sformatuj zadania jako czytelną listę checkboxów `- [ ] ...` w Markdown (z wyraźnym terminem, jeśli występuje). "
+            "Nie dodawaj zbędnych wstępów, powitań ani emoji."
         )
+        parts = []
+        if note_title:
+            parts.append(f"Tytuł notatki: {note_title}")
+        parts.append(f"Treść notatki:\n{note_content or ''}")
+        if events:
+            ev_lines = [
+                f"- {e.get('title', 'Termin')}: {e.get('date_start', '')}"
+                for e in events
+                if isinstance(e, dict)
+            ]
+            if ev_lines:
+                parts.append("Wykryte terminy w notatce:\n" + "\n".join(ev_lines))
+        if (custom_message or "").strip():
+            parts.append(f"Dodatkowa uwaga od nadawcy:\n{custom_message.strip()}")
+
         return strip_decorative_emojis(_call_gemini_chat(
             messages=[
                 {"role": "system", "content": prompt},
-                {"role": "user", "content": note_content}
+                {"role": "user", "content": "\n\n".join(parts)}
             ],
             temperature=0.3,
             max_tokens=1500
         ))
     except Exception as e:
         print(f"Błąd Gemini API w generowaniu handoff summary: {e}")
-        return f"Zadanie przekazane do {delegate_name}. Brak dodatkowego podsumowania."
+        return f"- [ ] Zadanie przekazane do {delegate_name}: {note_title or 'sprawdź szczegóły w notatce'}"
 
 GOALS_CHAT_SYSTEM_PROMPT = """
 Jesteś strategicznym doradcą i partnerem w realizacji celów (AI Goal & Focus Coach) w aplikacji keepGoals.

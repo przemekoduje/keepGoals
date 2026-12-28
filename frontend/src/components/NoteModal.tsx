@@ -102,10 +102,12 @@ import {
   restoreNoteRevision,
   updateNoteSubnote,
   deleteNoteSubnote,
+  deleteNoteDelegation,
   organizeLegacySubnotes,
 } from "../services/api";
 import type {
   Note,
+  Delegation,
   Project,
   NoteSourceFile,
   SourceCategory,
@@ -332,6 +334,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
   const [isHandoffOpen, setIsHandoffOpen] = useState(false);
   const [isAgentOSModalOpen, setIsAgentOSModalOpen] = useState(false);
   const [handoffPrefillName, setHandoffPrefillName] = useState("");
+  const [activeHandoffDelegation, setActiveHandoffDelegation] = useState<Delegation | null>(null);
   const isRealEstate = Boolean(note.is_real_estate || note.agentos_property_id);
   const isSyncedToAgentOS = Boolean(note.agentos_property_url);
   const [selectedDelegationId, setSelectedDelegationId] = useState<string | null>(null);
@@ -1338,6 +1341,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                           type="button"
                           onClick={() => {
                             setIsMenuOpen(false);
+                            setActiveHandoffDelegation(null);
                             setHandoffPrefillName("");
                             setIsHandoffOpen(true);
                           }}
@@ -1673,6 +1677,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      setActiveHandoffDelegation(null);
                       setHandoffPrefillName("");
                       setIsHandoffOpen(true);
                     }}
@@ -1693,6 +1698,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                           key={person}
                           type="button"
                           onClick={() => {
+                            setActiveHandoffDelegation(null);
                             setHandoffPrefillName(person);
                             setIsHandoffOpen(true);
                           }}
@@ -1707,9 +1713,9 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                 )}
 
                 {sentDelegations.length > 0 && (
-                  <div className="space-y-2 pt-1 border-t border-ws-outline-variant/45 dark:border-neutral-800">
+                  <div className="space-y-2 pt-2 border-t border-ws-outline-variant/45 dark:border-neutral-800">
                     <div className="text-[11px] font-medium text-ws-on-surface-variant dark:text-neutral-400">
-                      Wysłane delegacje ({sentDelegations.length})
+                      Utworzone delegacje ({sentDelegations.length}) — dotknij, aby udostępnić link:
                     </div>
                     <div className="space-y-1.5">
                       {sentDelegations.map((del) => (
@@ -1717,16 +1723,24 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                           key={del.id}
                           className="flex items-center justify-between gap-2 px-3 py-2 rounded-2xl bg-ws-surface-low dark:bg-neutral-900 text-xs"
                         >
-                          <div className="min-w-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveHandoffDelegation(del);
+                              setHandoffPrefillName(del.delegated_to_name || "");
+                              setIsHandoffOpen(true);
+                            }}
+                            className="flex-1 min-w-0 text-left cursor-pointer"
+                          >
                             <div className="font-semibold text-ws-on-surface dark:text-neutral-100 truncate">
                               {del.delegated_to_name}
                             </div>
-                            {del.delegated_to_email && (
-                              <div className="text-[11px] text-ws-on-surface-variant truncate">
-                                {del.delegated_to_email}
-                              </div>
-                            )}
-                          </div>
+                            <div className="text-[11px] text-ws-primary dark:text-blue-300 truncate">
+                              {del.delegated_to_email
+                                ? `${del.delegated_to_email} · Udostępnij link`
+                                : "Otwórz Magic Link i udostępnij"}
+                            </div>
+                          </button>
                           <span className="px-2.5 py-0.5 rounded-full bg-white dark:bg-neutral-800 border border-ws-outline-variant/70 dark:border-neutral-700 text-[11px] font-medium text-ws-on-surface-variant shrink-0">
                             {del.delegation_status === "done"
                               ? "Wykonano"
@@ -1734,6 +1748,22 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                                 ? "Obejrzano"
                                 : "Wysłano"}
                           </span>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const res = await deleteNoteDelegation(note.id, del.id);
+                                if (res.note) onNoteUpdated?.(res.note);
+                              } catch {
+                                // ignore
+                              }
+                            }}
+                            className="p-1.5 rounded-full text-ws-on-surface-variant/70 hover:text-rose-600 cursor-pointer shrink-0"
+                            aria-label="Usuń delegację"
+                            title="Usuń delegację"
+                          >
+                            <Trash2 className="w-3.5 h-3.5 stroke-[1.75]" />
+                          </button>
                         </div>
                       ))}
                     </div>
@@ -1770,9 +1800,12 @@ export const NoteModal: React.FC<NoteModalProps> = ({
           onClose={() => {
             setIsHandoffOpen(false);
             setHandoffPrefillName("");
+            setActiveHandoffDelegation(null);
           }}
           noteId={note.id}
+          noteTitle={note.title || ""}
           prefilledName={handoffPrefillName}
+          existingDelegation={activeHandoffDelegation}
           onSuccess={async () => {
             onHandoffSuccess?.();
             try {
@@ -3789,11 +3822,20 @@ export const NoteModal: React.FC<NoteModalProps> = ({
         onClose={() => {
           setIsHandoffOpen(false);
           setHandoffPrefillName("");
+          setActiveHandoffDelegation(null);
         }}
         noteId={note.id}
+        noteTitle={note.title || ""}
         prefilledName={handoffPrefillName}
-        onSuccess={() => {
+        existingDelegation={activeHandoffDelegation}
+        onSuccess={async () => {
           if (onHandoffSuccess) onHandoffSuccess();
+          try {
+            const fresh = await fetchNoteById(note.id);
+            onNoteUpdated?.(fresh);
+          } catch {
+            // ignore
+          }
         }}
       />
 

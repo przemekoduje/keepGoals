@@ -2,12 +2,14 @@ import React, { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { fetchPublicNote, completePublicNote } from "../services/api";
 import type { PublicNote } from "../services/api";
-import { MarkdownRenderer } from "../components/MarkdownRenderer";
-import { CheckCircle2, Clock, Sparkles, Loader2, Share2 } from "lucide-react";
+import { MarkdownRenderer, stripDecorativeEmojis } from "../components/MarkdownRenderer";
+import { EventCalendarReminderButton } from "../components/EventCalendarReminderButton";
+import { CalendarDays, CheckCircle2, Clock, Loader2, Share2, Zap } from "lucide-react";
 
 export const SharedNoteView: React.FC = () => {
   const { shareToken } = useParams<{ shareToken: string }>();
   const [note, setNote] = useState<PublicNote | null>(null);
+  const [localSummary, setLocalSummary] = useState<string>("");
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -18,11 +20,12 @@ export const SharedNoteView: React.FC = () => {
     fetchPublicNote(shareToken)
       .then((data) => {
         setNote(data);
+        setLocalSummary(data.ai_summary_for_delegate || "");
         setLoading(false);
       })
       .catch((err) => {
         console.error(err);
-        setError("Ta notatka nie istnieje, wygasła lub link jest niepoprawny.");
+        setError("Ta delegacja nie istnieje, wygasła lub link jest niepoprawny.");
         setLoading(false);
       });
   }, [shareToken]);
@@ -32,7 +35,7 @@ export const SharedNoteView: React.FC = () => {
     setActionLoading(true);
     try {
       await completePublicNote(shareToken);
-      setNote((prev) => prev ? { ...prev, delegation_status: "done" } : null);
+      setNote((prev) => (prev ? { ...prev, delegation_status: "done" } : null));
     } catch (err) {
       console.error(err);
       alert("Nie udało się oznaczyć zadania jako zrealizowane.");
@@ -43,23 +46,27 @@ export const SharedNoteView: React.FC = () => {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center p-4">
-        <Loader2 className="w-10 h-10 animate-spin text-[#AAAE7F]" />
-        <span className="text-sm font-semibold text-slate-400 mt-3">Ładowanie szczegółów zadania...</span>
+      <div className="min-h-screen bg-[#F7F9FC] dark:bg-[#13151A] flex flex-col items-center justify-center p-4">
+        <Loader2 className="w-8 h-8 animate-spin text-ws-primary stroke-[1.75]" />
+        <span className="text-sm font-medium text-ws-on-surface-variant mt-3">
+          Ładowanie przekazanych zadań...
+        </span>
       </div>
     );
   }
 
   if (error || !note) {
     return (
-      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center p-4">
-        <div className="max-w-md w-full text-center space-y-4 bg-slate-900 border border-rose-950/40 p-8 rounded-3xl shadow-2xl">
-          <div className="w-12 h-12 bg-rose-950/30 text-rose-500 rounded-full flex items-center justify-center mx-auto border border-rose-900/50">
-            <Share2 className="w-6 h-6" />
+      <div className="min-h-screen bg-[#F7F9FC] dark:bg-[#13151A] flex flex-col items-center justify-center p-4">
+        <div className="max-w-md w-full text-center space-y-4 bg-white dark:bg-[#1B1D22] border border-ws-outline-variant/80 dark:border-neutral-800 p-8 rounded-3xl shadow-sm">
+          <div className="w-12 h-12 bg-rose-50 dark:bg-rose-950/30 text-rose-600 rounded-full flex items-center justify-center mx-auto">
+            <Share2 className="w-5 h-5 stroke-[1.75]" />
           </div>
-          <h2 className="text-xl font-bold text-slate-100">Błąd dostępu</h2>
-          <p className="text-sm text-slate-400 leading-relaxed">
-            {error || "Nie znaleziono żądanej notatki."}
+          <h2 className="font-headline text-lg font-semibold text-ws-on-surface dark:text-neutral-100">
+            Link niedostępny
+          </h2>
+          <p className="text-sm text-ws-on-surface-variant dark:text-neutral-400 leading-relaxed">
+            {error || "Nie znaleziono żądanej delegacji."}
           </p>
         </div>
       </div>
@@ -67,106 +74,147 @@ export const SharedNoteView: React.FC = () => {
   }
 
   const isCompleted = note.delegation_status === "done";
+  const events = note.events || [];
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 text-slate-100 flex flex-col justify-between p-4 sm:p-6 md:p-8 font-sans">
-      
-      {/* Top Brand Info */}
-      <header className="max-w-3xl w-full mx-auto flex items-center justify-between pb-6 border-b border-slate-800">
-        <div className="flex items-center space-x-2">
-          <img src="/logo.png" alt="keepGoals" className="h-6 w-auto" />
-          <span className="text-[10px] font-extrabold uppercase tracking-wider bg-slate-800 text-[#AAAE7F] px-2 py-0.5 rounded border border-slate-700">
+    <div className="min-h-screen bg-[#F7F9FC] dark:bg-[#13151A] text-ws-on-surface dark:text-neutral-100 flex flex-col justify-between p-4 sm:p-6 md:p-8 font-body antialiased">
+      {/* Top Brand Bar */}
+      <header className="max-w-2xl w-full mx-auto flex items-center justify-between pb-4 border-b border-ws-outline-variant/65 dark:border-neutral-800">
+        <div className="flex items-center gap-2">
+          <Zap className="w-4 h-4 text-ws-on-surface dark:text-white fill-current" />
+          <span className="font-headline font-semibold text-sm tracking-tight">KeepGoals</span>
+          <span className="text-[10px] font-semibold uppercase tracking-wider bg-ws-surface-container dark:bg-neutral-800 text-ws-on-surface-variant px-2 py-0.5 rounded-full">
             Handoff
           </span>
         </div>
-        <div className="text-xs text-slate-400 font-medium">
-          Dla: <span className="font-bold text-slate-200">{note.delegated_to_name}</span>
+        <div className="text-xs text-ws-on-surface-variant">
+          Dla:{" "}
+          <span className="font-semibold text-ws-on-surface dark:text-neutral-100">
+            {note.delegated_to_name}
+          </span>
         </div>
       </header>
 
-      {/* Main Container */}
-      <main className="max-w-3xl w-full mx-auto my-auto py-8 space-y-6">
-        
-        {/* Status Badge Top */}
+      {/* Main Content */}
+      <main className="max-w-2xl w-full mx-auto my-auto py-6 space-y-5">
+        {/* Status Pill */}
         <div className="flex justify-center">
           {isCompleted ? (
-            <div className="inline-flex items-center space-x-2 px-4 py-1.5 rounded-full text-sm font-bold bg-emerald-950/50 text-emerald-400 border border-emerald-900/80 shadow-md">
-              <CheckCircle2 className="w-5 h-5 text-emerald-400" />
-              <span>Zadanie Zrealizowane</span>
+            <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full text-xs font-semibold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900/60">
+              <CheckCircle2 className="w-4 h-4 stroke-[1.75]" />
+              <span>Zadanie zrealizowane</span>
             </div>
           ) : (
-            <div className="inline-flex items-center space-x-2 px-4 py-1.5 rounded-full text-sm font-bold bg-amber-950/50 text-amber-400 border border-amber-900/80 shadow-md">
-              <Clock className="w-5 h-5 text-amber-400 animate-pulse" />
-              <span>Zadanie Aktywne</span>
+            <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full text-xs font-semibold bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-900/60">
+              <Clock className="w-4 h-4 stroke-[1.75]" />
+              <span>Do wykonania</span>
             </div>
           )}
         </div>
 
-        {/* AI Task Packet Card */}
-        <div className="bg-slate-900/60 backdrop-blur-md rounded-3xl border border-slate-800 p-6 md:p-8 shadow-2xl space-y-6 relative overflow-hidden">
-          <div className="absolute top-0 right-0 p-4 opacity-5 pointer-events-none">
-            <Sparkles className="w-24 h-24" />
-          </div>
-
+        {/* Task Packet Card */}
+        <div className="bg-white dark:bg-[#1B1D22] rounded-3xl border border-ws-outline-variant/70 dark:border-neutral-800 p-6 sm:p-7 shadow-xs space-y-5">
           <div>
-            <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#AAAE7F] bg-[#AAAE7F]/10 px-2.5 py-1 rounded-lg border border-[#AAAE7F]/30 inline-flex items-center space-x-1.5 mb-4">
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>Zadania przygotowane przez AI</span>
-            </span>
-            
-            <h1 className="text-2xl font-bold text-slate-100 tracking-tight leading-snug">
-              Podsumowanie delegacji
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-ws-on-surface-variant mb-1.5">
+              Przekazane zadania
+            </div>
+            <h1 className="font-headline text-2xl font-semibold text-ws-on-surface dark:text-neutral-50 tracking-tight leading-snug">
+              {stripDecorativeEmojis(note.title || "") || "Zadania do wykonania"}
             </h1>
           </div>
 
-          <div className="prose prose-invert max-w-none border-t border-slate-800/80 pt-6 text-slate-300">
-            {note.ai_summary_for_delegate ? (
-              <MarkdownRenderer content={note.ai_summary_for_delegate} onChange={() => Promise.resolve()} />
+          <div className="border-t border-ws-outline-variant/55 dark:border-neutral-800 pt-5">
+            {localSummary ? (
+              <MarkdownRenderer
+                variant="document"
+                content={localSummary}
+                onChange={(nextMd) => setLocalSummary(nextMd)}
+              />
             ) : (
-              <p className="italic text-slate-500">Brak szczegółowego podsumowania AI.</p>
+              <p className="italic text-sm text-ws-on-surface-variant">
+                Brak szczegółowego opisu zadań.
+              </p>
             )}
           </div>
         </div>
 
-        {/* Action Button Area */}
-        <div className="flex justify-center pt-4">
+        {/* Optional Dates Card */}
+        {events.length > 0 && (
+          <section className="bg-white dark:bg-[#1B1D22] rounded-3xl border border-ws-outline-variant/70 dark:border-neutral-800 px-6 py-4 space-y-3">
+            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-ws-on-surface-variant">
+              <CalendarDays className="w-4 h-4 stroke-[1.75]" />
+              <span>Powiązane terminy</span>
+            </div>
+            <div className="divide-y divide-ws-outline-variant/45 dark:divide-neutral-800">
+              {events.map((ev, idx) => {
+                let displayTime = "";
+                if (ev.date_start) {
+                  try {
+                    displayTime = new Date(ev.date_start).toLocaleString("pl-PL", {
+                      dateStyle: "long",
+                      timeStyle: "short",
+                    });
+                  } catch {
+                    displayTime = ev.date_start;
+                  }
+                }
+                return (
+                  <div key={idx} className="py-3 first:pt-1 last:pb-0 space-y-2">
+                    <div>
+                      <div className="text-sm font-semibold text-ws-on-surface dark:text-neutral-100">
+                        {stripDecorativeEmojis(ev.title || "Termin")}
+                      </div>
+                      {displayTime && (
+                        <div className="text-xs font-medium text-ws-primary dark:text-blue-300 mt-0.5">
+                          {displayTime}
+                        </div>
+                      )}
+                    </div>
+                    <EventCalendarReminderButton event={ev} />
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {/* Complete Action */}
+        <div className="flex justify-center pt-2">
           {isCompleted ? (
-            <div className="text-center space-y-2">
-              <p className="text-sm text-slate-400 font-medium">
-                Dziękujemy! Oznaczono to zadanie jako zrealizowane.
+            <div className="text-center space-y-1">
+              <p className="text-sm font-medium text-ws-on-surface dark:text-neutral-200">
+                Dziękujemy! Oznaczono zadanie jako zrealizowane.
               </p>
-              <p className="text-xs text-slate-600">
-                Właściciel notatki został powiadomiony w swoim panelu keepGoals.
+              <p className="text-xs text-ws-on-surface-variant">
+                Właściciel notatki widzi zaktualizowany status w KeepGoals.
               </p>
             </div>
           ) : (
             <button
-              onClick={handleComplete}
+              type="button"
+              onClick={() => void handleComplete()}
               disabled={actionLoading}
-              className="w-full sm:w-auto min-w-[280px] py-4 px-8 bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-base rounded-2xl shadow-lg transition-all transform active:scale-98 disabled:opacity-50 flex items-center justify-center space-x-2"
+              className="w-full sm:w-auto min-w-[260px] py-3.5 px-7 bg-ws-on-surface dark:bg-white text-white dark:text-neutral-900 font-semibold text-sm rounded-full shadow-sm active:scale-[0.98] transition-transform disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer"
             >
               {actionLoading ? (
                 <>
-                  <Loader2 className="w-5 h-5 animate-spin" />
-                  <span>Przetwarzanie...</span>
+                  <Loader2 className="w-4 h-4 animate-spin stroke-[1.75]" />
+                  <span>Zapisywanie...</span>
                 </>
               ) : (
                 <>
-                  <CheckCircle2 className="w-5 h-5" />
+                  <CheckCircle2 className="w-4 h-4 stroke-[1.75]" />
                   <span>Oznacz jako zrealizowane</span>
                 </>
               )}
             </button>
           )}
         </div>
-
       </main>
 
-      {/* Footer */}
-      <footer className="max-w-3xl w-full mx-auto pt-6 border-t border-slate-800 text-center text-xs text-slate-600 font-medium">
-        keepGoals &copy; {new Date().getFullYear()} - Personal Productivity System
+      <footer className="max-w-2xl w-full mx-auto pt-4 border-t border-ws-outline-variant/65 dark:border-neutral-800 text-center text-[11px] text-ws-on-surface-variant">
+        Przekazano bezpiecznie przez KeepGoals · przemokoduje.com/keepgoals
       </footer>
-
     </div>
   );
 };

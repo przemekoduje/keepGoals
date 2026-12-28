@@ -698,7 +698,18 @@ export async function rejectNoteInvite(noteId: string): Promise<void> {
   }
 }
 
-export async function handoffNote(noteId: string, delegateName: string, delegateEmail?: string): Promise<Note> {
+export type HandoffNoteResponse = Note & {
+  delegation?: Delegation;
+  email_sent?: boolean;
+  email_error?: string | null;
+};
+
+export async function handoffNote(
+  noteId: string,
+  delegateName: string,
+  delegateEmail?: string,
+  customMessage?: string
+): Promise<HandoffNoteResponse> {
   const headers = await getAuthHeaders();
   const response = await fetch(`${API_URL}/api/v1/notes/${noteId}/handoff`, {
     method: "POST",
@@ -709,13 +720,37 @@ export async function handoffNote(noteId: string, delegateName: string, delegate
     body: JSON.stringify({
       delegate_name: delegateName,
       delegate_email: delegateEmail || null,
+      custom_message: customMessage || null,
     }),
   });
 
   if (!response.ok) {
-    throw new Error(`Błąd podczas delegacji: ${response.status}`);
+    const errBody = await response.json().catch(() => null);
+    const msg =
+      errBody?.detail?.message ||
+      (typeof errBody?.detail === "string" ? errBody.detail : null) ||
+      `Błąd podczas delegacji: ${response.status}`;
+    throw new Error(msg);
   }
 
+  return response.json();
+}
+
+export async function deleteNoteDelegation(
+  noteId: string,
+  delegationId: string
+): Promise<{ note: Note }> {
+  const headers = await getAuthHeaders();
+  const response = await fetch(
+    `${API_URL}/api/v1/notes/${encodeURIComponent(noteId)}/delegations/${encodeURIComponent(delegationId)}`,
+    {
+      method: "DELETE",
+      headers,
+    }
+  );
+  if (!response.ok) {
+    throw new Error(`Nie udało się usunąć delegacji (${response.status})`);
+  }
   return response.json();
 }
 
@@ -727,6 +762,7 @@ export interface PublicNote {
   delegated_to_email?: string;
   delegation_status: string;
   ai_summary_for_delegate?: string;
+  events?: NoteEvent[];
   created_at: string;
 }
 
