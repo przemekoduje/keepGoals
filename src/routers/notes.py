@@ -2198,12 +2198,14 @@ def _auto_check_delegate_tasks(markdown_text: str, delegate_name: str) -> tuple[
     """
     Automatycznie odhacza (`- [ ]` -> `- [x]`) punkty checklisty w notatce twórcy,
     które wprost dotyczą osoby o podanym imieniu/nazwie (z obsługą polskiej odmiany,
-    np. Marek -> Marek/Marka/Markowi, Ania -> Ania/Ani/Anię).
-    Zwraca (nowa_treść, liczba_odhaczonych_zadań).
+    np. Marek -> Marek/Marka/Markowi, Ania -> Ania/Ani/Anię) i dopisuje wyraźną
+    adnotację `*(wykonane przez: {delegate_name})*`.
+    Zwraca (nowa_treść, liczba_zaktualizowanych_zadań).
     """
     if not markdown_text or not delegate_name:
         return markdown_text, 0
-    tokens = [t.strip() for t in re.split(r"[\s@._-]+", delegate_name.strip()) if len(t.strip()) >= 3]
+    clean_name = delegate_name.strip()
+    tokens = [t.strip() for t in re.split(r"[\s@._-]+", clean_name) if len(t.strip()) >= 3]
     if not tokens:
         return markdown_text, 0
 
@@ -2219,15 +2221,23 @@ def _auto_check_delegate_tasks(markdown_text: str, delegate_name: str) -> tuple[
         patterns.append(r"(?<!\w)(?:" + "|".join(sorted(stems, key=len, reverse=True)) + r")\w*")
 
     name_re = re.compile("|".join(patterns), re.IGNORECASE)
-    task_re = re.compile(r"^(\s*[-*]\s+)\[ \](\s+.+)$")
+    task_re = re.compile(r"^(\s*[-*]\s+)\[([ xX])\](\s+.+)$")
+    already_attributed_re = re.compile(r"\*?[\(\[]\s*wykonan[eo]\s+przez\s*:", re.IGNORECASE)
 
     changed = 0
     out_lines = []
     for line in markdown_text.splitlines():
         m = task_re.match(line)
-        if m and name_re.search(m.group(2)):
-            out_lines.append(f"{m.group(1)}[x]{m.group(2)}")
-            changed += 1
+        if m and name_re.search(m.group(3)):
+            was_checked = m.group(2).lower() == "x"
+            body = m.group(3).rstrip()
+            has_attr = bool(already_attributed_re.search(body))
+            if not was_checked or not has_attr:
+                stamped_body = body if has_attr else f"{body} *(wykonane przez: {clean_name})*"
+                out_lines.append(f"{m.group(1)}[x]{stamped_body}")
+                changed += 1
+            else:
+                out_lines.append(line)
         else:
             out_lines.append(line)
     return "\n".join(out_lines), changed

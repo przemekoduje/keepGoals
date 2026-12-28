@@ -1,7 +1,9 @@
 import React, { useState, useRef, useLayoutEffect, useEffect, useCallback } from "react";
+import { createPortal } from "react-dom";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Check, ChevronDown, ChevronRight, Play, Image as ImageIcon, Volume2 } from "lucide-react";
+import { Check, CheckCircle2, ChevronDown, ChevronRight, Play, Image as ImageIcon, Volume2 } from "lucide-react";
+import type { Delegation } from "../services/api";
 
 export interface MarkdownMediaLinkPayload {
   type: "video" | "audio" | "image";
@@ -17,6 +19,64 @@ interface MarkdownRendererProps {
   onMediaLinkClick?: (media: MarkdownMediaLinkPayload) => void;
   activeMediaUrl?: string | null;
   groupCompletedItems?: boolean;
+  /** Lista delegacji powiązanych z notatką (do oznaczania wykonawcy przy ukończonych zadaniach) */
+  delegations?: Delegation[];
+  /** Wymagaj potwierdzenia przed odhaczeniem/cofnięciem zadania (chroni przed przypadkowym kliknięciem) */
+  confirmCheckboxToggle?: boolean;
+}
+
+const DELEGATION_ATTR_RE =
+  /\s*\*?\(\s*wykonan[eo]\s+przez\s*:\s*([^)]+?)\s*\)\*?\s*$/i;
+
+function matchesDelegateNamePolish(text: string, delegateName: string): boolean {
+  const cleanName = (delegateName || "").trim();
+  if (!text || !cleanName) return false;
+  const tokens = cleanName
+    .split(/[\s@._-]+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 3)
+    .slice(0, 2);
+  if (tokens.length === 0) return false;
+  const escaped = tokens.flatMap((tok) => {
+    const low = tok.toLowerCase();
+    const stems = [low];
+    if (low.length >= 4 && low.endsWith("ek")) stems.push(low.slice(0, -2) + "k");
+    if (low.length >= 4 && /[aeioyąę]$/.test(low)) stems.push(low.slice(0, -1));
+    return stems.map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  });
+  try {
+    const re = new RegExp(`(^|[^\\p{L}\\p{N}_])(?:${escaped.join("|")})\\p{L}*`, "iu");
+    return re.test(text);
+  } catch {
+    return text.toLowerCase().includes(tokens[0].toLowerCase());
+  }
+}
+
+function extractDelegationAttribution(
+  rawText: string,
+  isChecked: boolean,
+  delegations?: Delegation[]
+): { displayText: string; completedBy: string | null } {
+  const clean = stripDecorativeEmojis(rawText);
+  const explicitMatch = DELEGATION_ATTR_RE.exec(clean);
+  if (explicitMatch) {
+    return {
+      displayText: clean.slice(0, explicitMatch.index).trim(),
+      completedBy: explicitMatch[1].trim(),
+    };
+  }
+  if (isChecked && delegations && delegations.length > 0) {
+    const doneDelegations = delegations.filter((d) => d.delegation_status === "done");
+    for (const del of doneDelegations) {
+      if (del.delegated_to_name && matchesDelegateNamePolish(clean, del.delegated_to_name)) {
+        return {
+          displayText: clean,
+          completedBy: del.delegated_to_name.trim(),
+        };
+      }
+    }
+  }
+  return { displayText: clean, completedBy: null };
 }
 
 function detectMediaLinkType(href: string, label: string): "video" | "audio" | "image" | null {
@@ -220,6 +280,8 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
   onMediaLinkClick,
   activeMediaUrl,
   groupCompletedItems = true,
+  delegations,
+  confirmCheckboxToggle = true,
 }) => {
   const isDoc = variant === "document";
 
@@ -227,6 +289,11 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
   const [settlingChecked, setSettlingChecked] = useState<Set<number>>(() => new Set());
   const [animatingLine, setAnimatingLine] = useState<number | null>(null);
   const [completedPulse, setCompletedPulse] = useState(false);
+  const [pendingToggle, setPendingToggle] = useState<{
+    lineIndex: number;
+    currentCompleted: boolean;
+    taskText: string;
+  } | null>(null);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const prevRectsRef = useRef<Map<string, DOMRect>>(new Map());
@@ -663,7 +730,8 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
       if (!match) return;
 
       const nextCompleted = !currentCompleted;
-      newLines[lineIndex] = `${match[1]}[${nextCompleted ? "x" : " "}]${match[3]}`;
+      const bodyPart = nextCompleted ? match[3] : match[3].replace(DELEGATION_ATTR_RE, "");
+      newLines[lineIndex] = `${match[1]}[${nextCompleted ? "x" : " "}]${bodyPart}`;
       const nextContent = newLines.join("\n");
 
       if (!groupCompletedItems) {
@@ -735,10 +803,33 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
       }
     });
 
+    const requestToggleItem = (lineIndex: number, currentCompleted: boolean, rawText: string) => {
+      if (!confirmCheckboxToggle) {
+        toggleItem(lineIndex, currentCompleted);
+        return;
+      }
+      const { displayText } = extractDelegationAttribution(rawText, currentCompleted, delegations);
+      const plainText = displayText
+        .replace(/\*\*([^*]+)\*\*/g, "$1")
+        .replace(/\*([^*]+)\*/g, "$1")
+        .replace(/`([^`]+)`/g, "$1")
+        .trim();
+      setPendingToggle({
+        lineIndex,
+        currentCompleted,
+        taskText: plainText || "Wybrane zadanie",
+      });
+    };
+
     const renderChecklistItem = (item: ChecklistItem, inCompletedSection: boolean) => {
       const indentPx = inCompletedSection ? 0 : Math.min(item.indent, 8) * 10;
       const isFlightHighlight = animatingLine === item.lineIndex;
       const flipKey = `item-${item.lineIndex}`;
+      const { displayText, completedBy } = extractDelegationAttribution(
+        item.text,
+        item.checked,
+        delegations
+      );
 
       if (isDoc) {
         return (
@@ -748,7 +839,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
             style={indentPx > 0 ? { marginLeft: `${indentPx}px` } : undefined}
             onClick={(e) => {
               e.stopPropagation();
-              toggleItem(item.lineIndex, item.checked);
+              requestToggleItem(item.lineIndex, item.checked, item.text);
             }}
             className={`group flex items-start gap-3 py-1.5 px-2 -mx-2 rounded-lg transition-colors duration-200 cursor-pointer select-none will-change-transform ${
               isFlightHighlight
@@ -771,19 +862,27 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
             >
               {item.checked && <Check className="w-3 h-3 stroke-[3]" />}
             </span>
-            <span
-              className={`flex-1 text-[15px] leading-[1.65] select-text transition-opacity duration-200 ${
-                item.checked ? "line-through opacity-75" : ""
-              }`}
-            >
-              <ReactMarkdown
-                remarkPlugins={[remarkGfm]}
-                urlTransform={urlTransform}
-                components={inlineComponents}
+            <div className="flex-1 min-w-0">
+              <span
+                className={`block text-[15px] leading-[1.65] select-text transition-opacity duration-200 ${
+                  item.checked ? "line-through opacity-75" : ""
+                }`}
               >
-                {stripDecorativeEmojis(item.text)}
-              </ReactMarkdown>
-            </span>
+                <ReactMarkdown
+                  remarkPlugins={[remarkGfm]}
+                  urlTransform={urlTransform}
+                  components={inlineComponents}
+                >
+                  {displayText}
+                </ReactMarkdown>
+              </span>
+              {item.checked && completedBy && (
+                <span className="mt-1 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200/80 dark:border-emerald-900/60 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 no-underline">
+                  <CheckCircle2 className="w-3 h-3 stroke-[2]" />
+                  <span>Wykonane przez: {completedBy}</span>
+                </span>
+              )}
+            </div>
           </div>
         );
       }
@@ -808,23 +907,31 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
             <input
               type="checkbox"
               checked={item.checked}
-              onChange={() => toggleItem(item.lineIndex, item.checked)}
+              onChange={() => requestToggleItem(item.lineIndex, item.checked, item.text)}
               className="rounded border-slate-300 dark:border-slate-600 text-slate-900 dark:text-slate-100 h-4 w-4 accent-[#20808D] transition-all cursor-pointer"
             />
           </label>
-          <span
-            className={`leading-normal flex-1 transition-opacity duration-200 ${
-              item.checked ? "line-through opacity-75" : ""
-            }`}
-          >
-            <ReactMarkdown
-              remarkPlugins={[remarkGfm]}
-              urlTransform={urlTransform}
-              components={inlineComponents}
+          <div className="flex-1 min-w-0">
+            <span
+              className={`block leading-normal transition-opacity duration-200 ${
+                item.checked ? "line-through opacity-75" : ""
+              }`}
             >
-              {stripDecorativeEmojis(item.text)}
-            </ReactMarkdown>
-          </span>
+              <ReactMarkdown
+                remarkPlugins={[remarkGfm]}
+                urlTransform={urlTransform}
+                components={inlineComponents}
+              >
+                {displayText}
+              </ReactMarkdown>
+            </span>
+            {item.checked && completedBy && (
+              <span className="mt-0.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200/80 dark:border-emerald-900/60 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 no-underline">
+                <CheckCircle2 className="w-2.5 h-2.5 stroke-[2]" />
+                <span>Wykonane przez: {completedBy}</span>
+              </span>
+            )}
+          </div>
         </div>
       );
     };
@@ -922,6 +1029,59 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
             </React.Fragment>
           );
         })}
+
+        {pendingToggle &&
+          typeof document !== "undefined" &&
+          createPortal(
+            <div
+              className="fixed inset-0 z-[120] bg-slate-950/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 sm:p-4 animate-in fade-in duration-150"
+              onClick={(e) => {
+                e.stopPropagation();
+                setPendingToggle(null);
+              }}
+            >
+              <div
+                className="w-full max-w-sm rounded-3xl bg-ws-surface-lowest dark:bg-[#1B1D22] border border-ws-outline-variant/80 dark:border-neutral-800 p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-5 shadow-2xl space-y-4"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="space-y-1.5">
+                  <h3 className="font-headline text-base font-semibold text-ws-on-surface dark:text-neutral-100">
+                    {pendingToggle.currentCompleted
+                      ? "Cofnąć wykonanie zadania?"
+                      : "Oznaczyć zadanie jako wykonane?"}
+                  </h3>
+                  <p className="text-xs text-ws-on-surface-variant dark:text-neutral-400 bg-ws-surface-low dark:bg-neutral-900 border border-ws-outline-variant/60 dark:border-neutral-800 rounded-2xl px-3.5 py-2.5 leading-relaxed line-clamp-3">
+                    {pendingToggle.taskText}
+                  </p>
+                </div>
+
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPendingToggle(null)}
+                    className="px-4 py-2.5 rounded-full text-xs sm:text-sm font-medium text-ws-on-surface-variant hover:bg-ws-surface-container dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+                  >
+                    Anuluj
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = pendingToggle;
+                      setPendingToggle(null);
+                      toggleItem(target.lineIndex, target.currentCompleted);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full bg-ws-on-surface dark:bg-white text-white dark:text-neutral-900 text-xs sm:text-sm font-semibold active:scale-95 transition-transform cursor-pointer"
+                  >
+                    <Check className="w-4 h-4 stroke-[2]" />
+                    <span>
+                      {pendingToggle.currentCompleted ? "Tak, przywróć" : "Tak, wykonane"}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </div>,
+            document.body
+          )}
       </div>
     );
   }

@@ -798,6 +798,7 @@ export const NoteCard: React.FC<NoteCardProps> = ({
         <div className="relative prose prose-sm dark:prose-invert max-w-none text-ws-on-surface-variant dark:text-slate-300 max-h-[155px] overflow-hidden text-xs leading-relaxed">
           <MarkdownRenderer
             content={note.content}
+            delegations={note.delegations}
             onChange={(newContent) => handleNoteContentChange(note.id, newContent)}
           />
           <div className={`absolute bottom-0 left-0 right-0 h-10 bg-gradient-to-t ${activeColorOption.fadeFrom} to-transparent pointer-events-none`}></div>

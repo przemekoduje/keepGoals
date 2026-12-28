@@ -1,6 +1,8 @@
 import React, { useState } from "react";
+import { createPortal } from "react-dom";
 import {
   CalendarDays,
+  Check,
   CheckCircle2,
   Clock,
   ExternalLink,
@@ -28,6 +30,7 @@ export const ReceivedDelegationsBanner: React.FC<ReceivedDelegationsBannerProps>
   compact = false,
 }) => {
   const [completingToken, setCompletingToken] = useState<string | null>(null);
+  const [confirmCompleteDel, setConfirmCompleteDel] = useState<ReceivedDelegation | null>(null);
   const [showDone, setShowDone] = useState(!compact);
 
   if (delegations.length === 0) return null;
@@ -196,7 +199,7 @@ export const ReceivedDelegationsBanner: React.FC<ReceivedDelegationsBannerProps>
                   <button
                     type="button"
                     disabled={isBusy}
-                    onClick={() => void handleMarkDone(del.share_token)}
+                    onClick={() => setConfirmCompleteDel(del)}
                     className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-ws-on-surface dark:bg-white text-white dark:text-neutral-900 text-xs font-semibold active:scale-95 transition-transform cursor-pointer disabled:opacity-50"
                   >
                     {isBusy ? (
@@ -212,6 +215,56 @@ export const ReceivedDelegationsBanner: React.FC<ReceivedDelegationsBannerProps>
           );
         })}
       </div>
+
+      {confirmCompleteDel &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[120] bg-slate-950/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 sm:p-4 animate-in fade-in duration-150"
+            onClick={() => setConfirmCompleteDel(null)}
+          >
+            <div
+              className="w-full max-w-sm rounded-3xl bg-ws-surface-lowest dark:bg-[#1B1D22] border border-ws-outline-variant/80 dark:border-neutral-800 p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-5 shadow-2xl space-y-4"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="space-y-1.5">
+                <h3 className="font-headline text-base font-semibold text-ws-on-surface dark:text-neutral-100">
+                  Potwierdzić wykonanie delegacji?
+                </h3>
+                <p className="text-xs text-ws-on-surface-variant dark:text-neutral-400 leading-relaxed">
+                  Zadanie{" "}
+                  <strong className="text-ws-on-surface dark:text-neutral-100">
+                    „{stripDecorativeEmojis(confirmCompleteDel.title || "Przekazane zadanie")}”
+                  </strong>{" "}
+                  zostanie oznaczone jako wykonane, a twórca notatki zobaczy potwierdzenie z Twoim
+                  imieniem.
+                </p>
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmCompleteDel(null)}
+                  className="px-4 py-2.5 rounded-full text-xs sm:text-sm font-medium text-ws-on-surface-variant hover:bg-ws-surface-container dark:hover:bg-neutral-800 cursor-pointer"
+                >
+                  Anuluj
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const tok = confirmCompleteDel.share_token;
+                    setConfirmCompleteDel(null);
+                    void handleMarkDone(tok);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full bg-ws-on-surface dark:bg-white text-white dark:text-neutral-900 text-xs sm:text-sm font-semibold active:scale-95 transition-transform cursor-pointer"
+                >
+                  <Check className="w-4 h-4 stroke-[2]" />
+                  <span>Tak, wykonane</span>
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </section>
   );
 };

@@ -4,7 +4,7 @@ import { fetchPublicNote, completePublicNote, updatePublicDelegationSummary } fr
 import type { PublicNote } from "../services/api";
 import { MarkdownRenderer, stripDecorativeEmojis } from "../components/MarkdownRenderer";
 import { EventCalendarReminderButton } from "../components/EventCalendarReminderButton";
-import { CalendarDays, CheckCircle2, Clock, Loader2, Share2, Zap } from "lucide-react";
+import { CalendarDays, Check, CheckCircle2, Clock, Loader2, Share2, Zap } from "lucide-react";
 
 export const SharedNoteView: React.FC = () => {
   const { shareToken } = useParams<{ shareToken: string }>();
@@ -12,6 +12,7 @@ export const SharedNoteView: React.FC = () => {
   const [localSummary, setLocalSummary] = useState<string>("");
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
+  const [showCompleteConfirm, setShowCompleteConfirm] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -201,7 +202,7 @@ export const SharedNoteView: React.FC = () => {
           ) : (
             <button
               type="button"
-              onClick={() => void handleComplete()}
+              onClick={() => setShowCompleteConfirm(true)}
               disabled={actionLoading}
               className="w-full sm:w-auto min-w-[260px] py-3.5 px-7 bg-ws-on-surface dark:bg-white text-white dark:text-neutral-900 font-semibold text-sm rounded-full shadow-sm active:scale-[0.98] transition-transform disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer"
             >
@@ -220,6 +221,48 @@ export const SharedNoteView: React.FC = () => {
           )}
         </div>
       </main>
+
+      {showCompleteConfirm && (
+        <div
+          className="fixed inset-0 z-[120] bg-slate-950/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 sm:p-4 animate-in fade-in duration-150"
+          onClick={() => setShowCompleteConfirm(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-3xl bg-white dark:bg-[#1B1D22] border border-ws-outline-variant/80 dark:border-neutral-800 p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-5 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="space-y-1.5">
+              <h3 className="font-headline text-base font-semibold text-ws-on-surface dark:text-neutral-100">
+                Potwierdzić wykonanie zadania?
+              </h3>
+              <p className="text-xs text-ws-on-surface-variant dark:text-neutral-400 leading-relaxed">
+                Status delegacji zmieni się na <strong>Zrealizowane</strong>, a twórca notatki
+                zobaczy informację, że zadanie zostało wykonane przez Ciebie.
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowCompleteConfirm(false)}
+                className="px-4 py-2.5 rounded-full text-xs sm:text-sm font-medium text-ws-on-surface-variant hover:bg-ws-surface-container dark:hover:bg-neutral-800 cursor-pointer"
+              >
+                Anuluj
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCompleteConfirm(false);
+                  void handleComplete();
+                }}
+                className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full bg-ws-on-surface dark:bg-white text-white dark:text-neutral-900 text-xs sm:text-sm font-semibold active:scale-95 transition-transform cursor-pointer"
+              >
+                <Check className="w-4 h-4 stroke-[2]" />
+                <span>Tak, zrealizowane</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <footer className="max-w-2xl w-full mx-auto pt-4 border-t border-ws-outline-variant/65 dark:border-neutral-800 text-center text-[11px] text-ws-on-surface-variant">
         Przekazano bezpiecznie przez KeepGoals · przemokoduje.com/keepgoals

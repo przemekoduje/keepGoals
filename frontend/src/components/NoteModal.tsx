@@ -1561,6 +1561,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                     <MarkdownRenderer
                       variant="document"
                       content={note.content}
+                      delegations={note.delegations}
                       onChange={(newContent) => handleNoteContentChange(note.id, newContent)}
                       onImageClick={openLightboxBySrc}
                     />
@@ -1594,6 +1595,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                             <MarkdownRenderer
                               variant="document"
                               content={sub.content}
+                              delegations={note.delegations}
                               onChange={async (newMd) => {
                                 const updated = await updateNoteSubnote(note.id, sub.id, {
                                   content: newMd,
@@ -2728,6 +2730,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                     <MarkdownRenderer
                       variant="document"
                       content={note.content}
+                      delegations={note.delegations}
                       onChange={(newContent) => handleNoteContentChange(note.id, newContent)}
                       onImageClick={openLightboxBySrc}
                       onMediaLinkClick={openMediaInViewer}
