@@ -461,6 +461,7 @@ def process_media_and_cloud_sync_bg(
     db,
     user_timezone: str = "Europe/Warsaw",
     already_cloud_url: str | None = None,
+    quick_voice: bool = False,
 ):
     """
     Pełne przetwarzanie w tle (BackgroundTasks):
@@ -492,7 +493,13 @@ def process_media_and_cloud_sync_bg(
         if is_video:
             ai_result = analyze_video_note(file_bytes, content_type, user_timezone=user_timezone, team_members=team_members)
         else:
-            ai_result = analyze_audio_note(file_bytes, content_type, user_timezone=user_timezone, team_members=team_members)
+            ai_result = analyze_audio_note(
+                file_bytes,
+                content_type,
+                user_timezone=user_timezone,
+                team_members=team_members,
+                quick_voice=quick_voice,
+            )
 
         title = ai_result.get("title") or "Notatka z nagrania"
         content = ai_result.get("content") or "Brak przetworzonej treści."

@@ -209,7 +209,25 @@ export async function generateEveningReflection(reflectionData: {
   return response.json();
 }
 
-export async function uploadAudio(file: Blob | File, isRealEstate: boolean = false): Promise<Note> {
+export async function fetchNoteById(noteId: string): Promise<Note> {
+  const headers = await getAuthHeaders();
+  const response = await fetch(`${API_URL}/api/v1/notes/${encodeURIComponent(noteId)}`, {
+    method: "GET",
+    headers,
+  });
+
+  if (!response.ok) {
+    throw new Error(`Błąd pobierania notatki: ${response.status}`);
+  }
+
+  return response.json();
+}
+
+export async function uploadAudio(
+  file: Blob | File,
+  isRealEstate: boolean = false,
+  quickVoice: boolean = false
+): Promise<Note> {
   if (!file || file.size === 0) {
     throw new Error("Plik nagrania audio jest pusty (0 B). Nagraj ponownie.");
   }
@@ -223,6 +241,9 @@ export async function uploadAudio(file: Blob | File, isRealEstate: boolean = fal
   formData.append("file", file, fileName);
   if (isRealEstate) {
     formData.append("is_real_estate", "true");
+  }
+  if (quickVoice) {
+    formData.append("quick_voice", "true");
   }
 
   let response: Response;

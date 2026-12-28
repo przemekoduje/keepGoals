@@ -71,6 +71,7 @@ async def upload_audio_note(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     is_real_estate: bool = Form(False),
+    quick_voice: bool = Form(False),
     user: dict = Depends(verify_token),
     db = Depends(get_db)
 ):
@@ -105,9 +106,9 @@ async def upload_audio_note(
     )
     
     note_in = NoteCreate(
-        title="Nagranie Głosowe",
-        content="Przetwarzanie transkrypcji AI w tle...",
-        note_type="daily_morning",
+        title="Notatka głosowa" if quick_voice else "Nagranie Głosowe",
+        content="Przetwarzanie nagrania przez AI..." if quick_voice else "Przetwarzanie transkrypcji AI w tle...",
+        note_type="quick_voice" if quick_voice else "daily_morning",
         media_url=initial_media_url,
         media_type=clean_mime,
         processing_status="pending",
@@ -130,6 +131,7 @@ async def upload_audio_note(
         db,
         user_tz,
         cloud_url,
+        quick_voice,
     )
     return created_note
 

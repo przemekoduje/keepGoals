@@ -263,7 +263,7 @@ export const NoteCard: React.FC<NoteCardProps> = ({
     }
     const customLabel =
       note.note_type &&
-      !["generic", "daily_morning", "daily_evening"].includes(note.note_type)
+      !["generic", "daily_morning", "daily_evening", "quick_voice"].includes(note.note_type)
         ? note.note_type
         : "Notatka";
     return {
@@ -1105,7 +1105,9 @@ export const NoteCard: React.FC<NoteCardProps> = ({
                   onClick={() => {
                     setActivePopup(null);
                     const currentLabel =
-                      note.note_type === "daily_morning" || note.note_type === "generic"
+                      note.note_type === "daily_morning" ||
+                      note.note_type === "generic" ||
+                      note.note_type === "quick_voice"
                         ? "Szybka Notatka"
                         : note.note_type;
                     const newLabel = window.prompt("Podaj nową etykietę:", currentLabel);

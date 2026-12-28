@@ -77,7 +77,10 @@ import {
 import { getProtocolMeta } from "../services/inspectionTemplate";
 import { useAuth } from "../context/AuthContext";
 import { useAutoSync } from "../hooks/useAutoSync";
+import { useIsMobileOrPwa } from "../utils/mobilePwa";
+import { MobileVoiceContinueBar } from "./MobileVoiceContinueBar";
 import {
+  fetchNoteById,
   resolveAgentOSPropertyUrl,
   sendNoteEmail,
   fetchNoteSources,
@@ -179,7 +182,7 @@ function getChecklistStats(markdown: string): { done: number; total: number } {
 }
 
 function formatNoteTypeLabel(noteType: string): string {
-  if (!noteType || noteType === "daily_morning" || noteType === "generic") {
+  if (!noteType || noteType === "daily_morning" || noteType === "generic" || noteType === "quick_voice") {
     return "Szybka notatka";
   }
   if (noteType === "technical_inspection") {
@@ -205,12 +208,57 @@ export const NoteModal: React.FC<NoteModalProps> = ({
   projects = [],
 }) => {
   const { user } = useAuth();
+  const isMobileOrPwa = useIsMobileOrPwa();
+  const [forceFullMobileView, setForceFullMobileView] = useState(false);
   const isAudio = Boolean(
-    note.media_type?.startsWith("audio") || note.media_url?.startsWith("data:audio")
+    note.note_type === "quick_voice" ||
+      note.media_type?.startsWith("audio") ||
+      note.media_url?.startsWith("data:audio")
   );
   const isVideo = Boolean(
     note.media_type?.startsWith("video") || note.media_url?.startsWith("data:video")
   );
+  const titleLowerForMode = (note.title || "").toLowerCase();
+  const isInspectionNoteMode =
+    Boolean(note.inspection_type) ||
+    titleLowerForMode.includes("przegląd") ||
+    titleLowerForMode.includes("przeglad") ||
+    titleLowerForMode.includes("odbiór") ||
+    titleLowerForMode.includes("odbior") ||
+    titleLowerForMode.includes("protokół") ||
+    titleLowerForMode.includes("protokol");
+  const isMobileMinimalVoiceView =
+    isMobileOrPwa &&
+    isAudio &&
+    !isVideo &&
+    !isInspectionNoteMode &&
+    !note.is_real_estate &&
+    !forceFullMobileView;
+
+  // Lekkie odświeżanie w tle, gdy otwarta notatka głosowa jest jeszcze przetwarzana przez AI
+  useEffect(() => {
+    if (note.processing_status !== "pending") return;
+    let cancelled = false;
+    const timer = window.setInterval(async () => {
+      try {
+        const fresh = await fetchNoteById(note.id);
+        if (cancelled) return;
+        if (
+          fresh.processing_status !== note.processing_status ||
+          fresh.title !== note.title ||
+          fresh.content !== note.content
+        ) {
+          onNoteUpdated?.(fresh);
+        }
+      } catch {
+        // cicho ponów w kolejnym cyklu
+      }
+    }, 2000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [note.id, note.processing_status, note.title, note.content, onNoteUpdated]);
   const resolvedMediaUrl = note.media_url
     ? note.media_url.startsWith("data:") || note.media_url.startsWith("http")
       ? note.media_url
@@ -1193,6 +1241,362 @@ export const NoteModal: React.FC<NoteModalProps> = ({
   };
 
   const totalSourcesCount = noteSources.length + globalTemplates.length;
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // ULTRA-MINIMALISTYCZNY WIDOK NOTATKI GŁOSOWEJ (TYLKO MOBILE I PWA):
+  // Tytuł + zwięzły tekst / lista wypunktowana + dogrywanie dalszego ciągu.
+  // Desktop oraz przeglądy/wideo pozostają w 100% bez zmian!
+  // ═══════════════════════════════════════════════════════════════════════════
+  if (isMobileMinimalVoiceView) {
+    const voiceSubnotes = (note.subnotes || []).filter(
+      (s) => (s.content && s.content.trim().length > 0) || Boolean(s.sketch_url)
+    );
+
+    return (
+      <div className="fixed inset-0 z-50 flex flex-col bg-[#F7F9FC] dark:bg-[#13151A] text-ws-on-surface dark:text-neutral-100 font-body antialiased overflow-hidden animate-in fade-in duration-150">
+        {/* Minimalistyczny pasek górny: wyłącznie Wróć + Edytuj + ⋯ */}
+        <header className="shrink-0 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-2.5 bg-ws-surface-lowest/95 dark:bg-[#1B1D22]/95 border-b border-ws-outline-variant/65 dark:border-neutral-800 z-30">
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={handleCloseView}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-ws-surface-low dark:bg-neutral-800 text-sm font-medium text-ws-on-surface dark:text-neutral-100 active:scale-95 transition-transform cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4 stroke-[1.75]" />
+              <span>Wróć</span>
+            </button>
+
+            <div className="flex items-center gap-1.5">
+              {isEditing ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={cancelEdits}
+                    disabled={isSaving}
+                    className="px-3.5 py-2 rounded-full text-xs font-medium text-ws-on-surface-variant dark:text-neutral-300 cursor-pointer"
+                  >
+                    Anuluj
+                  </button>
+                  <button
+                    type="button"
+                    onClick={saveEdits}
+                    disabled={isSaving}
+                    className="inline-flex items-center gap-1 px-4 py-2 rounded-full bg-ws-primary text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+                  >
+                    {isSaving ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Check className="w-3.5 h-3.5" />
+                    )}
+                    <span>Zapisz</span>
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setIsEditing(true)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-ws-surface-lowest dark:bg-neutral-900 border border-ws-outline-variant/80 dark:border-neutral-700 text-xs font-medium text-ws-on-surface dark:text-neutral-100 cursor-pointer"
+                  >
+                    <Pencil className="w-3.5 h-3.5 stroke-[1.75]" />
+                    <span>Edytuj</span>
+                  </button>
+
+                  <div className="relative" ref={menuRef}>
+                    <button
+                      type="button"
+                      onClick={() => setIsMenuOpen(!isMenuOpen)}
+                      className="w-9 h-9 inline-flex items-center justify-center rounded-full text-ws-on-surface-variant dark:text-neutral-400 hover:bg-ws-surface-container dark:hover:bg-neutral-800 cursor-pointer"
+                      aria-label="Więcej opcji"
+                    >
+                      <MoreVertical className="w-4 h-4 stroke-[1.75]" />
+                    </button>
+
+                    {isMenuOpen && (
+                      <div className="absolute right-0 top-full mt-2 w-52 bg-ws-surface-lowest dark:bg-[#22252C] rounded-2xl shadow-lg border border-ws-outline-variant dark:border-neutral-700 overflow-hidden z-40 py-1.5">
+                        {onUpdateTitle && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsMenuOpen(false);
+                              setTitleDraft(note.title || "");
+                              setIsEditingTitle(true);
+                            }}
+                            className="w-full text-left px-4 py-2.5 text-sm text-ws-on-surface dark:text-neutral-200 hover:bg-ws-surface-low dark:hover:bg-neutral-800 flex items-center gap-2.5 cursor-pointer"
+                          >
+                            <Type className="w-4 h-4 text-ws-on-surface-variant stroke-[1.75]" />
+                            <span>Zmień tytuł</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsMenuOpen(false);
+                            navigator.clipboard.writeText(
+                              `${note.title ? `# ${note.title}\n\n` : ""}${note.content}`
+                            );
+                            setCopiedNote(true);
+                            setTimeout(() => setCopiedNote(false), 2000);
+                          }}
+                          className="w-full text-left px-4 py-2.5 text-sm text-ws-on-surface dark:text-neutral-200 hover:bg-ws-surface-low dark:hover:bg-neutral-800 flex items-center gap-2.5 cursor-pointer"
+                        >
+                          {copiedNote ? (
+                            <Check className="w-4 h-4 text-ws-primary stroke-[1.75]" />
+                          ) : (
+                            <Copy className="w-4 h-4 text-ws-on-surface-variant stroke-[1.75]" />
+                          )}
+                          <span>{copiedNote ? "Skopiowano!" : "Kopiuj treść"}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsMenuOpen(false);
+                            setForceFullMobileView(true);
+                          }}
+                          className="w-full text-left px-4 py-2.5 text-sm text-ws-on-surface dark:text-neutral-200 hover:bg-ws-surface-low dark:hover:bg-neutral-800 flex items-center gap-2.5 cursor-pointer"
+                        >
+                          <Eye className="w-4 h-4 text-ws-on-surface-variant stroke-[1.75]" />
+                          <span>Pokaż pełny widok</span>
+                        </button>
+                        <div className="my-1 border-t border-ws-outline-variant/60 dark:border-neutral-800" />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsMenuOpen(false);
+                            onClose();
+                            onDelete?.(note.id);
+                          }}
+                          className="w-full text-left px-4 py-2.5 text-sm text-ws-error dark:text-rose-400 hover:bg-ws-error-container/60 dark:hover:bg-rose-950/30 flex items-center gap-2.5 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4 stroke-[1.75]" />
+                          <span>Usuń notatkę</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        </header>
+
+        {/* Czysta treść notatki: Tytuł + zwięzły tekst / lista wypunktowana */}
+        <main className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-5">
+          <div className="max-w-xl mx-auto rounded-3xl bg-ws-surface-lowest dark:bg-[#1B1D22] border border-ws-outline-variant/60 dark:border-neutral-800 px-5 py-6 space-y-5">
+            {/* Tytuł wybrany przez AI (edycja po dotknięciu) */}
+            {isEditingTitle ? (
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={titleDraft}
+                  onChange={(e) => setTitleDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") commitTitleEdit();
+                    if (e.key === "Escape") {
+                      setTitleDraft(note.title || "");
+                      setIsEditingTitle(false);
+                    }
+                  }}
+                  autoFocus
+                  placeholder="Tytuł notatki..."
+                  className="flex-1 font-headline text-2xl font-semibold text-ws-on-surface dark:text-neutral-50 bg-ws-surface-low dark:bg-neutral-900 border border-ws-primary rounded-2xl px-3.5 py-1.5 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={commitTitleEdit}
+                  className="p-2.5 rounded-full bg-ws-primary text-white cursor-pointer shrink-0"
+                  aria-label="Zapisz tytuł"
+                >
+                  <Check className="w-4 h-4" />
+                </button>
+              </div>
+            ) : (
+              <h1
+                onClick={() => {
+                  if (onUpdateTitle) {
+                    setTitleDraft(note.title || "");
+                    setIsEditingTitle(true);
+                  }
+                }}
+                className="font-headline text-2xl leading-snug font-semibold tracking-[-0.2px] text-ws-on-surface dark:text-neutral-50"
+              >
+                {stripDecorativeEmojis(note.title || "") || "Notatka głosowa"}
+              </h1>
+            )}
+
+            {/* Status przetwarzania AI tuż po nagraniu */}
+            {note.processing_status === "pending" && (
+              <div className="py-6 flex flex-col items-center justify-center gap-3 text-center">
+                <Loader2 className="w-6 h-6 animate-spin text-ws-primary stroke-[1.75]" />
+                <p className="text-sm text-ws-on-surface-variant dark:text-neutral-400">
+                  AI dobiera tytuł i układa zwięzłą notatkę...
+                </p>
+              </div>
+            )}
+
+            {(note.processing_status === "error_transcription" ||
+              note.processing_status === "error_ai") && (
+              <div className="px-4 py-3 rounded-2xl bg-ws-warning-container dark:bg-amber-950/30 border border-ws-warning/25 text-xs text-ws-on-warning-container dark:text-amber-200 flex items-center justify-between gap-2">
+                <span>Błąd analizy AI. Nagranie jest bezpieczne.</span>
+                {onReanalyze && (
+                  <button
+                    type="button"
+                    onClick={() => onReanalyze(note.id)}
+                    className="px-3 py-1.5 rounded-full bg-ws-on-surface text-white text-xs font-medium shrink-0 cursor-pointer"
+                  >
+                    Ponów
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Komunikat cofnięcia po dograniu dalszego ciągu */}
+            {lastSupplementRevision && (
+              <div className="px-3.5 py-2 rounded-2xl bg-emerald-50/90 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-900/60 flex items-center justify-between gap-2 text-xs text-emerald-900 dark:text-emerald-200">
+                <span>Dopisano ciąg dalszy</span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={isRestoringRevision}
+                    onClick={async () => {
+                      setIsRestoringRevision(true);
+                      try {
+                        const restored = await restoreNoteRevision(
+                          note.id,
+                          lastSupplementRevision.revisionId
+                        );
+                        setEditContent(restored.content);
+                        if (onNoteUpdated) {
+                          onNoteUpdated(restored);
+                        } else {
+                          await handleNoteContentChange(note.id, restored.content);
+                        }
+                        setLastSupplementRevision(null);
+                      } catch {
+                        // ignore
+                      } finally {
+                        setIsRestoringRevision(false);
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded-full bg-white dark:bg-neutral-900 border border-emerald-300 dark:border-emerald-800 text-xs font-medium cursor-pointer"
+                  >
+                    Cofnij
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLastSupplementRevision(null)}
+                    className="p-1 text-emerald-700 cursor-pointer"
+                    aria-label="Zamknij"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Główna treść: krótki tekst lub lista wypunktowana / checkboxy */}
+            {note.processing_status !== "pending" && (
+              <>
+                {isEditing ? (
+                  <Suspense
+                    fallback={
+                      <div className="py-10 flex items-center justify-center text-sm text-ws-on-surface-variant">
+                        <Loader2 className="w-4 h-4 animate-spin mr-2" />
+                        Ładowanie edytora...
+                      </div>
+                    }
+                  >
+                    <RichMarkdownEditor
+                      value={editContent}
+                      onChange={setEditContent}
+                      placeholder="Treść notatki..."
+                    />
+                  </Suspense>
+                ) : note.content ? (
+                  <MarkdownRenderer
+                    variant="document"
+                    content={note.content}
+                    onChange={(newContent) => handleNoteContentChange(note.id, newContent)}
+                    onImageClick={openLightboxBySrc}
+                  />
+                ) : (
+                  <p className="text-sm text-ws-on-surface-variant">Pusta notatka.</p>
+                )}
+
+                {/* Dograne dalsze ciągi (czysto i bez zbędnych ramek) */}
+                {!isEditing && voiceSubnotes.length > 0 && (
+                  <div className="pt-4 border-t border-ws-outline-variant/55 dark:border-neutral-800 space-y-4">
+                    {voiceSubnotes.map((sub) => (
+                      <div key={sub.id} className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-ws-on-surface-variant dark:text-neutral-400">
+                            {stripDecorativeEmojis(sub.title || "Ciąg dalszy")}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const res = await deleteNoteSubnote(note.id, sub.id);
+                              onNoteUpdated?.(res.note);
+                            }}
+                            className="p-1.5 rounded-full text-ws-on-surface-variant/70 hover:text-rose-600 cursor-pointer"
+                            aria-label="Usuń dopisek"
+                            title="Usuń dopisek"
+                          >
+                            <Trash2 className="w-3.5 h-3.5 stroke-[1.75]" />
+                          </button>
+                        </div>
+                        {sub.content && (
+                          <MarkdownRenderer
+                            variant="document"
+                            content={sub.content}
+                            onChange={async (newMd) => {
+                              const updated = await updateNoteSubnote(note.id, sub.id, {
+                                content: newMd,
+                              });
+                              onNoteUpdated?.(updated);
+                            }}
+                            onImageClick={openLightboxBySrc}
+                          />
+                        )}
+                        {sub.sketch_url && (
+                          <img
+                            src={sub.sketch_url}
+                            alt={sub.title || "Szkic"}
+                            onClick={() => openLightboxBySrc(sub.sketch_url!, sub.title || "Szkic")}
+                            className="max-w-full max-h-[280px] rounded-2xl border border-ws-outline-variant/70 bg-white object-contain"
+                          />
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </main>
+
+        {/* Przycisk na dole: Dograj ciąg dalszy do tej notatki */}
+        {!isEditing && (
+          <MobileVoiceContinueBar
+            noteId={note.id}
+            disabled={note.processing_status === "pending"}
+            onApplied={(updatedNote, revisionId) => {
+              setEditContent(updatedNote.content);
+              setLastSupplementRevision({
+                revisionId,
+                message: "Dopisano ciąg dalszy",
+              });
+              if (onNoteUpdated) {
+                onNoteUpdated(updatedNote);
+              } else {
+                handleNoteContentChange(updatedNote.id, updatedNote.content);
+              }
+            }}
+          />
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-ws-surface dark:bg-[#13151A] text-ws-on-surface dark:text-neutral-100 font-body antialiased overflow-hidden animate-in fade-in duration-150">

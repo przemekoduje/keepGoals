@@ -226,9 +226,30 @@ export const Dashboard: React.FC = () => {
 
   const selectedNote = notes.find((n) => n.id === selectedNoteId) || null;
 
+  // Natychmiast dopisz nowo nagraną szybką notatkę głosową z MobileQuickVoiceCapture,
+  // zanim zakończy się asynchroniczny fetchNotes (brak migotania i wyścigu z ?note=)
+  const lastQuickVoiceNote = context?.lastQuickVoiceNote ?? null;
+  const clearLastQuickVoiceNote = context?.clearLastQuickVoiceNote;
+  useEffect(() => {
+    if (!lastQuickVoiceNote) return;
+    setNotes((prev) => {
+      if (prev.some((n) => n.id === lastQuickVoiceNote.id)) {
+        return prev.map((n) => (n.id === lastQuickVoiceNote.id ? lastQuickVoiceNote : n));
+      }
+      return [lastQuickVoiceNote, ...prev];
+    });
+    clearLastQuickVoiceNote?.();
+  }, [lastQuickVoiceNote, clearLastQuickVoiceNote]);
+
   // Clean up stale ?note= param only after fresh network fetch completes
   useEffect(() => {
-    if (hasFetchedFresh && !loading && selectedNoteId && !notes.some((n) => n.id === selectedNoteId)) {
+    if (
+      hasFetchedFresh &&
+      !loading &&
+      selectedNoteId &&
+      !lastQuickVoiceNote &&
+      !notes.some((n) => n.id === selectedNoteId)
+    ) {
       setSearchParams(
         (prev) => {
           const next = new URLSearchParams(prev);
@@ -239,7 +260,7 @@ export const Dashboard: React.FC = () => {
         { replace: true }
       );
     }
-  }, [hasFetchedFresh, loading, selectedNoteId, notes, setSearchParams]);
+  }, [hasFetchedFresh, loading, selectedNoteId, lastQuickVoiceNote, notes, setSearchParams]);
 
   const loadNotes = () => {
     if (notesRef.current.length === 0 && initialCachedNotes === null) {

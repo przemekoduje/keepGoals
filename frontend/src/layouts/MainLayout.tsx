@@ -1,12 +1,14 @@
-import React, { useState, useEffect } from 'react';
-import { Outlet } from 'react-router-dom';
+import React, { useState, useEffect, useCallback } from 'react';
+import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { Sidebar } from '../components/Sidebar';
 import { MobileTopBar } from '../components/MobileTopBar';
 import { MobileBottomBar } from '../components/MobileBottomBar';
 import { MediaRecorderBase } from '../components/MediaRecorderBase';
+import { MobileQuickVoiceCapture } from '../components/MobileQuickVoiceCapture';
 import { TimezoneModal } from '../components/TimezoneModal';
-import { fetchUserSettings, updateUserSettings } from '../services/api';
+import { fetchUserSettings, updateUserSettings, type Note } from '../services/api';
 import { getBrowserTimezone } from '../utils/dateUtils';
+import { isMobileOrPwaViewport } from '../utils/mobilePwa';
 import { X } from 'lucide-react';
 
 export interface MainLayoutContextType {
@@ -19,14 +21,28 @@ export interface MainLayoutContextType {
   refreshTrigger: number;
   triggerRefresh: () => void;
   userTimezone: string;
+  lastQuickVoiceNote: Note | null;
+  clearLastQuickVoiceNote: () => void;
 }
 
 export const MainLayout: React.FC = () => {
+  const location = useLocation();
+  const navigate = useNavigate();
+
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [isGridView, setIsGridView] = useState(true);
   const [isAudioRecorderOpen, setIsAudioRecorderOpen] = useState(false);
+  // W wersji mobilnej i PWA od razu po uruchomieniu aplikacji otwieramy szybkie nagrywanie myśli
+  // (o ile użytkownik nie wszedł bezpośrednio w konkretną notatkę ?note=... lub inną podstronę).
+  const [isQuickVoiceOpen, setIsQuickVoiceOpen] = useState<boolean>(() => {
+    if (!isMobileOrPwaViewport()) return false;
+    const isHome = location.pathname === "/" || location.pathname === "";
+    const params = new URLSearchParams(location.search);
+    return isHome && !params.get("note");
+  });
+  const [lastQuickVoiceNote, setLastQuickVoiceNote] = useState<Note | null>(null);
   const [refreshTrigger, setRefreshTrigger] = useState(0);
 
   // Timezone state
@@ -34,7 +50,18 @@ export const MainLayout: React.FC = () => {
   const [detectedTimezone, setDetectedTimezone] = useState<string>("");
   const [isTimezoneModalOpen, setIsTimezoneModalOpen] = useState(false);
 
-  const triggerRefresh = () => setRefreshTrigger((prev) => prev + 1);
+  const triggerRefresh = useCallback(() => setRefreshTrigger((prev) => prev + 1), []);
+  const clearLastQuickVoiceNote = useCallback(() => setLastQuickVoiceNote(null), []);
+
+  const handleQuickVoiceNoteCreated = useCallback(
+    (created: Note) => {
+      setIsQuickVoiceOpen(false);
+      setLastQuickVoiceNote(created);
+      triggerRefresh();
+      navigate(`/?note=${encodeURIComponent(created.id)}`);
+    },
+    [navigate, triggerRefresh]
+  );
 
   useEffect(() => {
     const checkTimezone = async () => {
@@ -123,6 +150,8 @@ export const MainLayout: React.FC = () => {
             refreshTrigger,
             triggerRefresh,
             userTimezone,
+            lastQuickVoiceNote,
+            clearLastQuickVoiceNote,
           } satisfies MainLayoutContextType} />
         </div>
 
@@ -135,10 +164,18 @@ export const MainLayout: React.FC = () => {
               inputEl.focus();
             }
           }}
-          onNewAudio={() => setIsAudioRecorderOpen(true)}
+          onNewAudio={() => setIsQuickVoiceOpen(true)}
         />
 
-        {/* MediaRecorderBase modal integration for mobile voice notes */}
+        {/* Szybki ekran nagrywania notatki głosowej (domyślny ekran startowy w Mobile i PWA) */}
+        <MobileQuickVoiceCapture
+          isOpen={isQuickVoiceOpen}
+          onCloseToNotes={() => setIsQuickVoiceOpen(false)}
+          onOpenAdvancedRecorder={() => setIsAudioRecorderOpen(true)}
+          onNoteCreated={handleQuickVoiceNoteCreated}
+        />
+
+        {/* MediaRecorderBase modal integration for mobile video / live inspection / files */}
         <MediaRecorderBase
           isOpenExternal={isAudioRecorderOpen}
           onCloseExternal={() => setIsAudioRecorderOpen(false)}

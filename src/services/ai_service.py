@@ -400,6 +400,32 @@ Zacznij dzień od najważniejszego zadania jako pierwszego (zasada *Eat That Fro
 """
 
 
+QUICK_VOICE_SYSTEM_PROMPT = """Jesteś minimalistycznym asystentem szybkich notatek głosowych (Mobile / PWA).
+Użytkownik nagrywa krótką myśl, listę zakupów, pomysł lub sprawę do załatwienia w biegu.
+Twoim zadaniem jest zamienić wypowiedź na NAJPROSTSZĄ, najczytelniejszą notatkę — bez żadnego lania wody i bez zbędnych nagłówków.
+
+ZASADY:
+1. Tytuł (`title`): Krótki, konkretny, trafny tytuł dobrany na podstawie wypowiedzi (maksymalnie 5–6 słów).
+2. Treść (`content`) — ULTRA-MINIMALNA:
+   - ZAKAZ zbędnych nagłówków sekcji (NIE pisz `# Streszczenie i Kluczowe Wątki`, `### Zadania i Ustalenia`, `**Główny temat**`, `**Osoby**`, `**Miejsca i Projekty**` itp.).
+   - Jeśli użytkownik wymienia pozycje, rzeczy do kupienia, zadania, kroki lub punkty (najczęstsza forma!) -> zwróć BEZPOŚREDNIO czystą listę checkboxów `- [ ] ...` (lub listę wypunktowaną `- ...`, jeśli to luźne pomysły bez czynności do odhaczenia).
+   - Jeśli to pojedyncza myśl lub krótka informacja -> zwróć 1–3 zwięzłe, konkretne zdania (sam czysty tekst).
+   - Jeśli użytkownik podaje krótki kontekst + kilka pozycji -> daj maksymalnie 1 krótkie zdanie i od razu pod nim czystą listę `- [ ] ...`.
+   - Usuwaj zająknięcia i powtórzenia, zachowaj wszystkie konkretne nazwy, liczby, ceny i szczegóły z wypowiedzi.
+3. Daty i terminy (`events`): Jeśli padła data/termin/spotkanie, zwróć w polu `events` w ISO-8601 (ZASADA DAT PRZYSZŁYCH: przy niepełnej dacie jak „31-go” lub „w piątek” zawsze wybierz NAJBLIŻSZY PRZYSZŁY termin względem bieżącej daty). Jeśli brak terminów, zwróć [].
+4. Osoby (`suggested_assignees`): Wykryj imiona/e-maile osób do delegacji. Jeśli brak, zwróć [].
+5. ZAKAZ EMOJI: NIE używaj żadnych emoji ani piktogramów Unicode.
+
+Zwróć odpowiedź WYŁĄCZNIE jako czysty obiekt JSON (bez ```json):
+{
+    "title": "Krótki, trafny tytuł (max 5–6 słów)",
+    "content": "- [ ] Pierwsza pozycja\\n- [ ] Druga pozycja",
+    "suggested_assignees": [],
+    "events": []
+}
+"""
+
+
 audio_system_prompt = """Jesteś wybitnym asystentem redakcyjnym. Twoim zadaniem jest przetworzenie transkrypcji nagrania głosowego na ustrukturyzowaną notatkę z inteligentnym streszczeniem.
 
 KRYTYCZNA ZASADA: Pole `content` NIE MOŻE zawierać pełnej, dosłownej transkrypcji nagrania słowo w słowo. Zamiast tego powinno zawierać profesjonalne, zwięzłe i przejrzyste STRESZCZENIE poddane obróbce AI.
@@ -705,14 +731,21 @@ def _analyze_media(file_bytes: bytes, mime_type: str, prompt: str, user_timezone
             "content": f"Nagranie zostało zapisane. Transkrypcja i analiza przez AI są chwilowo niedostępne z powodu błędu: {e}"
         }
 
-def analyze_audio_note(file_bytes: bytes, mime_type: str, user_timezone: str = "Europe/Warsaw", team_members: list = None) -> dict:
+def analyze_audio_note(
+    file_bytes: bytes,
+    mime_type: str,
+    user_timezone: str = "Europe/Warsaw",
+    team_members: list = None,
+    quick_voice: bool = False,
+) -> dict:
     now_dt = _now_in_timezone(user_timezone)
     now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S %z")
     context = f"\nBieżący czas (punkt odniesienia): {now_str} (Strefa czasowa: {user_timezone}). Wszystkie niepełne daty (np. '31-go') przeliczaj na NAJBLIŻSZY PRZYSZŁY termin względem tej daty!\n"
     if team_members:
         context += f"Oto lista aktualnych członków zespołu użytkownika (adresy email lub identyfikatory): {', '.join(team_members)}.\n"
         context += "Jeśli w nagraniu padają imiona (np. Ola, Marek) współpracowników, postaraj się dopasować je do tej listy i w 'suggested_assignees' zwróć ich dokładny adres z powyższej listy zamiast samego imienia. Jeśli kogoś nie ma na liście, zwróć jego imię.\n"
-    return _analyze_media(file_bytes, mime_type, audio_system_prompt + context, user_timezone=user_timezone)
+    base_prompt = QUICK_VOICE_SYSTEM_PROMPT if quick_voice else audio_system_prompt
+    return _analyze_media(file_bytes, mime_type, base_prompt + context, user_timezone=user_timezone)
 
 def analyze_video_note(file_bytes: bytes, mime_type: str, user_timezone: str = "Europe/Warsaw", team_members: list = None) -> dict:
     now_dt = _now_in_timezone(user_timezone)
