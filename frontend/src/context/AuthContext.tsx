@@ -2,6 +2,8 @@ import React, { createContext, useContext, useEffect, useState } from "react";
 import {
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
   GoogleAuthProvider,
   FacebookAuthProvider,
   TwitterAuthProvider,
@@ -12,7 +14,7 @@ import {
   updateProfile,
   signOut
 } from "firebase/auth";
-import type { User } from "firebase/auth";
+import type { AuthProvider as FirebaseAuthProvider, User } from "firebase/auth";
 import { auth, isDemoMode, setDemoCurrentUser } from "../config/firebase";
 import { clearUserDataCache } from "../utils/notesCache";
 
@@ -36,6 +38,34 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+function isStandalonePwa(): boolean {
+  if (typeof window === "undefined") return false;
+  return (
+    window.matchMedia?.("(display-mode: standalone)")?.matches === true ||
+    (window.navigator as Navigator & { standalone?: boolean }).standalone === true
+  );
+}
+
+async function signInWithProviderSmart(provider: FirebaseAuthProvider): Promise<void> {
+  if (isStandalonePwa()) {
+    // W trybie PWA (zwłaszcza iOS standalone) okna popup są blokowane lub nie zwracają tokenu
+    await signInWithRedirect(auth, provider);
+    return;
+  }
+  try {
+    await signInWithPopup(auth, provider);
+  } catch (err: any) {
+    if (
+      err?.code === "auth/popup-blocked" ||
+      err?.code === "auth/operation-not-supported-in-this-environment"
+    ) {
+      await signInWithRedirect(auth, provider);
+      return;
+    }
+    throw err;
+  }
+}
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -56,6 +86,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setLoading(false);
       return;
     }
+
+    getRedirectResult(auth).catch((err) => {
+      console.error("Błąd powrotu z logowania redirect:", err);
+    });
 
     const unsubscribe = onAuthStateChanged(
       auth,
@@ -87,7 +121,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (isDemoMode) return handleDemoLogin("Google");
     const provider = new GoogleAuthProvider();
     provider.setCustomParameters({ prompt: "select_account" });
-    await signInWithPopup(auth, provider);
+    await signInWithProviderSmart(provider);
   };
 
   const loginWithFacebook = async () => {
@@ -95,7 +129,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const provider = new FacebookAuthProvider();
     provider.addScope("email");
     provider.addScope("public_profile");
-    await signInWithPopup(auth, provider);
+    await signInWithProviderSmart(provider);
   };
 
   const loginWithLinkedIn = async () => {
@@ -104,13 +138,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     provider.addScope("openid");
     provider.addScope("profile");
     provider.addScope("email");
-    await signInWithPopup(auth, provider);
+    await signInWithProviderSmart(provider);
   };
 
   const loginWithTwitter = async () => {
     if (isDemoMode) return handleDemoLogin("Twitter");
     const provider = new TwitterAuthProvider();
-    await signInWithPopup(auth, provider);
+    await signInWithProviderSmart(provider);
   };
 
   const loginWithEmail = async (email: string, pass: string) => {

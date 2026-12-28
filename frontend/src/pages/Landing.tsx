@@ -113,47 +113,49 @@ export const Landing: React.FC = () => {
       {/* Sticky Top Navigation */}
       <header
         ref={headerRef}
-        className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/75"
+        className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/75 pt-[env(safe-area-inset-top)]"
       >
-        <div className="max-w-6xl mx-auto px-5 sm:px-8 h-16 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-4">
-            <Link to="/" className="inline-flex items-center gap-2.5 text-[#0B0D11] no-underline">
+        <div className="max-w-6xl mx-auto px-4 sm:px-8 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4">
+          <div className="flex items-center gap-3 sm:gap-4 min-w-0 shrink-0">
+            <Link to="/" className="inline-flex items-center gap-2 text-[#0B0D11] no-underline whitespace-nowrap">
               <svg
                 xmlns="http://www.w3.org/2000/svg"
                 viewBox="0 0 100 92"
-                width="24"
-                height="22"
+                width="22"
+                height="20"
                 fill="currentColor"
                 aria-hidden="true"
+                className="shrink-0"
               >
                 <path d="M25.4 0H87.3L63.5 30.9H100L52.1 91.5V63.3H17.5L39.5 32.4H0L25.4 0Z" />
               </svg>
-              <span className="font-bold text-lg tracking-tight">KeepGoals</span>
+              <span className="font-bold text-base sm:text-lg tracking-tight">KeepGoals</span>
             </Link>
             <a
               href="https://przemokoduje.com"
-              className="hidden sm:inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-[#005BBF] transition-colors pl-3 border-l border-slate-200"
+              className="hidden sm:inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-[#0B0D11] transition-colors pl-3 border-l border-slate-200 whitespace-nowrap"
             >
               <span>←</span>
               <span>przemokoduje.com</span>
             </a>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             <Link
               to="/login"
               onClick={() => trackEvent("landing_cta_click", { location: "header_login" })}
-              className="text-sm font-medium text-slate-600 hover:text-[#191C23] px-3.5 py-2 rounded-full transition-colors"
+              className="text-xs sm:text-sm font-medium text-slate-700 hover:text-[#0B0D11] px-2.5 sm:px-3.5 py-2 rounded-full transition-colors whitespace-nowrap"
             >
               Zaloguj się
             </Link>
             <Link
               to="/login?mode=register"
               onClick={() => trackEvent("landing_cta_click", { location: "header_start" })}
-              className="inline-flex items-center gap-1.5 text-sm font-semibold text-white bg-[#143109] hover:bg-[#005BBF] px-4 py-2 rounded-full transition-colors shadow-xs"
+              className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-white bg-[#0B0D11] hover:bg-slate-800 px-3.5 sm:px-4 py-2 rounded-full transition-colors shadow-xs whitespace-nowrap"
             >
-              <span>Zacznij za darmo</span>
-              <ArrowRight className="w-4 h-4" />
+              <span className="sm:hidden">Zacznij</span>
+              <span className="hidden sm:inline">Zacznij za darmo</span>
+              <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
             </Link>
           </div>
         </div>

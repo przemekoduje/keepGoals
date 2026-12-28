@@ -27,6 +27,12 @@ export const Login: React.FC = () => {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [isLoading, setIsLoading] = useState(false);
 
+  const isIosStandalone =
+    typeof window !== "undefined" &&
+    /iPhone|iPad|iPod/i.test(window.navigator.userAgent || "") &&
+    (window.matchMedia?.("(display-mode: standalone)")?.matches === true ||
+      (window.navigator as Navigator & { standalone?: boolean }).standalone === true);
+
   if (user) {
     return <Navigate to="/" replace />;
   }
@@ -110,7 +116,7 @@ export const Login: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-pastel-bg-light dark:bg-slate-900 text-slate-800 dark:text-slate-100 flex items-center justify-center p-4 sm:p-6 font-sans">
+    <div className="min-h-[100dvh] bg-pastel-bg-light dark:bg-slate-900 text-slate-800 dark:text-slate-100 flex items-center justify-center p-4 pt-[calc(1rem+env(safe-area-inset-top))] sm:p-6 font-sans">
       <div className="max-w-md w-full bg-white dark:bg-slate-800 rounded-[24px] shadow-sm p-6 sm:p-8 border border-slate-100 dark:border-slate-700 flex flex-col items-center text-center">
         
         <div className="mb-3 flex items-center justify-center">
@@ -267,6 +273,12 @@ export const Login: React.FC = () => {
               </svg>
               <span>Zaloguj przez LinkedIn</span>
             </button>
+          )}
+
+          {isIosStandalone && (
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 text-left bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 leading-relaxed">
+              Na iPhone w trybie aplikacji z ekranu głównego Safari ogranicza logowanie Google z obcej domeny. Najwygodniej zalogujesz się powyżej za pomocą adresu <strong>e-mail i hasła</strong>.
+            </p>
           )}
         </div>
 

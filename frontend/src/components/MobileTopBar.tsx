@@ -20,7 +20,7 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
   const { user } = useAuth();
 
   return (
-    <div className="w-full px-3 py-2.5 md:hidden">
+    <div className="w-full px-3 pt-[calc(0.625rem+env(safe-area-inset-top))] pb-2.5 md:hidden">
       <div className="bg-ws-surface-lowest dark:bg-[#1B1D22] rounded-full border border-ws-outline-variant dark:border-neutral-800 shadow-xs flex items-center px-3 py-1.5 space-x-2">
         {/* Menu Button */}
         <button
