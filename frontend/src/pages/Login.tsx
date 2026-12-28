@@ -1,13 +1,13 @@
 import React, { useEffect, useState } from "react";
 import { useNavigate, Navigate, useSearchParams } from "react-router-dom";
-import { AlertTriangle } from "lucide-react";
+import { AlertTriangle, CheckCircle2 } from "lucide-react";
 import { useAuth, SOCIAL_AUTH_CONFIG } from "../context/AuthContext";
 import { KeepGoalsLogo } from "../components/KeepGoalsLogo";
 import { isDemoMode } from "../config/firebase";
 import { trackEvent } from "../utils/analytics";
 
 export const Login: React.FC = () => {
-  const { user, loginWithGoogle, loginWithFacebook, loginWithLinkedIn, loginWithEmail, signUpWithEmail } = useAuth();
+  const { user, loginWithGoogle, loginWithFacebook, loginWithLinkedIn, loginWithEmail, signUpWithEmail, resetPassword } = useAuth();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -15,6 +15,8 @@ export const Login: React.FC = () => {
     () => searchParams.get("mode") === "register"
   );
   const [error, setError] = useState<string | null>(null);
+  const [infoMessage, setInfoMessage] = useState<string | null>(null);
+  const [isSendingReset, setIsSendingReset] = useState(false);
 
   useEffect(() => {
     setIsRegistering(searchParams.get("mode") === "register");
@@ -115,6 +117,36 @@ export const Login: React.FC = () => {
     }
   };
 
+  const handlePasswordReset = async () => {
+    setError(null);
+    setInfoMessage(null);
+    const cleanEmail = email.trim();
+    if (!cleanEmail) {
+      setError("Wpisz najpierw swój adres e-mail powyżej, aby wysłać link do ustawienia lub zresetowania hasła.");
+      return;
+    }
+    setIsSendingReset(true);
+    try {
+      await resetPassword(cleanEmail);
+      setInfoMessage(
+        `Wysłaliśmy link do ustawienia/zresetowania hasła na adres ${cleanEmail}. Sprawdź skrzynkę (oraz folder Spam). Po ustawieniu hasła zalogujesz się tutaj e-mailem i hasłem.`
+      );
+    } catch (err: any) {
+      const code = err?.code || "";
+      if (code === "auth/invalid-email") {
+        setError("Niepoprawny format adresu e-mail.");
+      } else if (code === "auth/user-not-found") {
+        setError("Nie znaleziono konta dla tego adresu e-mail.");
+      } else if (code === "auth/too-many-requests") {
+        setError("Zbyt wiele prób. Odczekaj chwilę i spróbuj ponownie.");
+      } else {
+        setError(err?.message || "Nie udało się wysłać e-maila z linkiem resetującym.");
+      }
+    } finally {
+      setIsSendingReset(false);
+    }
+  };
+
   return (
     <div className="min-h-[100dvh] bg-pastel-bg-light dark:bg-slate-900 text-slate-800 dark:text-slate-100 flex items-center justify-center p-4 pt-[calc(1rem+env(safe-area-inset-top))] sm:p-6 font-sans">
       <div className="max-w-md w-full bg-white dark:bg-slate-800 rounded-[24px] shadow-sm p-6 sm:p-8 border border-slate-100 dark:border-slate-700 flex flex-col items-center text-center">
@@ -190,7 +222,19 @@ export const Login: React.FC = () => {
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1 ml-1">Hasło</label>
+              <div className="flex items-center justify-between mb-1 ml-1">
+                <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400">Hasło</label>
+                {!isRegistering && (
+                  <button
+                    type="button"
+                    onClick={handlePasswordReset}
+                    disabled={isSendingReset}
+                    className="text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white underline underline-offset-2 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {isSendingReset ? "Wysyłanie..." : "Nie pamiętasz hasła? / Ustaw hasło"}
+                  </button>
+                )}
+              </div>
               <input
                 type="password"
                 placeholder="••••••••"
@@ -215,6 +259,13 @@ export const Login: React.FC = () => {
               </div>
             )}
           </div>
+
+          {infoMessage && (
+            <div className="text-xs text-slate-700 dark:text-slate-200 mt-4 font-medium bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 py-2.5 px-4 rounded-xl w-full text-left flex items-start gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-slate-700 dark:text-slate-300" strokeWidth={1.75} />
+              <span>{infoMessage}</span>
+            </div>
+          )}
 
           <button
             type="submit"
