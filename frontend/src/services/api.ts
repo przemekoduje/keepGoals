@@ -754,6 +754,33 @@ export async function deleteNoteDelegation(
   return response.json();
 }
 
+export interface ReceivedDelegation {
+  id: string;
+  note_id: string;
+  title: string;
+  delegated_to_name: string;
+  delegated_to_email?: string | null;
+  delegation_status: "sent" | "viewed" | "done" | string;
+  share_token: string;
+  ai_summary_for_delegate?: string;
+  events?: NoteEvent[];
+  sender_name?: string;
+  sender_email?: string;
+  created_at: string;
+}
+
+export async function fetchReceivedDelegations(): Promise<ReceivedDelegation[]> {
+  const headers = await getAuthHeaders();
+  const response = await fetch(`${API_URL}/api/v1/notes/delegations/received`, {
+    method: "GET",
+    headers,
+  });
+  if (!response.ok) {
+    return [];
+  }
+  return response.json();
+}
+
 export interface PublicNote {
   id: string;
   title?: string;

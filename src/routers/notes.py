@@ -570,6 +570,111 @@ def read_trash_notes(
     uid = user["uid"]
     return get_trash_notes(db, uid)
 
+
+@router.get("/delegations/received")
+def read_received_delegations(
+    user: dict = Depends(verify_token),
+    db = Depends(get_db),
+):
+    """
+    Zwraca delegacje (Handoff) wysłane do aktualnie zalogowanego użytkownika (dopasowanie po adresie e-mail).
+    Dzięki temu osoba posiadająca konto w KeepGoals widzi przekazane jej zadania od razu po zalogowaniu.
+    """
+    raw_email = (user.get("email") or "").strip()
+    if not raw_email:
+        return []
+    email_lower = raw_email.lower()
+
+    results_by_token: dict[str, dict] = {}
+
+    # 1. Szybkie zapytanie po `public_delegations` (single-field index, działa zawsze bez indeksów złożonych)
+    for field_name, field_val in [
+        ("delegated_to_email_lower", email_lower),
+        ("delegated_to_email", raw_email),
+    ]:
+        try:
+            snaps = db.collection("public_delegations").where(field_name, "==", field_val).stream()
+            for snap in snaps:
+                data = snap.to_dict() or {}
+                token = data.get("share_token") or snap.id
+                if token in results_by_token:
+                    continue
+                created = data.get("created_at")
+                created_iso = created.isoformat() if hasattr(created, "isoformat") else (str(created) if created else "")
+                results_by_token[token] = {
+                    "id": data.get("delegation_id") or token,
+                    "note_id": data.get("note_id") or "",
+                    "title": data.get("title") or "Przekazane zadanie",
+                    "delegated_to_name": data.get("delegated_to_name") or "",
+                    "delegated_to_email": data.get("delegated_to_email") or raw_email,
+                    "delegation_status": data.get("delegation_status") or "sent",
+                    "share_token": token,
+                    "ai_summary_for_delegate": data.get("ai_summary_for_delegate") or "",
+                    "events": data.get("events") or [],
+                    "sender_name": data.get("sender_name") or "",
+                    "sender_email": data.get("sender_email") or "",
+                    "created_at": created_iso,
+                }
+        except Exception as err:
+            print(f"[ReceivedDelegations] public_delegations query ({field_name}) failed: {err}")
+
+    # 2. Opcjonalny fallback dla starszych delegacji (sprzed wdrożenia `public_delegations`)
+    try:
+        legacy_snaps = db.collection_group("delegations").where("delegated_to_email", "==", raw_email).stream()
+        for snap in legacy_snaps:
+            data = snap.to_dict() or {}
+            token = data.get("share_token")
+            if not token or token in results_by_token:
+                continue
+            note_ref = snap.reference.parent.parent
+            note_title = "Przekazane zadanie"
+            note_events = []
+            if note_ref:
+                note_doc = note_ref.get()
+                if note_doc.exists:
+                    nd = note_doc.to_dict() or {}
+                    note_title = nd.get("title") or note_title
+                    note_events = nd.get("events") or []
+            created = data.get("created_at")
+            created_iso = created.isoformat() if hasattr(created, "isoformat") else (str(created) if created else "")
+            results_by_token[token] = {
+                "id": snap.id,
+                "note_id": note_ref.id if note_ref else "",
+                "title": note_title,
+                "delegated_to_name": data.get("delegated_to_name") or "",
+                "delegated_to_email": data.get("delegated_to_email") or raw_email,
+                "delegation_status": data.get("delegation_status") or "sent",
+                "share_token": token,
+                "ai_summary_for_delegate": data.get("ai_summary_for_delegate") or "",
+                "events": note_events,
+                "sender_name": data.get("sender_name") or "",
+                "sender_email": data.get("sender_email") or "",
+                "created_at": created_iso,
+            }
+    except Exception:
+        pass
+
+    items = list(results_by_token.values())
+    # Aktywne (sent/viewed) na górze, najnowsze pierwsze
+    items.sort(
+        key=lambda x: (
+            1 if x.get("delegation_status") == "done" else 0,
+            "" if not x.get("created_at") else x["created_at"],
+        )
+    )
+    # Odwróć kolejność daty w obrębie aktywnych/wykonanych: najnowsze na górze
+    active_items = sorted(
+        [i for i in items if i.get("delegation_status") != "done"],
+        key=lambda x: x.get("created_at") or "",
+        reverse=True,
+    )
+    done_items = sorted(
+        [i for i in items if i.get("delegation_status") == "done"],
+        key=lambda x: x.get("created_at") or "",
+        reverse=True,
+    )
+    return active_items + done_items
+
 @router.get("/{note_id}", response_model=NoteResponse)
 def read_single_note(
     note_id: str,
@@ -897,9 +1002,17 @@ def handoff_note(
     delegation_ref = note_ref.collection("delegations").document()
     now_utc = datetime.now(timezone.utc)
     
+    clean_email = (handoff_in.delegate_email or "").strip() or None
+    sender_email = (user.get("email") or "").strip() or None
+    sender_name = (user.get("name") or (sender_email.split("@")[0] if sender_email else "") or "Użytkownik KeepGoals").strip()
+
     delegation_data = {
         "delegated_to_name": handoff_in.delegate_name.strip(),
-        "delegated_to_email": (handoff_in.delegate_email or "").strip() or None,
+        "delegated_to_email": clean_email,
+        "delegated_to_email_lower": clean_email.lower() if clean_email else None,
+        "sender_uid": uid,
+        "sender_email": sender_email,
+        "sender_name": sender_name,
         "delegation_status": "sent",
         "share_token": share_token,
         "ai_summary_for_delegate": ai_summary,
@@ -909,7 +1022,8 @@ def handoff_note(
     delegation_ref.set(delegation_data)
 
     # Zapisz także bezpośredni indeks O(1) w top-level `public_delegations/{share_token}`,
-    # dzięki czemu Magic Link działa natychmiast bez wymagania indeksu Firestore collection_group!
+    # dzięki czemu Magic Link działa natychmiast bez wymagania indeksu Firestore collection_group
+    # oraz zalogowany odbiorca widzi delegację od razu na swoim koncie KeepGoals!
     try:
         db.collection("public_delegations").document(share_token).set({
             "uid": uid,
@@ -917,7 +1031,10 @@ def handoff_note(
             "delegation_id": delegation_ref.id,
             "title": note.get("title") or "Przekazane zadanie",
             "delegated_to_name": delegation_data["delegated_to_name"],
-            "delegated_to_email": delegation_data["delegated_to_email"],
+            "delegated_to_email": clean_email,
+            "delegated_to_email_lower": clean_email.lower() if clean_email else None,
+            "sender_email": sender_email,
+            "sender_name": sender_name,
             "delegation_status": "sent",
             "share_token": share_token,
             "ai_summary_for_delegate": ai_summary,

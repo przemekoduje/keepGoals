@@ -1,8 +1,9 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useOutletContext, useSearchParams } from "react-router-dom";
 import { ArrowUpDown, BookOpen, Building2, Video, Mic, Image as ImageIcon, RefreshCw, Sparkles, X, Archive, ClipboardCheck, KeyRound, SlidersHorizontal, Check, ChevronDown } from "lucide-react";
-import { fetchNotes, fetchProjects, updateNote, deleteNote, restoreNote, reorderNotes, reanalyzeNote } from "../services/api";
-import type { Note, Project } from "../services/api";
+import { fetchNotes, fetchProjects, fetchReceivedDelegations, updateNote, deleteNote, restoreNote, reorderNotes, reanalyzeNote } from "../services/api";
+import type { Note, Project, ReceivedDelegation } from "../services/api";
+import { ReceivedDelegationsBanner } from "../components/ReceivedDelegationsBanner";
 import { DndContext, closestCenter, PointerSensor, KeyboardSensor, useSensor, useSensors, DragOverlay } from "@dnd-kit/core";
 import type { DragEndEvent, DragStartEvent } from "@dnd-kit/core";
 import { SortableContext, rectSortingStrategy, sortableKeyboardCoordinates } from "@dnd-kit/sortable";
@@ -98,6 +99,7 @@ export const Dashboard: React.FC = () => {
   const initialCachedProjects = useMemo(() => readProjectsCache(user?.uid), [user?.uid]);
   const [notes, setNotes] = useState<Note[]>(() => initialCachedNotes ?? []);
   const [projects, setProjects] = useState<Project[]>(() => initialCachedProjects ?? []);
+  const [receivedDelegations, setReceivedDelegations] = useState<ReceivedDelegation[]>([]);
   const [loading, setLoading] = useState<boolean>(() => initialCachedNotes === null);
   const [hasFetchedFresh, setHasFetchedFresh] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -272,6 +274,9 @@ export const Dashboard: React.FC = () => {
         writeProjectsCache(user?.uid, projs);
       })
       .catch(console.error);
+    fetchReceivedDelegations()
+      .then((dels) => setReceivedDelegations(dels))
+      .catch(() => {});
     fetchNotes()
       .then((data) => {
         const cleaned = filterOutDeletedNotes(data);
@@ -718,6 +723,15 @@ export const Dashboard: React.FC = () => {
     <main className="w-full max-w-[1400px] mx-auto p-4 sm:p-6 lg:p-8 font-body">
       {/* Keep input bar mounted at the top center */}
       <KeepInputBar onSuccess={loadNotes} />
+
+      {/* Delegacje przekazane do zalogowanego użytkownika (dopasowane po e-mailu) */}
+      {!loading && receivedDelegations.length > 0 && (
+        <ReceivedDelegationsBanner
+          delegations={receivedDelegations}
+          onUpdated={setReceivedDelegations}
+          compact
+        />
+      )}
 
       {/* Pasek filtrowania i sortowania nad notatkami */}
       {!loading && !error && quickNotes.length > 0 && (

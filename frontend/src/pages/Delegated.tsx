@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from "react";
-import { fetchNotes } from "../services/api";
-import type { Note, Delegation } from "../services/api";
+import { fetchNotes, fetchReceivedDelegations } from "../services/api";
+import type { Note, Delegation, ReceivedDelegation } from "../services/api";
 import { MarkdownRenderer } from "../components/MarkdownRenderer";
-import { Share2, Copy, Check, Clock, Eye, CheckCircle2 } from "lucide-react";
+import { ReceivedDelegationsBanner } from "../components/ReceivedDelegationsBanner";
+import { Share2, Copy, Check, Clock, Eye, CheckCircle2, Inbox, Send } from "lucide-react";
 
 interface FlatDelegation {
   note: Note;
@@ -10,15 +11,17 @@ interface FlatDelegation {
 }
 
 export const Delegated: React.FC = () => {
+  const [tab, setTab] = useState<"received" | "sent">("received");
+  const [receivedDelegations, setReceivedDelegations] = useState<ReceivedDelegation[]>([]);
   const [delegations, setDelegations] = useState<FlatDelegation[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  const loadNotes = () => {
+  const loadData = () => {
     setLoading(true);
-    fetchNotes()
-      .then((data) => {
+    Promise.all([fetchReceivedDelegations(), fetchNotes()])
+      .then(([received, data]) => {
         const flat: FlatDelegation[] = [];
         data.forEach((n) => {
           if (n.delegations && n.delegations.length > 0) {
@@ -27,22 +30,29 @@ export const Delegated: React.FC = () => {
             });
           }
         });
+        setReceivedDelegations(received);
         setDelegations(flat);
+        if (received.length === 0 && flat.length > 0) {
+          setTab("sent");
+        } else {
+          setTab("received");
+        }
         setLoading(false);
       })
       .catch((err) => {
         console.error(err);
-        setError("Nie udało się pobrać wydelegowanych notatek.");
+        setError("Nie udało się pobrać delegacji.");
         setLoading(false);
       });
   };
 
   useEffect(() => {
-    loadNotes();
+    loadData();
   }, []);
 
   const handleCopyLink = (shareToken: string, delegationId: string) => {
-    const magicLink = `${window.location.origin}/shared/${shareToken}`;
+    const basePath = (import.meta.env.BASE_URL || "/").replace(/\/$/, "");
+    const magicLink = `${window.location.origin}${basePath}/shared/${shareToken}`;
     navigator.clipboard.writeText(magicLink).then(() => {
       setCopiedId(delegationId);
       setTimeout(() => setCopiedId(null), 2000);
@@ -54,21 +64,21 @@ export const Delegated: React.FC = () => {
       case "sent":
         return (
           <span className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950/20 dark:text-amber-400 dark:border-amber-900/50">
-            <Clock className="w-3.5 h-3.5" />
+            <Clock className="w-3.5 h-3.5 stroke-[1.75]" />
             <span>Przekazane</span>
           </span>
         );
       case "viewed":
         return (
           <span className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-950/20 dark:text-blue-400 dark:border-blue-900/50">
-            <Eye className="w-3.5 h-3.5" />
+            <Eye className="w-3.5 h-3.5 stroke-[1.75]" />
             <span>Wyświetlone</span>
           </span>
         );
       case "done":
         return (
           <span className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/20 dark:text-emerald-400 dark:border-emerald-900/50">
-            <CheckCircle2 className="w-3.5 h-3.5" />
+            <CheckCircle2 className="w-3.5 h-3.5 stroke-[1.75]" />
             <span>Zrealizowane</span>
           </span>
         );
@@ -77,100 +87,164 @@ export const Delegated: React.FC = () => {
     }
   };
 
+  const pendingReceivedCount = receivedDelegations.filter(
+    (d) => d.delegation_status !== "done"
+  ).length;
+
   return (
-    <main className="w-full max-w-[1800px] mx-auto p-4 sm:p-6 md:p-8">
-      <div className="flex flex-col space-y-2 mb-6">
-        <h1 className="text-2xl font-bold tracking-tight text-[#143109] dark:text-slate-100 flex items-center space-x-2">
-          <Share2 className="w-6 h-6 text-[#143109] dark:text-[#AAAE7F]" />
-          <span>Delegowane u innych</span>
-        </h1>
-        <p className="text-sm text-[#143109]/70 dark:text-slate-400">
-          Notatki i zadania wydelegowane do innych osób wraz ze śledzeniem ich realizacji w czasie rzeczywistym.
-        </p>
+    <main className="w-full max-w-[1400px] mx-auto p-4 sm:p-6 md:p-8 font-body">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6">
+        <div className="space-y-1">
+          <h1 className="font-headline text-2xl font-semibold tracking-tight text-ws-on-surface dark:text-slate-100 flex items-center gap-2">
+            <Share2 className="w-5 h-5 text-ws-primary stroke-[1.75]" />
+            <span>Delegacje</span>
+          </h1>
+          <p className="text-sm text-ws-on-surface-variant dark:text-slate-400">
+            Zadania przekazane do Ciebie oraz wydelegowane innym osobom wraz ze śledzeniem statusu.
+          </p>
+        </div>
+
+        {/* Przełącznik: Przekazane do Ciebie / Wysłane do innych */}
+        <div className="inline-flex items-center gap-1 p-1 rounded-full bg-ws-surface-low dark:bg-neutral-900 border border-ws-outline-variant/75 dark:border-neutral-800 self-start">
+          <button
+            type="button"
+            onClick={() => setTab("received")}
+            className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
+              tab === "received"
+                ? "bg-ws-primary text-white"
+                : "text-ws-on-surface-variant hover:text-ws-on-surface"
+            }`}
+          >
+            <Inbox className="w-3.5 h-3.5 stroke-[1.75]" />
+            <span>Przekazane do Ciebie</span>
+            {pendingReceivedCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-white/20 text-[10px] tabular-nums">
+                {pendingReceivedCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTab("sent")}
+            className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
+              tab === "sent"
+                ? "bg-ws-primary text-white"
+                : "text-ws-on-surface-variant hover:text-ws-on-surface"
+            }`}
+          >
+            <Send className="w-3.5 h-3.5 stroke-[1.75]" />
+            <span>Delegowane u innych ({delegations.length})</span>
+          </button>
+        </div>
       </div>
 
       {loading ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 mt-8">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 mt-6">
           {[...Array(3)].map((_, i) => (
-            <div key={i} className="animate-pulse bg-white dark:bg-[#202124] h-48 rounded-3xl border border-slate-100 dark:border-slate-800" />
+            <div
+              key={i}
+              className="animate-pulse bg-white dark:bg-[#202124] h-48 rounded-3xl border border-slate-100 dark:border-slate-800"
+            />
           ))}
         </div>
       ) : error ? (
         <div className="bg-rose-50 dark:bg-rose-950/30 border border-rose-100 dark:border-rose-900/50 rounded-2xl p-6 text-center max-w-lg mx-auto mt-8">
           <p className="text-rose-700 dark:text-rose-300 font-semibold mb-2">{error}</p>
         </div>
+      ) : tab === "received" ? (
+        receivedDelegations.length === 0 ? (
+          <div className="bg-ws-surface-lowest dark:bg-[#1B1D22] rounded-3xl p-12 border border-ws-outline-variant/70 dark:border-neutral-800 text-center max-w-lg mx-auto mt-8">
+            <Inbox className="w-10 h-10 mx-auto mb-3 text-ws-on-surface-variant/60 stroke-[1.5]" />
+            <p className="text-base font-semibold text-ws-on-surface dark:text-slate-200">
+              Brak delegacji przekazanych do Ciebie
+            </p>
+            <p className="text-xs text-ws-on-surface-variant mt-2 leading-relaxed">
+              Gdy ktoś wyśle delegację (Handoff) na Twój adres e-mail, zadania pojawią się tutaj i na Twoim ekranie głównym.
+            </p>
+          </div>
+        ) : (
+          <ReceivedDelegationsBanner
+            delegations={receivedDelegations}
+            onUpdated={setReceivedDelegations}
+          />
+        )
       ) : delegations.length === 0 ? (
-        <div className="bg-white dark:bg-slate-800 rounded-3xl p-12 border border-[#AAAE7F]/30 text-center text-[#143109]/70 shadow-sm max-w-lg mx-auto mt-8">
-          <Share2 className="w-12 h-12 mx-auto mb-4 opacity-50 text-[#143109]" />
-          <p className="text-lg font-semibold text-[#143109] dark:text-slate-200">Brak wydelegowanych notatek</p>
-          <p className="text-xs text-slate-500 mt-2">
-            Kliknij "Przekaż" na dowolnej notatce w kokpicie, aby wydelegować zadanie innej osobie.
+        <div className="bg-ws-surface-lowest dark:bg-[#1B1D22] rounded-3xl p-12 border border-ws-outline-variant/70 dark:border-neutral-800 text-center max-w-lg mx-auto mt-8">
+          <Share2 className="w-10 h-10 mx-auto mb-3 text-ws-on-surface-variant/60 stroke-[1.5]" />
+          <p className="text-base font-semibold text-ws-on-surface dark:text-slate-200">
+            Brak wydelegowanych notatek
+          </p>
+          <p className="text-xs text-ws-on-surface-variant mt-2">
+            Otwórz notatkę i kliknij „Przekaż”, aby wydelegować zadanie innej osobie.
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 mt-8">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 mt-4">
           {delegations.map(({ note, delegation }) => (
-            <div 
-              key={delegation.id} 
-              className="bg-white dark:bg-[#202124] rounded-3xl border border-slate-200 dark:border-slate-800 p-5 flex flex-col justify-between shadow-xs hover:shadow-md transition-shadow h-fit"
+            <div
+              key={delegation.id}
+              className="bg-ws-surface-lowest dark:bg-[#1B1D22] rounded-3xl border border-ws-outline-variant/70 dark:border-neutral-800 p-5 flex flex-col justify-between shadow-xs hover:shadow-md transition-shadow h-fit"
             >
               <div>
-                <div className="flex justify-between items-start mb-4">
-                  <div className="flex flex-col">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                <div className="flex justify-between items-start mb-4 gap-2">
+                  <div className="flex flex-col min-w-0">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-ws-on-surface-variant">
                       Odbiorca:
                     </span>
-                    <span className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                    <span className="text-sm font-semibold text-ws-on-surface dark:text-slate-200 truncate">
                       {delegation.delegated_to_name}
                     </span>
                     {delegation.delegated_to_email && (
-                      <span className="text-[11px] text-slate-500 truncate">
+                      <span className="text-[11px] text-ws-on-surface-variant truncate">
                         {delegation.delegated_to_email}
                       </span>
                     )}
                   </div>
                   {getStatusBadge(delegation.delegation_status)}
                 </div>
- 
+
                 {note.title && (
-                  <h3 className="text-base font-bold text-slate-900 dark:text-slate-100 mb-2">
+                  <h3 className="font-headline text-base font-semibold text-ws-on-surface dark:text-slate-100 mb-2">
                     {note.title}
                   </h3>
                 )}
- 
-                <div className="prose prose-sm dark:prose-invert max-h-40 overflow-hidden relative">
-                  <MarkdownRenderer content={note.content} onChange={() => Promise.resolve()} />
-                  <div className="absolute bottom-0 left-0 right-0 h-8 bg-gradient-to-t from-white dark:from-[#202124] to-transparent pointer-events-none"></div>
-                </div>
- 
-                {delegation.ai_summary_for_delegate && (
-                  <div className="mt-4 p-3 bg-slate-50 dark:bg-slate-900/50 rounded-2xl border border-slate-100 dark:border-slate-800">
-                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#143109]/70 dark:text-[#AAAE7F] block mb-1">
-                      Podsumowanie zadań dla odbiorcy:
+
+                {delegation.ai_summary_for_delegate ? (
+                  <div className="p-3 bg-ws-surface-low dark:bg-neutral-900/60 rounded-2xl border border-ws-outline-variant/55 dark:border-neutral-800">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-ws-on-surface-variant block mb-1.5">
+                      Zadania przekazane odbiorcy:
                     </span>
-                    <div className="prose prose-xs dark:prose-invert">
-                      <MarkdownRenderer content={delegation.ai_summary_for_delegate} onChange={() => Promise.resolve()} />
-                    </div>
+                    <MarkdownRenderer
+                      content={delegation.ai_summary_for_delegate}
+                      onChange={() => Promise.resolve()}
+                      groupCompletedItems={false}
+                    />
+                  </div>
+                ) : (
+                  <div className="prose prose-sm dark:prose-invert max-h-40 overflow-hidden relative">
+                    <MarkdownRenderer content={note.content} onChange={() => Promise.resolve()} />
                   </div>
                 )}
               </div>
- 
+
               {delegation.share_token && (
-                <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex justify-end">
+                <div className="mt-4 pt-3 border-t border-ws-outline-variant/50 dark:border-neutral-800 flex justify-end">
                   <button
+                    type="button"
                     onClick={() => handleCopyLink(delegation.share_token, delegation.id)}
-                    className="inline-flex items-center space-x-1.5 px-3 py-1.5 bg-[#D0D6B3]/40 hover:bg-[#D0D6B3]/60 dark:bg-slate-800 dark:hover:bg-slate-700 text-[#143109] dark:text-[#AAAE7F] text-xs font-semibold rounded-xl transition-all"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-ws-surface-low hover:bg-ws-surface-container dark:bg-neutral-800 dark:hover:bg-neutral-700 border border-ws-outline-variant/75 dark:border-neutral-700 text-ws-on-surface dark:text-slate-200 text-xs font-semibold rounded-full transition-colors cursor-pointer"
                     title="Kopiuj link do przekazania"
                   >
                     {copiedId === delegation.id ? (
                       <>
-                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        <Check className="w-3.5 h-3.5 text-emerald-600 stroke-[2]" />
                         <span>Skopiowano!</span>
                       </>
                     ) : (
                       <>
-                        <Copy className="w-3.5 h-3.5" />
-                        <span>Kopiuj link</span>
+                        <Copy className="w-3.5 h-3.5 stroke-[1.75]" />
+                        <span>Kopiuj Magic Link</span>
                       </>
                     )}
                   </button>
