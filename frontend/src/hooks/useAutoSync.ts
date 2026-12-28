@@ -18,6 +18,12 @@ export function buildNotesFingerprint(notes: Note[]): string {
       const subSig = (n.subnotes || [])
         .map((s) => `${s.id}:${(s.content || "").length}:${s.sketch_url || ""}`)
         .join(",");
+      const delSig = (n.delegations || [])
+        .map(
+          (d) =>
+            `${d.id}:${d.delegation_status || ""}:${d.completed_at || ""}:${(d.ai_summary_for_delegate || "").length}:${(d.ai_summary_for_delegate || "").slice(0, 48)}`
+        )
+        .join(",");
       return [
         n.id,
         n.updated_at || "",
@@ -37,6 +43,7 @@ export function buildNotesFingerprint(notes: Note[]): string {
         n.is_archived ? "1" : "0",
         n.reminder_at || "",
         subSig,
+        delSig,
       ].join("|");
     })
     .join("\n");

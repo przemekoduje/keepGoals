@@ -30,6 +30,7 @@ export interface Delegation {
   share_token: string;
   ai_summary_for_delegate?: string;
   created_at: string;
+  completed_at?: string | null;
 }
 
 export interface Note {
@@ -807,6 +808,23 @@ export async function completePublicNote(shareToken: string): Promise<void> {
   });
   if (!response.ok) {
     throw new Error(`Błąd podczas oznaczania jako zrealizowane: ${response.status}`);
+  }
+}
+
+export async function updatePublicDelegationSummary(
+  shareToken: string,
+  aiSummaryForDelegate: string
+): Promise<void> {
+  const response = await fetch(
+    `${API_URL}/api/v1/public/notes/${encodeURIComponent(shareToken)}/summary`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ai_summary_for_delegate: aiSummaryForDelegate }),
+    }
+  );
+  if (!response.ok) {
+    throw new Error(`Nie udało się zapisać postępu delegacji (${response.status})`);
   }
 }
 

@@ -190,6 +190,7 @@ class DelegationBase(BaseModel):
     share_token: str = Field(..., description="Unikalny token dostępu")
     ai_summary_for_delegate: Optional[str] = Field(default=None, description="Podsumowanie AI")
     created_at: datetime = Field(..., description="Data utworzenia delegacji")
+    completed_at: Optional[datetime] = Field(default=None, description="Data oznaczenia delegacji jako zrealizowanej")
 
 class DelegationCreate(BaseModel):
     delegated_to_name: str

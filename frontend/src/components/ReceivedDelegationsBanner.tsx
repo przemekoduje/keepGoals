@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import {
   completePublicNote,
+  updatePublicDelegationSummary,
   type ReceivedDelegation,
 } from "../services/api";
 import { MarkdownRenderer, stripDecorativeEmojis } from "./MarkdownRenderer";
@@ -141,7 +142,20 @@ export const ReceivedDelegationsBanner: React.FC<ReceivedDelegationsBannerProps>
                   <div className="text-sm text-ws-on-surface dark:text-neutral-200">
                     <MarkdownRenderer
                       content={del.ai_summary_for_delegate}
-                      onChange={() => Promise.resolve()}
+                      onChange={async (nextMd) => {
+                        onUpdated(
+                          delegations.map((item) =>
+                            item.share_token === del.share_token
+                              ? { ...item, ai_summary_for_delegate: nextMd }
+                              : item
+                          )
+                        );
+                        try {
+                          await updatePublicDelegationSummary(del.share_token, nextMd);
+                        } catch {
+                          // cicho zachowaj lokalnie
+                        }
+                      }}
                       groupCompletedItems={false}
                     />
                   </div>

@@ -300,9 +300,16 @@ export const Dashboard: React.FC = () => {
     loadNotes();
   }, [refreshTrigger]);
 
-  // Automatyczne sprawdzanie nowych danych z chmury (np. wideo wgrane z telefonu / zakończona transkrypcja AI)
+  // Automatyczne sprawdzanie nowych danych z chmury (np. wideo wgrane z telefonu / zakończona transkrypcja AI / wykonane delegacje)
   const hasPendingProcessing = useMemo(
     () => notes.some((n) => n.processing_status === "pending"),
+    [notes]
+  );
+  const hasOpenDelegations = useMemo(
+    () =>
+      notes.some((n) =>
+        (n.delegations || []).some((d) => d.delegation_status !== "done")
+      ),
     [notes]
   );
 
@@ -311,7 +318,14 @@ export const Dashboard: React.FC = () => {
       return false;
     }
     const versionAtStart = mutationVersionRef.current;
-    const rawLatestNotes = await fetchNotes();
+    const [rawLatestNotes, latestReceived] = await Promise.all([
+      fetchNotes(),
+      fetchReceivedDelegations().catch(() => null),
+    ]);
+
+    if (latestReceived !== null) {
+      setReceivedDelegations(latestReceived);
+    }
 
     // Odrzuć nieaktualną odpowiedź z tła, jeśli w trakcie jej pobierania wykonano lokalną mutację (np. usunięcie)
     if (mutationVersionRef.current !== versionAtStart || pendingDeletesRef.current.size > 0) {
@@ -326,13 +340,56 @@ export const Dashboard: React.FC = () => {
       return false;
     }
 
+    // Wykryj delegacje, które właśnie zostały oznaczone jako wykonane lub wyświetlone przez odbiorcę
+    const prevDelStatusByKey = new Map<string, string>();
+    prevNotes.forEach((n) => {
+      (n.delegations || []).forEach((d) => {
+        prevDelStatusByKey.set(`${n.id}:${d.id}`, d.delegation_status || "");
+      });
+    });
+
+    let completedDelegationEvent: { name: string; title: string; noteId: string } | null = null;
+    let viewedDelegationEvent: { name: string; title: string; noteId: string } | null = null;
+    for (const n of latestNotes) {
+      for (const d of n.delegations || []) {
+        const prevStatus = prevDelStatusByKey.get(`${n.id}:${d.id}`);
+        if (prevStatus && prevStatus !== "done" && d.delegation_status === "done") {
+          completedDelegationEvent = {
+            name: d.delegated_to_name || "Odbiorca",
+            title: n.title?.trim() || "Notatka",
+            noteId: n.id,
+          };
+        } else if (prevStatus === "sent" && d.delegation_status === "viewed") {
+          viewedDelegationEvent = {
+            name: d.delegated_to_name || "Odbiorca",
+            title: n.title?.trim() || "Notatka",
+            noteId: n.id,
+          };
+        }
+      }
+    }
+
     const prevIds = new Set(prevNotes.map((n) => n.id));
     const addedNotes = latestNotes.filter((n) => !prevIds.has(n.id));
 
     setNotes(latestNotes);
     fetchProjects().then(setProjects).catch(() => {});
 
-    if (addedNotes.length === 1) {
+    if (completedDelegationEvent) {
+      showSyncToast(
+        `${completedDelegationEvent.name} oznaczył delegację jako wykonaną: „${completedDelegationEvent.title}”`,
+        completedDelegationEvent.noteId,
+        undefined,
+        9000
+      );
+    } else if (viewedDelegationEvent) {
+      showSyncToast(
+        `${viewedDelegationEvent.name} wyświetlił delegację: „${viewedDelegationEvent.title}”`,
+        viewedDelegationEvent.noteId,
+        undefined,
+        6000
+      );
+    } else if (addedNotes.length === 1) {
       const newest = addedNotes[0];
       const label = newest.title?.trim() || (newest.media_type?.startsWith("video") ? "Nowe wideo" : "Nowa notatka");
       showSyncToast(`Nowy materiał z chmury: „${label}”`, newest.id);
@@ -346,7 +403,7 @@ export const Dashboard: React.FC = () => {
 
   const { isSyncing, checkNow, pauseFor: pauseAutoSync } = useAutoSync({
     enabled: !loading && !activeId,
-    intervalMs: hasPendingProcessing ? 4000 : 12000,
+    intervalMs: hasPendingProcessing ? 4000 : hasOpenDelegations ? 6000 : 12000,
     onCheck: checkForNewData,
   });
 

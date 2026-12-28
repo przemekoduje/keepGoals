@@ -560,11 +560,19 @@ export const NoteCard: React.FC<NoteCardProps> = ({
                   setSelectedDelegationId(isSelected ? null : del.id);
                 }}
                 className={`relative w-7 h-7 rounded-full flex items-center justify-center text-[9px] font-bold border cursor-pointer transition-all shadow-xs ${
-                  isSelected
-                    ? "bg-ws-primary text-white border-ws-primary scale-110 z-20"
-                    : "bg-ws-primary-container text-ws-on-primary-container border-ws-primary/25 hover:scale-105"
+                  del.delegation_status === "done"
+                    ? "bg-emerald-600 text-white border-emerald-500 hover:scale-105"
+                    : isSelected
+                      ? "bg-ws-primary text-white border-ws-primary scale-110 z-20"
+                      : "bg-ws-primary-container text-ws-on-primary-container border-ws-primary/25 hover:scale-105"
                 }`}
-                title={`Delegacja do: ${del.delegated_to_name} (kliknij, aby wyświetlić szczegóły)`}
+                title={`Delegacja do: ${del.delegated_to_name} (${
+                  del.delegation_status === "done"
+                    ? "Wykonano"
+                    : del.delegation_status === "viewed"
+                      ? "Wyświetlono"
+                      : "Wysłano"
+                })`}
               >
                 {(() => {
                   const name = del.delegated_to_name || "?";
@@ -699,6 +707,44 @@ export const NoteCard: React.FC<NoteCardProps> = ({
                 <span className="truncate max-w-[140px]">{p.name}</span>
               </span>
             ))}
+          </div>
+        )}
+
+        {/* Zawsze widoczny kompaktowy status delegacji na karcie (twórca od razu widzi, że Marek wykonał!) */}
+        {note.delegations && note.delegations.length > 0 && !selectedDelegation && (
+          <div className="flex flex-wrap gap-1.5">
+            {note.delegations.map((del) => {
+              const isDone = del.delegation_status === "done";
+              const isViewed = del.delegation_status === "viewed";
+              return (
+                <span
+                  key={del.id}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSelectedDelegationId(del.id);
+                  }}
+                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-semibold border cursor-pointer ${
+                    isDone
+                      ? "bg-emerald-50 dark:bg-emerald-950/35 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-900/60"
+                      : isViewed
+                        ? "bg-blue-50 dark:bg-blue-950/35 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-900/60"
+                        : "bg-amber-50 dark:bg-amber-950/35 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-900/60"
+                  }`}
+                >
+                  {isDone ? (
+                    <CheckCircle2 className="w-3 h-3 stroke-[2]" />
+                  ) : isViewed ? (
+                    <Eye className="w-3 h-3 stroke-[1.75]" />
+                  ) : (
+                    <Clock className="w-3 h-3 stroke-[1.75]" />
+                  )}
+                  <span>
+                    {del.delegated_to_name}:{" "}
+                    {isDone ? "Wykonano" : isViewed ? "Obejrzano" : "Wysłano"}
+                  </span>
+                </span>
+              );
+            })}
           </div>
         )}
 

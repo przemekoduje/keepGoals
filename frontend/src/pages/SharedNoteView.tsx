@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
-import { fetchPublicNote, completePublicNote } from "../services/api";
+import { fetchPublicNote, completePublicNote, updatePublicDelegationSummary } from "../services/api";
 import type { PublicNote } from "../services/api";
 import { MarkdownRenderer, stripDecorativeEmojis } from "../components/MarkdownRenderer";
 import { EventCalendarReminderButton } from "../components/EventCalendarReminderButton";
@@ -128,7 +128,16 @@ export const SharedNoteView: React.FC = () => {
               <MarkdownRenderer
                 variant="document"
                 content={localSummary}
-                onChange={(nextMd) => setLocalSummary(nextMd)}
+                onChange={async (nextMd) => {
+                  setLocalSummary(nextMd);
+                  if (shareToken) {
+                    try {
+                      await updatePublicDelegationSummary(shareToken, nextMd);
+                    } catch {
+                      // ignore
+                    }
+                  }
+                }}
               />
             ) : (
               <p className="italic text-sm text-ws-on-surface-variant">

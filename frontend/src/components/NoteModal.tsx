@@ -237,30 +237,52 @@ export const NoteModal: React.FC<NoteModalProps> = ({
     !note.is_real_estate &&
     !forceFullMobileView;
 
-  // Lekkie odświeżanie w tle, gdy otwarta notatka głosowa jest jeszcze przetwarzana przez AI
+  // Lekkie odświeżanie w tle, gdy otwarta notatka jest przetwarzana przez AI
+  // LUB ma otwarte delegacje (żeby twórca na żywo zobaczył status Wykonano od odbiorcy!)
+  const hasLiveDelegations = useMemo(
+    () => (note.delegations || []).some((d) => d.delegation_status !== "done"),
+    [note.delegations]
+  );
+
   useEffect(() => {
-    if (note.processing_status !== "pending") return;
+    if (note.processing_status !== "pending" && !hasLiveDelegations) return;
     let cancelled = false;
-    const timer = window.setInterval(async () => {
+    const pollOnce = async () => {
       try {
         const fresh = await fetchNoteById(note.id);
         if (cancelled) return;
+        const prevDelSig = (note.delegations || [])
+          .map((d) => `${d.id}:${d.delegation_status}:${d.completed_at || ""}:${(d.ai_summary_for_delegate || "").length}`)
+          .join("|");
+        const nextDelSig = (fresh.delegations || [])
+          .map((d) => `${d.id}:${d.delegation_status}:${d.completed_at || ""}:${(d.ai_summary_for_delegate || "").length}`)
+          .join("|");
         if (
           fresh.processing_status !== note.processing_status ||
           fresh.title !== note.title ||
-          fresh.content !== note.content
+          fresh.content !== note.content ||
+          prevDelSig !== nextDelSig
         ) {
           onNoteUpdated?.(fresh);
         }
       } catch {
         // cicho ponów w kolejnym cyklu
       }
-    }, 2000);
+    };
+    const intervalMs = note.processing_status === "pending" ? 2000 : 6000;
+    const timer = window.setInterval(pollOnce, intervalMs);
+    const onFocus = () => {
+      if (document.visibilityState === "visible") void pollOnce();
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
     };
-  }, [note.id, note.processing_status, note.title, note.content, onNoteUpdated]);
+  }, [note.id, note.processing_status, note.title, note.content, note.delegations, hasLiveDelegations, onNoteUpdated]);
   const resolvedMediaUrl = note.media_url
     ? note.media_url.startsWith("data:") || note.media_url.startsWith("http")
       ? note.media_url
@@ -1741,12 +1763,25 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                                 : "Otwórz Magic Link i udostępnij"}
                             </div>
                           </button>
-                          <span className="px-2.5 py-0.5 rounded-full bg-white dark:bg-neutral-800 border border-ws-outline-variant/70 dark:border-neutral-700 text-[11px] font-medium text-ws-on-surface-variant shrink-0">
-                            {del.delegation_status === "done"
-                              ? "Wykonano"
-                              : del.delegation_status === "viewed"
-                                ? "Obejrzano"
-                                : "Wysłano"}
+                          <span
+                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border text-[11px] font-semibold shrink-0 ${
+                              del.delegation_status === "done"
+                                ? "bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900/60 text-emerald-700 dark:text-emerald-300"
+                                : del.delegation_status === "viewed"
+                                  ? "bg-blue-50 dark:bg-blue-950/40 border-blue-200 dark:border-blue-900/60 text-blue-700 dark:text-blue-300"
+                                  : "bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-900/60 text-amber-800 dark:text-amber-300"
+                            }`}
+                          >
+                            {del.delegation_status === "done" && (
+                              <CheckCircle2 className="w-3 h-3 stroke-[2]" />
+                            )}
+                            <span>
+                              {del.delegation_status === "done"
+                                ? "Wykonano"
+                                : del.delegation_status === "viewed"
+                                  ? "Obejrzano"
+                                  : "Wysłano"}
+                            </span>
                           </span>
                           <button
                             type="button"

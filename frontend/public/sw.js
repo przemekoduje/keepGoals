@@ -1,4 +1,4 @@
-const CACHE_NAME = 'keepgoals-pwa-v5';
+const CACHE_NAME = 'keepgoals-pwa-v6';
 const BASE_PATH = '/keepgoals/';
 const APP_SHELL = [
   BASE_PATH,

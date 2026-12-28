@@ -1113,6 +1113,7 @@ def get_public_note(share_token: str, db = Depends(get_db)):
     if pub_snap.exists:
         data = pub_snap.to_dict() or {}
         if data.get("delegation_status") == "sent":
+            now_utc = datetime.now(timezone.utc)
             pub_ref.update({"delegation_status": "viewed"})
             data["delegation_status"] = "viewed"
             uid = data.get("uid")
@@ -1120,9 +1121,11 @@ def get_public_note(share_token: str, db = Depends(get_db)):
             del_id = data.get("delegation_id")
             if uid and note_id and del_id:
                 try:
-                    get_notes_ref(db, uid).document(note_id).collection("delegations").document(del_id).update(
+                    owner_note_ref = get_notes_ref(db, uid).document(note_id)
+                    owner_note_ref.collection("delegations").document(del_id).update(
                         {"delegation_status": "viewed"}
                     )
+                    owner_note_ref.update({"updated_at": now_utc})
                 except Exception:
                     pass
         return {
@@ -2191,25 +2194,164 @@ def restore_note_revision(
     return get_note(db, uid, note_id)
 
 
-@public_router.post("/{share_token}/complete")
-def complete_public_note(share_token: str, db = Depends(get_db)):
-    # 1. Szybka ścieżka O(1) przez `public_delegations/{share_token}`
+def _auto_check_delegate_tasks(markdown_text: str, delegate_name: str) -> tuple[str, int]:
+    """
+    Automatycznie odhacza (`- [ ]` -> `- [x]`) punkty checklisty w notatce twórcy,
+    które wprost dotyczą osoby o podanym imieniu/nazwie (z obsługą polskiej odmiany,
+    np. Marek -> Marek/Marka/Markowi, Ania -> Ania/Ani/Anię).
+    Zwraca (nowa_treść, liczba_odhaczonych_zadań).
+    """
+    if not markdown_text or not delegate_name:
+        return markdown_text, 0
+    tokens = [t.strip() for t in re.split(r"[\s@._-]+", delegate_name.strip()) if len(t.strip()) >= 3]
+    if not tokens:
+        return markdown_text, 0
+
+    patterns = []
+    for tok in tokens[:2]:
+        low = tok.lower()
+        # Polski rdzeń dla imion (np. Marek -> mark/marek, Ania -> ani, Tomek -> tomk/tomek)
+        stems = {re.escape(low)}
+        if len(low) >= 4 and low.endswith("ek"):
+            stems.add(re.escape(low[:-2] + "k"))
+        if len(low) >= 4 and low[-1] in "aeioyąę":
+            stems.add(re.escape(low[:-1]))
+        patterns.append(r"(?<!\w)(?:" + "|".join(sorted(stems, key=len, reverse=True)) + r")\w*")
+
+    name_re = re.compile("|".join(patterns), re.IGNORECASE)
+    task_re = re.compile(r"^(\s*[-*]\s+)\[ \](\s+.+)$")
+
+    changed = 0
+    out_lines = []
+    for line in markdown_text.splitlines():
+        m = task_re.match(line)
+        if m and name_re.search(m.group(2)):
+            out_lines.append(f"{m.group(1)}[x]{m.group(2)}")
+            changed += 1
+        else:
+            out_lines.append(line)
+    return "\n".join(out_lines), changed
+
+
+def _check_all_markdown_boxes(markdown_text: str) -> str:
+    if not markdown_text:
+        return markdown_text
+    return re.sub(r"^(\s*[-*]\s+)\[ \](\s+)", r"\1[x]\2", markdown_text, flags=re.MULTILINE)
+
+
+class PublicDelegationSummaryPatch(BaseModel):
+    ai_summary_for_delegate: str = Field(..., description="Zaktualizowana lista zadań delegacji z odhaczonymi pozycjami")
+
+
+@public_router.patch("/{share_token}/summary")
+def update_public_delegation_summary(
+    share_token: str,
+    payload: PublicDelegationSummaryPatch,
+    db = Depends(get_db),
+):
+    """Synchronizuje postęp odhaczania pojedynczych punktów checklisty odbiorcy z powrotem do twórcy notatki."""
+    now_utc = datetime.now(timezone.utc)
+    clean_summary = strip_decorative_emojis(payload.ai_summary_for_delegate or "")
+
     pub_ref = db.collection("public_delegations").document(share_token)
     pub_snap = pub_ref.get()
     if pub_snap.exists:
         data = pub_snap.to_dict() or {}
-        pub_ref.update({"delegation_status": "done"})
+        next_status = "viewed" if data.get("delegation_status") == "sent" else (data.get("delegation_status") or "viewed")
+        pub_ref.update({
+            "ai_summary_for_delegate": clean_summary,
+            "delegation_status": next_status,
+        })
         uid = data.get("uid")
         note_id = data.get("note_id")
         del_id = data.get("delegation_id")
         if uid and note_id and del_id:
             try:
-                get_notes_ref(db, uid).document(note_id).collection("delegations").document(del_id).update(
-                    {"delegation_status": "done"}
-                )
-            except Exception:
-                pass
-        return {"status": "success", "message": "Zadanie oznaczone jako zrealizowane"}
+                owner_note_ref = get_notes_ref(db, uid).document(note_id)
+                owner_note_ref.collection("delegations").document(del_id).update({
+                    "ai_summary_for_delegate": clean_summary,
+                    "delegation_status": next_status,
+                })
+                owner_note_ref.update({"updated_at": now_utc})
+            except Exception as err:
+                print(f"[Handoff Summary Sync] Błąd aktualizacji notatki właściciela: {err}")
+        return {"status": "success", "delegation_status": next_status}
+
+    raise HTTPException(status_code=404, detail="Delegacja nie istnieje")
+
+
+@public_router.post("/{share_token}/complete")
+def complete_public_note(share_token: str, db = Depends(get_db)):
+    now_utc = datetime.now(timezone.utc)
+
+    def _sync_owner_note(owner_note_ref, delegate_name: str):
+        try:
+            snap = owner_note_ref.get()
+            if not snap.exists:
+                return 0
+            note_data = snap.to_dict() or {}
+            note_update = {"updated_at": now_utc}
+            total_checked = 0
+
+            orig_content = note_data.get("content") or ""
+            new_content, checked_main = _auto_check_delegate_tasks(orig_content, delegate_name)
+            if checked_main > 0:
+                note_update["content"] = new_content
+                total_checked += checked_main
+
+            subnotes = note_data.get("subnotes") or []
+            if subnotes:
+                subnotes_changed = False
+                new_subnotes = []
+                for sub in subnotes:
+                    if isinstance(sub, dict) and sub.get("content"):
+                        new_sc, c_sub = _auto_check_delegate_tasks(sub["content"], delegate_name)
+                        if c_sub > 0:
+                            sub = {**sub, "content": new_sc}
+                            subnotes_changed = True
+                            total_checked += c_sub
+                    new_subnotes.append(sub)
+                if subnotes_changed:
+                    note_update["subnotes"] = new_subnotes
+
+            owner_note_ref.update(note_update)
+            return total_checked
+        except Exception as sync_err:
+            print(f"[Handoff Complete Sync] Błąd korelacji notatki twórcy: {sync_err}")
+            return 0
+
+    # 1. Szybka ścieżka O(1) przez `public_delegations/{share_token}`
+    pub_ref = db.collection("public_delegations").document(share_token)
+    pub_snap = pub_ref.get()
+    if pub_snap.exists:
+        data = pub_snap.to_dict() or {}
+        checked_summary = _check_all_markdown_boxes(data.get("ai_summary_for_delegate") or "")
+        pub_ref.update({
+            "delegation_status": "done",
+            "completed_at": now_utc,
+            "ai_summary_for_delegate": checked_summary,
+        })
+        uid = data.get("uid")
+        note_id = data.get("note_id")
+        del_id = data.get("delegation_id")
+        checked_tasks = 0
+        if uid and note_id and del_id:
+            try:
+                owner_note_ref = get_notes_ref(db, uid).document(note_id)
+                owner_note_ref.collection("delegations").document(del_id).update({
+                    "delegation_status": "done",
+                    "completed_at": now_utc,
+                    "ai_summary_for_delegate": checked_summary,
+                })
+                checked_tasks = _sync_owner_note(owner_note_ref, data.get("delegated_to_name") or "")
+            except Exception as err:
+                print(f"[Handoff Complete] Błąd aktualizacji delegacji u właściciela: {err}")
+        return {
+            "status": "success",
+            "message": "Zadanie oznaczone jako zrealizowane",
+            "completed_at": now_utc.isoformat(),
+            "owner_tasks_checked": checked_tasks,
+        }
 
     # 2. Fallback dla starszych delegacji
     try:
@@ -2221,5 +2363,18 @@ def complete_public_note(share_token: str, db = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Delegacja nie istnieje")
         
     doc = docs[0]
-    doc.reference.update({"delegation_status": "done"})
-    return {"status": "success", "message": "Zadanie oznaczone jako zrealizowane"}
+    data = doc.to_dict() or {}
+    checked_summary = _check_all_markdown_boxes(data.get("ai_summary_for_delegate") or "")
+    doc.reference.update({
+        "delegation_status": "done",
+        "completed_at": now_utc,
+        "ai_summary_for_delegate": checked_summary,
+    })
+    owner_note_ref = doc.reference.parent.parent
+    checked_tasks = _sync_owner_note(owner_note_ref, data.get("delegated_to_name") or "") if owner_note_ref else 0
+    return {
+        "status": "success",
+        "message": "Zadanie oznaczone jako zrealizowane",
+        "completed_at": now_utc.isoformat(),
+        "owner_tasks_checked": checked_tasks,
+    }
