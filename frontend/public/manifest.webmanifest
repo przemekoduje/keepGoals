@@ -1,0 +1,49 @@
+{
+  "id": "/keepgoals/",
+  "name": "KeepGoals",
+  "short_name": "KeepGoals",
+  "description": "Protokoły, notatki głosowe i wideo, projekty oraz cele z AI",
+  "start_url": "/keepgoals/",
+  "scope": "/keepgoals/",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "portrait",
+  "background_color": "#F4F6FA",
+  "theme_color": "#0B0D11",
+  "lang": "pl",
+  "categories": ["productivity", "utilities", "business"],
+  "icons": [
+    {
+      "src": "/keepgoals/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/keepgoals/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/keepgoals/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Notatki",
+      "short_name": "Notatki",
+      "url": "/keepgoals/",
+      "icons": [{ "src": "/keepgoals/pwa-192x192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Projekty",
+      "short_name": "Projekty",
+      "url": "/keepgoals/projects",
+      "icons": [{ "src": "/keepgoals/pwa-192x192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ]
+}
