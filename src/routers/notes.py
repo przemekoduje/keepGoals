@@ -1609,6 +1609,19 @@ async def analyze_note_voice_supplement(
     user_settings = get_user_settings(db, uid)
     user_tz = user_settings.get("timezone", "Europe/Warsaw")
 
+    team_members = []
+    try:
+        from src.crud import get_user_teams
+        members_set = set()
+        for t in get_user_teams(db, uid):
+            if t.get("owner_id"):
+                members_set.add(t["owner_id"])
+            for m in t.get("member_ids", []):
+                members_set.add(m)
+        team_members = list(members_set)
+    except Exception:
+        team_members = []
+
     try:
         result = await run_in_threadpool(
             analyze_voice_supplement,
@@ -1620,6 +1633,7 @@ async def analyze_note_voice_supplement(
             sketch_bytes=sketch_bytes,
             sketch_mime=sketch_mime,
             user_timezone=user_tz,
+            team_members=team_members,
         )
         result["sketch_url"] = sketch_url
         return result

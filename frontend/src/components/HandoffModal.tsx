@@ -28,9 +28,22 @@ export const HandoffModal: React.FC<HandoffModalProps> = ({
 
   React.useEffect(() => {
     if (isOpen) {
-      setDelegateName(prefilledName);
+      const trimmed = (prefilledName || "").trim();
+      if (trimmed.includes("@")) {
+        setDelegateEmail(trimmed);
+        const localPart = trimmed.split("@")[0].replace(/[._-]+/g, " ").trim();
+        setDelegateName(
+          localPart
+            ? localPart.replace(/\b\w/g, (c) => c.toUpperCase())
+            : trimmed
+        );
+      } else {
+        setDelegateName(trimmed);
+        setDelegateEmail("");
+      }
       setShareToken(null);
       setAiSummary(null);
+      setError(null);
     }
   }, [isOpen, prefilledName]);
 
@@ -58,7 +71,8 @@ export const HandoffModal: React.FC<HandoffModalProps> = ({
 
   const getMagicLink = () => {
     if (!shareToken) return "";
-    return `${window.location.origin}/shared/${shareToken}`;
+    const basePath = (import.meta.env.BASE_URL || "/").replace(/\/$/, "");
+    return `${window.location.origin}${basePath}/shared/${shareToken}`;
   };
 
   const handleCopyLink = () => {
