@@ -1,9 +1,20 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import { Bell, BellRing, CalendarDays, Check, ExternalLink, Trash2, X } from "lucide-react";
+import {
+  AlertTriangle,
+  Bell,
+  BellRing,
+  CalendarDays,
+  Check,
+  Clock,
+  ExternalLink,
+  Trash2,
+  X,
+} from "lucide-react";
 import {
   LEAD_TIME_PRESETS,
   REMINDERS_UPDATED_EVENT,
+  buildEventKey,
   buildGoogleCalendarUrl,
   downloadCalendarIcsWithAlarm,
   formatLeadTime,
@@ -19,15 +30,41 @@ interface EventCalendarReminderButtonProps {
   compact?: boolean;
 }
 
+function toDatetimeLocalValue(iso?: string): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(
+    d.getHours()
+  )}:${pad(d.getMinutes())}`;
+}
+
+function computeInitialDurationMinutes(event: CalendarEventLike): number {
+  if (!event.date_start || !event.date_end) return 60;
+  const s = new Date(event.date_start).getTime();
+  const e = new Date(event.date_end).getTime();
+  if (Number.isNaN(s) || Number.isNaN(e) || e <= s) return 60;
+  return Math.max(15, Math.min(720, Math.round((e - s) / 60000)));
+}
+
 export const EventCalendarReminderButton: React.FC<EventCalendarReminderButtonProps> = ({
   event,
   compact = false,
 }) => {
+  const originalEventKey = useMemo(() => buildEventKey(event), [event.title, event.date_start]);
   const [isOpen, setIsOpen] = useState(false);
   const [leadMinutes, setLeadMinutes] = useState<number>(30);
   const [customMinutes, setCustomMinutes] = useState<string>("");
   const [activeReminder, setActiveReminder] = useState<ScheduledPwaReminder | null>(() =>
     getReminderForEvent(event)
+  );
+  const [editedTitle, setEditedTitle] = useState<string>(event.title || "");
+  const [editedStartLocal, setEditedStartLocal] = useState<string>(() =>
+    toDatetimeLocalValue(getReminderForEvent(event)?.eventStartIso || event.date_start)
+  );
+  const [durationMinutes, setDurationMinutes] = useState<number>(() =>
+    computeInitialDurationMinutes(event)
   );
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -36,35 +73,58 @@ export const EventCalendarReminderButton: React.FC<EventCalendarReminderButtonPr
     const sync = () => {
       const existing = getReminderForEvent(event);
       setActiveReminder(existing);
-      if (existing) setLeadMinutes(existing.leadMinutes);
+      if (existing) {
+        setLeadMinutes(existing.leadMinutes);
+        setEditedTitle(existing.title || event.title || "");
+        setEditedStartLocal(toDatetimeLocalValue(existing.eventStartIso));
+      } else {
+        setEditedTitle(event.title || "");
+        setEditedStartLocal(toDatetimeLocalValue(event.date_start));
+      }
+      setDurationMinutes(computeInitialDurationMinutes(event));
     };
     sync();
     window.addEventListener(REMINDERS_UPDATED_EVENT, sync);
     return () => window.removeEventListener(REMINDERS_UPDATED_EVENT, sync);
-  }, [event.title, event.date_start]);
+  }, [event.title, event.date_start, event.date_end]);
 
   const effectiveMinutes =
     customMinutes.trim() !== "" && !Number.isNaN(Number(customMinutes))
       ? Math.max(0, Math.round(Number(customMinutes)))
       : leadMinutes;
 
-  const formattedStart = (() => {
-    if (!event.date_start) return "";
-    try {
-      return new Date(event.date_start).toLocaleString("pl-PL", {
-        dateStyle: "medium",
-        timeStyle: "short",
-      });
-    } catch {
-      return event.date_start;
+  const effectiveEvent: CalendarEventLike = useMemo(() => {
+    const parsedStart = editedStartLocal ? new Date(editedStartLocal) : null;
+    if (parsedStart && !Number.isNaN(parsedStart.getTime())) {
+      const endDate = new Date(parsedStart.getTime() + durationMinutes * 60 * 1000);
+      return {
+        ...event,
+        title: editedTitle.trim() || event.title || "Wydarzenie KeepGoals",
+        date_start: parsedStart.toISOString(),
+        date_end: endDate.toISOString(),
+      };
     }
-  })();
+    return {
+      ...event,
+      title: editedTitle.trim() || event.title || "Wydarzenie KeepGoals",
+    };
+  }, [event, editedTitle, editedStartLocal, durationMinutes]);
+
+  const isSelectedDateInPast = useMemo(() => {
+    if (!effectiveEvent.date_start) return false;
+    const t = new Date(effectiveEvent.date_start).getTime();
+    return !Number.isNaN(t) && t < Date.now() - 60_000;
+  }, [effectiveEvent.date_start]);
 
   const handleSchedulePwa = async () => {
     setSaving(true);
     setStatusMessage(null);
     try {
-      const { reminder, permission } = await schedulePwaReminder(event, effectiveMinutes);
+      const { reminder, permission } = await schedulePwaReminder(
+        effectiveEvent,
+        effectiveMinutes,
+        originalEventKey
+      );
       setActiveReminder(reminder);
       if (permission === "granted") {
         setStatusMessage(
@@ -93,13 +153,13 @@ export const EventCalendarReminderButton: React.FC<EventCalendarReminderButtonPr
   };
 
   const handleDownloadIcs = () => {
-    downloadCalendarIcsWithAlarm(event, effectiveMinutes);
+    downloadCalendarIcsWithAlarm(effectiveEvent, effectiveMinutes);
     setStatusMessage(
       `Pobrano wydarzenie z alarmem (${formatLeadTime(effectiveMinutes)}) — zatwierdź dodanie w kalendarzu telefonu.`
     );
   };
 
-  const googleCalUrl = buildGoogleCalendarUrl(event);
+  const googleCalUrl = buildGoogleCalendarUrl(effectiveEvent);
 
   return (
     <>
@@ -144,7 +204,7 @@ export const EventCalendarReminderButton: React.FC<EventCalendarReminderButtonPr
             }}
           >
             <div
-              className="w-full sm:max-w-md bg-white dark:bg-[#1B1D22] border border-slate-200 dark:border-neutral-800 rounded-t-3xl sm:rounded-3xl shadow-2xl p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] space-y-4 text-slate-900 dark:text-slate-100"
+              className="w-full sm:max-w-md max-h-[92dvh] overflow-y-auto bg-white dark:bg-[#1B1D22] border border-slate-200 dark:border-neutral-800 rounded-t-3xl sm:rounded-3xl shadow-2xl p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] space-y-4 text-slate-900 dark:text-slate-100"
               onClick={(e) => e.stopPropagation()}
             >
               {/* Nagłówek */}
@@ -154,13 +214,8 @@ export const EventCalendarReminderButton: React.FC<EventCalendarReminderButtonPr
                     Kalendarz i komunikat na telefonie
                   </div>
                   <h3 className="text-base font-bold text-slate-900 dark:text-white mt-0.5 line-clamp-2">
-                    {event.title}
+                    {effectiveEvent.title}
                   </h3>
-                  {formattedStart && (
-                    <p className="text-xs font-medium text-slate-600 dark:text-slate-300 mt-1">
-                      Termin: {formattedStart}
-                    </p>
-                  )}
                 </div>
                 <button
                   type="button"
@@ -170,6 +225,61 @@ export const EventCalendarReminderButton: React.FC<EventCalendarReminderButtonPr
                 >
                   <X className="w-4 h-4" />
                 </button>
+              </div>
+
+              {/* Edycja terminu i tytułu (na wypadek pomyłki AI) */}
+              <div className="space-y-2.5 rounded-2xl bg-slate-50 dark:bg-neutral-900/70 border border-slate-200/80 dark:border-neutral-800 p-3.5">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                    Nazwa wydarzenia
+                  </label>
+                  <input
+                    type="text"
+                    value={editedTitle}
+                    onChange={(e) => setEditedTitle(e.target.value)}
+                    placeholder="Tytuł wydarzenia"
+                    className="w-full bg-white dark:bg-[#1B1D22] border border-slate-200 dark:border-neutral-700 rounded-xl px-3 py-2 text-xs font-medium text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-slate-900 dark:focus:ring-white"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+                  <div className="sm:col-span-3">
+                    <label className="flex items-center gap-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                      <Clock className="w-3 h-3" />
+                      <span>Data i godzina (możesz poprawić)</span>
+                    </label>
+                    <input
+                      type="datetime-local"
+                      value={editedStartLocal}
+                      onChange={(e) => setEditedStartLocal(e.target.value)}
+                      className="w-full bg-white dark:bg-[#1B1D22] border border-slate-200 dark:border-neutral-700 rounded-xl px-3 py-2 text-xs font-medium text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-slate-900 dark:focus:ring-white"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                      Czas trwania
+                    </label>
+                    <select
+                      value={durationMinutes}
+                      onChange={(e) => setDurationMinutes(Number(e.target.value))}
+                      className="w-full bg-white dark:bg-[#1B1D22] border border-slate-200 dark:border-neutral-700 rounded-xl px-2.5 py-2 text-xs font-medium text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-slate-900 dark:focus:ring-white"
+                    >
+                      <option value={15}>15 min</option>
+                      <option value={30}>30 min</option>
+                      <option value={60}>1 godz.</option>
+                      <option value={90}>1,5 godz.</option>
+                      <option value={120}>2 godz.</option>
+                      <option value={180}>3 godz.</option>
+                    </select>
+                  </div>
+                </div>
+
+                {isSelectedDateInPast && (
+                  <div className="flex items-start gap-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 px-2.5 py-2 text-[11px] text-amber-800 dark:text-amber-200">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>Wybrany termin jest w przeszłości — popraw datę powyżej przed zapisaniem komunikatu.</span>
+                  </div>
+                )}
               </div>
 
               {/* Wybór wyprzedzenia */}
@@ -218,7 +328,7 @@ export const EventCalendarReminderButton: React.FC<EventCalendarReminderButtonPr
                 <button
                   type="button"
                   onClick={handleSchedulePwa}
-                  disabled={saving}
+                  disabled={saving || !editedStartLocal}
                   className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-2xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-sm font-semibold hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-50"
                 >
                   <Bell className="w-4 h-4" />
@@ -232,7 +342,8 @@ export const EventCalendarReminderButton: React.FC<EventCalendarReminderButtonPr
                 <button
                   type="button"
                   onClick={handleDownloadIcs}
-                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 text-slate-900 dark:text-slate-100 text-xs font-semibold transition-colors cursor-pointer"
+                  disabled={!editedStartLocal}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl bg-slate-100 dark:bg-neutral-800 hover:bg-slate-200 dark:hover:bg-neutral-700 text-slate-900 dark:text-slate-100 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
                 >
                   <CalendarDays className="w-4 h-4" />
                   <span>

@@ -91,7 +91,8 @@ export async function requestNotificationPermissionSafe(): Promise<NotificationP
 
 export async function schedulePwaReminder(
   event: CalendarEventLike,
-  leadMinutes: number
+  leadMinutes: number,
+  eventKeyOverride?: string
 ): Promise<{
   reminder: ScheduledPwaReminder;
   permission: NotificationPermission | "unsupported";
@@ -104,7 +105,7 @@ export async function schedulePwaReminder(
   const permission = await requestNotificationPermissionSafe();
   const safeLead = Math.max(0, Math.round(leadMinutes));
   const fireAtMs = startDate.getTime() - safeLead * 60 * 1000;
-  const eventKey = buildEventKey(event);
+  const eventKey = eventKeyOverride || buildEventKey(event);
 
   const reminder: ScheduledPwaReminder = {
     id: `rem_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
