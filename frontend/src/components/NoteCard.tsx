@@ -6,6 +6,7 @@ import { CSS } from "@dnd-kit/utilities";
 import { MarkdownRenderer, stripDecorativeEmojis } from "./MarkdownRenderer";
 import { HandoffModal } from "./HandoffModal";
 import { AgentOSExportModal } from "./AgentOSExportModal";
+import { EventCalendarReminderButton } from "./EventCalendarReminderButton";
 import { resolveAgentOSPropertyUrl, updateNote, uploadNotePhotos } from "../services/api";
 import type { Note, Project } from "../services/api";
 import { useAuth } from "../context/AuthContext";
@@ -761,8 +762,6 @@ export const NoteCard: React.FC<NoteCardProps> = ({
           <div className="mt-3 space-y-2 relative z-10">
             {note.events.map((event, idx) => {
               if ((dismissedEvents || []).includes(idx)) return null;
-              const startStr = (event.date_start || "").replace(/[-:]/g, "");
-              const endStr = (event.date_end || event.date_start || "").replace(/[-:]/g, "");
               
               let displayTime = "";
               if (event.date_start) {
@@ -791,16 +790,7 @@ export const NoteCard: React.FC<NoteCardProps> = ({
                       <CalendarDays className="w-4 h-4 flex-shrink-0 text-[#143109] dark:text-[#AAAE7F]" />
                       <span className="line-clamp-1">{event.title}</span>
                     </div>
-                    <a 
-                      href={`https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent(event.title)}&dates=${startStr}/${endStr}${event.description ? `&details=${encodeURIComponent(event.description)}` : ""}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={(e) => e.stopPropagation()}
-                      className="text-xs font-semibold bg-[#F7F7F7] dark:bg-slate-800 border border-[#AAAE7F]/50 hover:bg-[#D0D6B3]/40 text-[#143109] dark:text-[#AAAE7F] px-2 py-1 rounded-lg transition-colors whitespace-nowrap ml-2"
-                      title="Dodaj do kalendarza Google"
-                    >
-                      Dodaj
-                    </a>
+                    <EventCalendarReminderButton event={event} compact />
                   </div>
                   {displayTime && (
                     <div className="text-xs text-[#143109]/80 dark:text-[#AAAE7F] pl-5 font-medium">

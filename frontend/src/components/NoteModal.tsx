@@ -65,6 +65,7 @@ const NoteSketchModal = lazy(() =>
 import { NoteAIChatModal } from "./NoteAIChatModal";
 import { HandoffModal } from "./HandoffModal";
 import { AgentOSExportModal } from "./AgentOSExportModal";
+import { EventCalendarReminderButton } from "./EventCalendarReminderButton";
 import { NoteSourcesPanel } from "./NoteSourcesPanel";
 import type { GenerateProtocolOptions } from "./NoteSourcesPanel";
 import { GeneratedDocumentsView } from "./GeneratedDocumentsView";
@@ -2270,8 +2271,6 @@ export const NoteModal: React.FC<NoteModalProps> = ({
               <div className="divide-y divide-neutral-200/80 dark:divide-neutral-800">
                 {note.events!.map((event, idx) => {
                   if (dismissedEvents.includes(idx)) return null;
-                  const startStr = (event.date_start || "").replace(/[-:]/g, "");
-                  const endStr = (event.date_end || event.date_start || "").replace(/[-:]/g, "");
 
                   let displayTime = "";
                   if (event.date_start) {
@@ -2313,15 +2312,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                         )}
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
-                        <a
-                          href={`https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent(event.title)}&dates=${startStr}/${endStr}${event.description ? `&details=${encodeURIComponent(event.description)}` : ""}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#20808D] hover:bg-[#1a6b76] text-white text-xs font-medium transition-colors"
-                        >
-                          <CalendarDays className="w-3.5 h-3.5" />
-                          <span>Dodaj do kalendarza</span>
-                        </a>
+                        <EventCalendarReminderButton event={event} />
                         <button
                           type="button"
                           onClick={() => setDismissedEvents((prev) => [...prev, idx])}

@@ -7,6 +7,7 @@ import { ProtectedRoute } from "./components/ProtectedRoute";
 import { MainLayout } from "./layouts/MainLayout";
 import { CookieNotice } from "./components/CookieNotice";
 import { PwaInstallBanner } from "./components/PwaInstallBanner";
+import { ReminderToastHost } from "./components/ReminderToastHost";
 import { trackPageView } from "./utils/analytics";
 
 const Login = lazy(() => import("./pages/Login").then((m) => ({ default: m.Login })));
@@ -98,6 +99,7 @@ function App() {
           </Suspense>
           <CookieNotice />
           <PwaInstallBanner />
+          <ReminderToastHost />
         </Router>
       </UserProfilesProvider>
     </AuthProvider>

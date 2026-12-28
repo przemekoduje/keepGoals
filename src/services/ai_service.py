@@ -413,7 +413,7 @@ Zasady przetwarzania:
    - **Wydarzenia lub terminy**
 2. Sekcja zadań (po streszczeniu): Po streszczeniu dodaj sekcję „### Zadania i Ustalenia" z listą konkretnych zadań do zrobienia wyekstrahowanych z nagrania, sformatowaną za pomocą checkboxów `- [ ]` w standardzie GFM Markdown.
 3. Tytuł: Utwórz trafny, krótki tytuł notatki (max 5-6 słów).
-4. Daty i terminy: Wykryj w treści wszelkie propozycje dat, terminów, spotkań. Załóż bieżący rok kalendarzowy jeśli nie podano inaczej.
+4. Daty i terminy: Wykryj w treści wszelkie propozycje dat, terminów, spotkań. KRYTYCZNA ZASADA DAT PRZYSZŁYCH: jeśli podano sam dzień miesiąca (np. „31-go”, „15-go”, „do 5-go”) lub dzień tygodnia (np. „w piątek”) bez miesiąca i roku, ZAWSZE wybierz NAJBLIŻSZY PRZYSZŁY termin względem bieżącej daty (nigdy w przeszłości!). Jeśli ten dzień już minął w bieżącym miesiącu albo bieżący miesiąc nie ma tylu dni (np. 31-go w miesiącu 30-dniowym), przesuń datę na najbliższy kolejny miesiąc, który ma taki dzień. Użyj strefy czasowej użytkownika z punktu odniesienia.
 5. Wykrywanie osób do delegacji: Wykryj wszystkie imiona, nazwiska lub adresy e-mail osób wymienionych w nagraniu. Zwróć je w polu `suggested_assignees`. Jeśli w nagraniu sugerowane jest zlecenie komuś zadania (np. "Krzysiek musi to zrobić"), koniecznie dodaj tę osobę do `suggested_assignees`, aby aplikacja mogła zasugerować przekazanie notatki. Jeśli brak – zwróć [].
 6. ZAKAZ EMOJI: NIE używaj żadnych emoji, emotikonów ani piktogramów Unicode w tytule, nagłówkach ani treści Markdown — używaj wyłącznie czystego tekstu i typografii Markdown.
 
@@ -425,8 +425,8 @@ Zwróć odpowiedź WYŁĄCZNIE jako czysty obiekt JSON (bez znaczników formatow
     "events": [
         {
             "title": "Krótki tytuł wydarzenia",
-            "date_start": "Data i czas rozpoczęcia (standardowy format ISO-8601, np. 2024-01-01T12:00:00Z)",
-            "date_end": "Data i czas zakończenia (standardowy format ISO-8601, np. 2024-01-01T13:00:00Z)",
+            "date_start": "Data i czas rozpoczęcia w przyszłości (ISO-8601 ze strefą z punktu odniesienia)",
+            "date_end": "Data i czas zakończenia (ISO-8601 ze strefą z punktu odniesienia)",
             "description": "Krótki opis kontekstowy"
         }
     ]
@@ -449,7 +449,7 @@ Zasady przetwarzania:
    - Na końcu sekcja `### Szczegółowy opis`: pełniejsze rozwinięcie wątków, parametry techniczne, liczby, miejsca, wydarzenia i terminy.
 2. Tytuł: Utwórz krótki, chwytliwy tytuł podsumowujący główny wątek (max 5-6 słów).
 3. Wykrywanie osób do delegacji: Wykryj wszystkie imiona, nazwiska lub adresy e-mail osób wymienionych w nagraniu. Zwróć je w polu `suggested_assignees`. Jeśli w nagraniu sugerowane jest zlecenie komuś zadania, koniecznie dodaj tę osobę do `suggested_assignees`, aby aplikacja mogła zasugerować przekazanie notatki. Jeśli brak – zwróć [].
-4. Daty i terminy: Wykryj daty, terminy i spotkania. Użyj formatu ISO-8601.
+4. Daty i terminy: Wykryj daty, terminy i spotkania w formacie ISO-8601. KRYTYCZNA ZASADA DAT PRZYSZŁYCH: jeśli podano sam dzień miesiąca (np. „31-go”, „15-go”) lub dzień tygodnia bez miesiąca i roku, ZAWSZE wybierz NAJBLIŻSZY PRZYSZŁY termin względem bieżącej daty (nigdy w przeszłości!). Jeśli dany dzień już minął lub bieżący miesiąc go nie ma (np. 31-go w 30-dniowym miesiącu), wybierz najbliższy kolejny miesiąc z tym dniem.
 5. ZAKAZ EMOJI: NIE używaj żadnych emoji, emotikonów ani piktogramów Unicode w tytule, nagłówkach ani treści Markdown — używaj wyłącznie czystego tekstu i typografii Markdown.
 
 Zwróć odpowiedź WYŁĄCZNIE jako czysty obiekt JSON, bez żadnych dodatkowych komentarzy ani formatowania blokowego (typu ```json).
@@ -462,8 +462,8 @@ Wymagany schemat JSON:
     "events": [
         {
             "title": "Tytuł spotkania / wydarzenia",
-            "date_start": "Data i czas rozpoczęcia (standardowy format ISO-8601, np. 2024-01-01T12:00:00Z)",
-            "date_end": "Data i czas zakończenia (standardowy format ISO-8601, np. 2024-01-01T13:00:00Z)",
+            "date_start": "Data i czas rozpoczęcia w przyszłości (ISO-8601 ze strefą z punktu odniesienia)",
+            "date_end": "Data i czas zakończenia (ISO-8601 ze strefą z punktu odniesienia)",
             "description": "Krótki opis zdarzenia"
         }
     ]
@@ -495,7 +495,114 @@ def extract_audio_for_whisper(input_bytes: bytes, mime_type: str) -> str:
             os.remove(out_path)
         return in_path
 
-def _analyze_media(file_bytes: bytes, mime_type: str, prompt: str) -> dict:
+def _now_in_timezone(user_timezone: str = "Europe/Warsaw"):
+    from datetime import datetime, timezone
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.now(ZoneInfo(user_timezone or "Europe/Warsaw"))
+    except Exception:
+        return datetime.now(timezone.utc)
+
+
+def _normalize_extracted_events(
+    events: list,
+    user_timezone: str = "Europe/Warsaw",
+    reference_text: str = "",
+) -> list:
+    """
+    Deterministyczna korekta dat wyekstrahowanych przez AI:
+    jeśli AI zwróci termin w przeszłości (np. '31-go' zakwalifikowane jako 2 miesiące temu),
+    a tekst nie odnosi się jawnie do przeszłości, przesuwa datę na najbliższy przyszły
+    pasujący dzień miesiąca (np. najbliższy 31-szy).
+    """
+    if not isinstance(events, list) or not events:
+        return []
+
+    import calendar
+    from datetime import datetime, timedelta
+
+    now_dt = _now_in_timezone(user_timezone)
+    text_lower = (reference_text or "").lower()
+    explicit_past_markers = (
+        "wczoraj",
+        "przedwczoraj",
+        "tydzień temu",
+        "tydzien temu",
+        "miesiąc temu",
+        "miesiac temu",
+        "w zeszłym",
+        "w zeszlym",
+        "w ubiegłym",
+        "w ubieglym",
+        "poprzedniego miesiąca",
+        "poprzedniego miesiaca",
+    )
+    mentions_explicit_past = any(m in text_lower for m in explicit_past_markers)
+
+    def _parse_iso(val: str):
+        if not val or not isinstance(val, str):
+            return None
+        s = val.strip()
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        try:
+            dt = datetime.fromisoformat(s)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=now_dt.tzinfo)
+            else:
+                dt = dt.astimezone(now_dt.tzinfo)
+            return dt
+        except Exception:
+            return None
+
+    normalized = []
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        ev_copy = dict(ev)
+        dt_start = _parse_iso(ev_copy.get("date_start"))
+        dt_end = _parse_iso(ev_copy.get("date_end"))
+
+        if dt_start is not None:
+            # Czy tekst jawnie wymienia rok z tej daty z przeszłości?
+            explicit_year_in_text = (
+                dt_start.year < now_dt.year and str(dt_start.year) in text_lower
+            )
+            if (
+                dt_start < (now_dt - timedelta(hours=6))
+                and not mentions_explicit_past
+                and not explicit_year_in_text
+            ):
+                duration = (
+                    (dt_end - dt_start)
+                    if (dt_end is not None and dt_end > dt_start)
+                    else timedelta(hours=1)
+                )
+                target_day = dt_start.day
+                shifted = None
+                for month_offset in range(0, 14):
+                    total_months = (now_dt.year * 12 + (now_dt.month - 1)) + month_offset
+                    cand_year = total_months // 12
+                    cand_month = (total_months % 12) + 1
+                    days_in_month = calendar.monthrange(cand_year, cand_month)[1]
+                    if target_day <= days_in_month:
+                        cand = dt_start.replace(
+                            year=cand_year,
+                            month=cand_month,
+                            day=target_day,
+                        )
+                        if cand >= (now_dt - timedelta(hours=1)):
+                            shifted = cand
+                            break
+                if shifted is not None:
+                    ev_copy["date_start"] = shifted.isoformat()
+                    ev_copy["date_end"] = (shifted + duration).isoformat()
+        normalized.append(ev_copy)
+
+    return normalized
+
+
+def _analyze_media(file_bytes: bytes, mime_type: str, prompt: str, user_timezone: str = "Europe/Warsaw") -> dict:
     # Fallback jeśli żaden klucz Gemini API nie jest skonfigurowany
     if not get_candidate_gemini_keys():
         return {
@@ -578,6 +685,12 @@ def _analyze_media(file_bytes: bytes, mime_type: str, prompt: str) -> dict:
                 result["title"] = strip_decorative_emojis(result["title"]).strip()
             if isinstance(result.get("content"), str):
                 result["content"] = strip_decorative_emojis(result["content"])
+            if isinstance(result.get("events"), list):
+                result["events"] = _normalize_extracted_events(
+                    result["events"],
+                    user_timezone=user_timezone,
+                    reference_text=transcribed_text,
+                )
             result["raw_transcript"] = transcribed_text
             return result
             
@@ -593,22 +706,22 @@ def _analyze_media(file_bytes: bytes, mime_type: str, prompt: str) -> dict:
         }
 
 def analyze_audio_note(file_bytes: bytes, mime_type: str, user_timezone: str = "Europe/Warsaw", team_members: list = None) -> dict:
-    from datetime import datetime
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    context = f"\nBieżący czas (punkt odniesienia): {now_str} (Strefa czasowa: {user_timezone})\n"
+    now_dt = _now_in_timezone(user_timezone)
+    now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S %z")
+    context = f"\nBieżący czas (punkt odniesienia): {now_str} (Strefa czasowa: {user_timezone}). Wszystkie niepełne daty (np. '31-go') przeliczaj na NAJBLIŻSZY PRZYSZŁY termin względem tej daty!\n"
     if team_members:
         context += f"Oto lista aktualnych członków zespołu użytkownika (adresy email lub identyfikatory): {', '.join(team_members)}.\n"
         context += "Jeśli w nagraniu padają imiona (np. Ola, Marek) współpracowników, postaraj się dopasować je do tej listy i w 'suggested_assignees' zwróć ich dokładny adres z powyższej listy zamiast samego imienia. Jeśli kogoś nie ma na liście, zwróć jego imię.\n"
-    return _analyze_media(file_bytes, mime_type, audio_system_prompt + context)
+    return _analyze_media(file_bytes, mime_type, audio_system_prompt + context, user_timezone=user_timezone)
 
 def analyze_video_note(file_bytes: bytes, mime_type: str, user_timezone: str = "Europe/Warsaw", team_members: list = None) -> dict:
-    from datetime import datetime
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    context = f"\nBieżący czas (punkt odniesienia): {now_str} (Strefa czasowa: {user_timezone})\n"
+    now_dt = _now_in_timezone(user_timezone)
+    now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S %z")
+    context = f"\nBieżący czas (punkt odniesienia): {now_str} (Strefa czasowa: {user_timezone}). Wszystkie niepełne daty (np. '31-go') przeliczaj na NAJBLIŻSZY PRZYSZŁY termin względem tej daty!\n"
     if team_members:
         context += f"Oto lista aktualnych członków zespołu użytkownika (adresy email lub identyfikatory): {', '.join(team_members)}.\n"
         context += "Jeśli w nagraniu padają imiona (np. Ola, Marek) współpracowników, postaraj się dopasować je do tej listy i w 'suggested_assignees' zwróć ich dokładny adres z powyższej listy zamiast samego imienia. Jeśli kogoś nie ma na liście, zwróć jego imię.\n"
-    return _analyze_media(file_bytes, mime_type, VIDEO_SYSTEM_PROMPT + context)
+    return _analyze_media(file_bytes, mime_type, VIDEO_SYSTEM_PROMPT + context, user_timezone=user_timezone)
 
 
 CHAT_SYSTEM_PROMPT = """Jesteś inteligentnym asystentem redakcyjnym notatki.
@@ -1169,8 +1282,13 @@ def analyze_voice_supplement(
             "integrity": verify_original_preserved(existing_content, fallback_merged),
         }
 
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    system_prompt = VOICE_SUPPLEMENT_SYSTEM_PROMPT + f"\nBieżący czas: {now_str} (Strefa: {user_timezone})\n"
+    now_dt = _now_in_timezone(user_timezone)
+    now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S %z")
+    system_prompt = (
+        VOICE_SUPPLEMENT_SYSTEM_PROMPT
+        + f"\nBieżący czas: {now_str} (Strefa: {user_timezone}). "
+        "KRYTYCZNA ZASADA DAT PRZYSZŁYCH: jeśli w subnotatce podano sam dzień miesiąca (np. '31-go') bez miesiąca/roku, ZAWSZE wybierz NAJBLIŻSZY PRZYSZŁY termin względem bieżącej daty!\n"
+    )
     if team_members:
         system_prompt += (
             f"Członkowie zespołu użytkownika: {', '.join(team_members)}. "
@@ -1225,7 +1343,11 @@ def analyze_voice_supplement(
         "append_markdown": append_md,
         "merged_markdown": merged_md,
         "suggested_assignees": parsed.get("suggested_assignees") if isinstance(parsed.get("suggested_assignees"), list) else [],
-        "events": parsed.get("events") if isinstance(parsed.get("events"), list) else [],
+        "events": _normalize_extracted_events(
+            parsed.get("events") if isinstance(parsed.get("events"), list) else [],
+            user_timezone=user_timezone,
+            reference_text=f"{raw_transcript}\n{extra_clean}",
+        ),
         "integrity": integrity,
     }
 
