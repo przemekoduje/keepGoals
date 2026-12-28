@@ -12,6 +12,9 @@ import {
   createUserWithEmailAndPassword,
   sendEmailVerification,
   sendPasswordResetEmail,
+  EmailAuthProvider,
+  linkWithCredential,
+  updatePassword,
   updateProfile,
   signOut
 } from "firebase/auth";
@@ -35,6 +38,7 @@ interface AuthContextType {
   loginWithEmail: (email: string, pass: string) => Promise<void>;
   signUpWithEmail: (email: string, pass: string, name?: string) => Promise<void>;
   resetPassword: (email: string) => Promise<void>;
+  linkOrUpdatePassword: (newPassword: string) => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -173,6 +177,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     await sendPasswordResetEmail(auth, email.trim());
   };
 
+  const linkOrUpdatePassword = async (newPassword: string) => {
+    if (isDemoMode) return;
+    const current = auth.currentUser;
+    if (!current || !current.email) {
+      throw new Error("Brak aktywnej sesji użytkownika z adresem e-mail.");
+    }
+    const hasPasswordProvider = (current.providerData || []).some(
+      (p: { providerId?: string } | null) => p?.providerId === "password"
+    );
+    if (hasPasswordProvider) {
+      await updatePassword(current, newPassword);
+    } else {
+      const cred = EmailAuthProvider.credential(current.email, newPassword);
+      await linkWithCredential(current, cred);
+    }
+    setUser(auth.currentUser);
+  };
+
   const logout = async () => {
     clearUserDataCache(user?.uid);
     if (isDemoMode) {
@@ -185,7 +207,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   return (
-    <AuthContext.Provider value={{ user, loading, loginWithGoogle, loginWithFacebook, loginWithLinkedIn, loginWithTwitter, loginWithEmail, signUpWithEmail, resetPassword, logout }}>
+    <AuthContext.Provider value={{ user, loading, loginWithGoogle, loginWithFacebook, loginWithLinkedIn, loginWithTwitter, loginWithEmail, signUpWithEmail, resetPassword, linkOrUpdatePassword, logout }}>
       {children}
     </AuthContext.Provider>
   );

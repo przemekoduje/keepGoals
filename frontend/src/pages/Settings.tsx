@@ -1,19 +1,72 @@
 import React, { useState, useEffect } from 'react';
-import { Settings as SettingsIcon, Shield, ShieldCheck, Sparkles, AlertCircle } from 'lucide-react';
+import { Settings as SettingsIcon, Shield, ShieldCheck, Sparkles, AlertCircle, KeyRound, CheckCircle2 } from 'lucide-react';
 import {
   fetchUserQuota,
   fetchUserSettings,
   updateUserSettings,
   type UserQuotaStatus,
 } from '../services/api';
+import { useAuth } from '../context/AuthContext';
 
 export const Settings: React.FC = () => {
+  const { user, linkOrUpdatePassword } = useAuth();
   const [retentionDays, setRetentionDays] = useState<number>(30);
   const [timezone, setTimezone] = useState<string>("Europe/Warsaw");
   const [quota, setQuota] = useState<UserQuotaStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
+
+  // Ustawianie / zmiana hasła do logowania e-mailem (np. dla iOS PWA)
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [savingPassword, setSavingPassword] = useState(false);
+  const [passwordMessage, setPasswordMessage] = useState<string | null>(null);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+
+  const hasPasswordLogin = Boolean(
+    user?.providerData?.some((p) => p?.providerId === 'password')
+  );
+
+  const handleSetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPasswordMessage(null);
+    setPasswordError(null);
+
+    if (newPassword.length < 6) {
+      setPasswordError('Hasło musi mieć co najmniej 6 znaków.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPasswordError('Hasła nie są identyczne.');
+      return;
+    }
+
+    setSavingPassword(true);
+    try {
+      await linkOrUpdatePassword(newPassword);
+      setNewPassword('');
+      setConfirmPassword('');
+      setPasswordMessage(
+        `Hasło zostało zapisane. Możesz teraz logować się w aplikacji i PWA na telefonie adresem ${user?.email} oraz tym hasłem.`
+      );
+    } catch (err: any) {
+      const code = err?.code || '';
+      if (code === 'auth/requires-recent-login') {
+        setPasswordError(
+          'Ze względów bezpieczeństwa wyloguj się i zaloguj ponownie przez Google, a następnie od razu ustaw hasło.'
+        );
+      } else if (code === 'auth/weak-password') {
+        setPasswordError('Hasło jest zbyt słabe (minimum 6 znaków).');
+      } else if (code === 'auth/provider-already-linked') {
+        setPasswordError('Metoda e-mail/hasło jest już powiązana z tym kontem.');
+      } else {
+        setPasswordError(err?.message || 'Nie udało się zapisać hasła.');
+      }
+    } finally {
+      setSavingPassword(false);
+    }
+  };
 
   useEffect(() => {
     loadSettings();
@@ -203,6 +256,86 @@ export const Settings: React.FC = () => {
                 </p>
               </div>
             )}
+          </div>
+        )}
+
+        {/* Hasło do logowania e-mailem (działa też w iOS PWA) */}
+        {user?.email && (
+          <div className="bg-white dark:bg-slate-800 rounded-3xl p-6 shadow-sm border border-slate-100 dark:border-slate-700 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <KeyRound className="w-5 h-5 text-slate-600 dark:text-slate-300" strokeWidth={1.75} />
+                <h2 className="text-xl font-semibold text-slate-800 dark:text-slate-100">
+                  {hasPasswordLogin ? 'Zmień hasło do logowania' : 'Ustaw hasło do logowania e-mailem'}
+                </h2>
+              </div>
+              <span className="px-3 py-1 rounded-full text-xs font-semibold bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200">
+                {user.email}
+              </span>
+            </div>
+
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              {hasPasswordLogin
+                ? 'Możesz logować się adresem e-mail i hasłem (również w aplikacji PWA na telefonie), zachowując wszystkie swoje notatki i projekty.'
+                : 'Twoje konto korzysta obecnie z logowania Google. Ustaw hasło poniżej, aby móc logować się też bezpośrednio e-mailem i hasłem (np. w aplikacji PWA na iPhone) bez utraty danych.'}
+            </p>
+
+            <form onSubmit={handleSetPassword} className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                    Nowe hasło (min. 6 znaków)
+                  </label>
+                  <input
+                    type="password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white rounded-xl px-3.5 py-2.5 text-sm outline-none focus:ring-2 focus:ring-slate-900 dark:focus:ring-white"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                    Powtórz hasło
+                  </label>
+                  <input
+                    type="password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white rounded-xl px-3.5 py-2.5 text-sm outline-none focus:ring-2 focus:ring-slate-900 dark:focus:ring-white"
+                    required
+                  />
+                </div>
+              </div>
+
+              {passwordError && (
+                <div className="flex items-start gap-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-200">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{passwordError}</span>
+                </div>
+              )}
+
+              {passwordMessage && (
+                <div className="flex items-start gap-2 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 px-3.5 py-2.5 text-xs text-slate-700 dark:text-slate-200">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{passwordMessage}</span>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={savingPassword}
+                className="px-5 py-2.5 rounded-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-sm font-semibold hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-50"
+              >
+                {savingPassword
+                  ? 'Zapisywanie...'
+                  : hasPasswordLogin
+                  ? 'Zmień hasło'
+                  : 'Ustaw hasło do konta'}
+              </button>
+            </form>
           </div>
         )}
 
