@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ArrowRight, Loader2, Mic, Upload, Video } from "lucide-react";
+import { ArrowRight, Loader2, Mic, Pause, Play, Upload, Video } from "lucide-react";
 import { uploadAudio, type Note } from "../services/api";
 
 interface MobileQuickVoiceCaptureProps {
@@ -9,7 +9,7 @@ interface MobileQuickVoiceCaptureProps {
   onNoteCreated: (note: Note) => void;
 }
 
-type CaptureState = "idle" | "recording" | "uploading";
+type CaptureState = "idle" | "recording" | "paused" | "uploading";
 
 const BAR_COUNT = 15;
 // Profil wysokości "wąsów" fali dźwiękowej (symetryczny, dokładnie jak w koncepcji twarzy)
@@ -66,6 +66,7 @@ export const MobileQuickVoiceCapture: React.FC<MobileQuickVoiceCaptureProps> = (
   const analyserRef = useRef<AnalyserNode | null>(null);
   const animFrameRef = useRef<number | null>(null);
   const cancelledRef = useRef(false);
+  const isPausedRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const stopResources = () => {
@@ -100,6 +101,7 @@ export const MobileQuickVoiceCapture: React.FC<MobileQuickVoiceCaptureProps> = (
   useEffect(() => {
     if (!isOpen) {
       cancelledRef.current = true;
+      isPausedRef.current = false;
       if (recorderRef.current && recorderRef.current.state !== "inactive") {
         try {
           recorderRef.current.stop();
@@ -143,6 +145,7 @@ export const MobileQuickVoiceCapture: React.FC<MobileQuickVoiceCaptureProps> = (
     if (state !== "idle") return;
     setError(null);
     cancelledRef.current = false;
+    isPausedRef.current = false;
     chunksRef.current = [];
     setElapsedSec(0);
 
@@ -171,6 +174,12 @@ export const MobileQuickVoiceCapture: React.FC<MobileQuickVoiceCaptureProps> = (
 
         const tick = () => {
           if (!analyserRef.current) return;
+          if (isPausedRef.current) {
+            setAudioLevel(0);
+            setBarLevels(Array(BAR_COUNT).fill(0));
+            animFrameRef.current = requestAnimationFrame(tick);
+            return;
+          }
           const buf = new Uint8Array(analyserRef.current.frequencyBinCount);
           analyserRef.current.getByteFrequencyData(buf);
 
@@ -208,13 +217,14 @@ export const MobileQuickVoiceCapture: React.FC<MobileQuickVoiceCaptureProps> = (
       recorderRef.current = recorder;
 
       recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) {
+        if (ev.data && ev.data.size > 0 && !isPausedRef.current) {
           chunksRef.current.push(ev.data);
         }
       };
 
       recorder.onstop = () => {
         const wasCancelled = cancelledRef.current;
+        isPausedRef.current = false;
         const finalType = recorder.mimeType || mime || "audio/webm";
         const blob = new Blob(chunksRef.current, { type: finalType });
         chunksRef.current = [];
@@ -236,7 +246,9 @@ export const MobileQuickVoiceCapture: React.FC<MobileQuickVoiceCaptureProps> = (
         } catch {}
       }
       timerRef.current = window.setInterval(() => {
-        setElapsedSec((prev) => prev + 1);
+        if (!isPausedRef.current) {
+          setElapsedSec((prev) => prev + 1);
+        }
       }, 1000);
     } catch (err) {
       stopResources();
@@ -249,8 +261,49 @@ export const MobileQuickVoiceCapture: React.FC<MobileQuickVoiceCaptureProps> = (
     }
   };
 
+  const pauseRecording = () => {
+    if (state !== "recording") return;
+    isPausedRef.current = true;
+    const rec = recorderRef.current;
+    if (rec && rec.state === "recording" && typeof rec.pause === "function") {
+      try {
+        rec.pause();
+      } catch {
+        // Fallback: isPausedRef blokuje dopisywanie chunków i licznik czasu
+      }
+    }
+    setAudioLevel(0);
+    setBarLevels(Array(BAR_COUNT).fill(0));
+    setState("paused");
+    if (typeof navigator.vibrate === "function") {
+      try {
+        navigator.vibrate(18);
+      } catch {}
+    }
+  };
+
+  const resumeRecording = () => {
+    if (state !== "paused") return;
+    isPausedRef.current = false;
+    const rec = recorderRef.current;
+    if (rec && rec.state === "paused" && typeof rec.resume === "function") {
+      try {
+        rec.resume();
+      } catch {
+        // Fallback: isPausedRef wznawia zbieranie chunków i licznik
+      }
+    }
+    setState("recording");
+    if (typeof navigator.vibrate === "function") {
+      try {
+        navigator.vibrate(20);
+      } catch {}
+    }
+  };
+
   const stopAndSave = () => {
     cancelledRef.current = false;
+    isPausedRef.current = false;
     if (recorderRef.current && recorderRef.current.state !== "inactive") {
       recorderRef.current.stop();
     }
@@ -258,6 +311,7 @@ export const MobileQuickVoiceCapture: React.FC<MobileQuickVoiceCaptureProps> = (
 
   const cancelRecording = () => {
     cancelledRef.current = true;
+    isPausedRef.current = false;
     if (recorderRef.current && recorderRef.current.state !== "inactive") {
       recorderRef.current.stop();
     } else {
@@ -276,12 +330,14 @@ export const MobileQuickVoiceCapture: React.FC<MobileQuickVoiceCaptureProps> = (
 
   const { mins, secs } = splitMinSec(elapsedSec);
   const isRecording = state === "recording";
+  const isPaused = state === "paused";
+  const isSessionActive = isRecording || isPaused;
   const isUploading = state === "uploading";
   // Brwi delikatnie unoszą się w rytm głosu, kiedy użytkownik mówi
   const browLiftPx = isRecording ? Math.min(5, Math.round((audioLevel / 100) * 5)) : 0;
   // Rumieńce ożywiają się delikatnie podczas mówienia
-  const blushOpacity = isRecording ? 0.35 + (audioLevel / 100) * 0.35 : 0.22;
-  // Nos (przycisk REC/STOP) subtelnie pulsuje z głosem
+  const blushOpacity = isRecording ? 0.35 + (audioLevel / 100) * 0.35 : isPaused ? 0.16 : 0.22;
+  // Nos (przycisk REC/PAUZA) subtelnie pulsuje z głosem
   const noseScale = isRecording ? 1 + (audioLevel / 100) * 0.045 : 1;
 
   return (
@@ -296,7 +352,7 @@ export const MobileQuickVoiceCapture: React.FC<MobileQuickVoiceCaptureProps> = (
         <button
           type="button"
           onClick={() => {
-            if (isRecording) cancelRecording();
+            if (isSessionActive) cancelRecording();
             onCloseToNotes();
           }}
           disabled={isUploading}
@@ -320,6 +376,11 @@ export const MobileQuickVoiceCapture: React.FC<MobileQuickVoiceCaptureProps> = (
             <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-rose-50/95 dark:bg-rose-950/45 border border-rose-200/70 dark:border-rose-900/50 text-rose-600 dark:text-rose-300 text-xs font-semibold">
               <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
               <span>Nagrywanie</span>
+            </div>
+          ) : isPaused ? (
+            <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-amber-50 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-900/60 text-amber-700 dark:text-amber-300 text-xs font-semibold">
+              <Pause className="w-3 h-3 fill-current" />
+              <span>Wstrzymano (pauza)</span>
             </div>
           ) : (
             <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-slate-100/90 dark:bg-neutral-800/80 border border-slate-200/70 dark:border-neutral-700/70 text-slate-600 dark:text-neutral-300 text-xs font-medium">
@@ -485,17 +546,20 @@ export const MobileQuickVoiceCapture: React.FC<MobileQuickVoiceCaptureProps> = (
             {isUploading
               ? "AI dobiera tytuł i układa zwięzłą treść"
               : isRecording
-                ? "Fala reaguje na głos"
-                : "Dotknij przycisk, aby nagrać szybką myśl"}
+                ? "Fala reaguje na głos · dotknij nos, aby zapauzować"
+                : isPaused
+                  ? "Nagranie wstrzymane · dotknij nos, aby wznowić"
+                  : "Dotknij przycisk, aby nagrać szybką myśl"}
           </p>
 
-          {/* 4. BŁYSZCZĄCY CZERWONY NOS = GŁÓWNY PRZYCISK REC / STOP */}
+          {/* 4. BŁYSZCZĄCY CZERWONY NOS = START / PAUZA / WZNÓW (nigdy nie kończy nagrania!) */}
           <div className="mt-4 flex justify-center">
             <button
               type="button"
               disabled={isUploading}
               onClick={() => {
-                if (isRecording) stopAndSave();
+                if (isRecording) pauseRecording();
+                else if (isPaused) resumeRecording();
                 else void startRecording();
               }}
               style={{
@@ -504,7 +568,13 @@ export const MobileQuickVoiceCapture: React.FC<MobileQuickVoiceCaptureProps> = (
                   "radial-gradient(circle at 34% 28%, #FF6B70 0%, #E72536 52%, #B81422 100%)",
               }}
               className="relative w-[112px] h-[112px] rounded-full text-white ring-[3px] ring-amber-200/80 dark:ring-rose-400/35 shadow-[0_0_26px_rgba(245,176,120,0.45),0_12px_26px_rgba(220,38,38,0.3)] active:scale-95 transition-transform duration-100 flex items-center justify-center cursor-pointer disabled:opacity-75"
-              aria-label={isRecording ? "Zakończ i zapisz notatkę" : "Rozpocznij nagrywanie"}
+              aria-label={
+                isRecording
+                  ? "Wstrzymaj nagrywanie (pauza)"
+                  : isPaused
+                    ? "Wznów nagrywanie"
+                    : "Rozpocznij nagrywanie"
+              }
             >
               {/* Szklany odblask na górnej krawędzi "nosa" */}
               <svg
@@ -525,24 +595,26 @@ export const MobileQuickVoiceCapture: React.FC<MobileQuickVoiceCaptureProps> = (
               {isUploading ? (
                 <Loader2 className="w-10 h-10 animate-spin stroke-[2] relative z-10" />
               ) : isRecording ? (
-                <span className="w-8 h-8 rounded-[7px] bg-white shadow-sm relative z-10" />
+                <Pause className="w-10 h-10 fill-current stroke-[1.5] relative z-10 drop-shadow-xs" />
+              ) : isPaused ? (
+                <Play className="w-10 h-10 fill-current stroke-[1.5] ml-1 relative z-10 drop-shadow-xs" />
               ) : (
                 <Mic className="w-10 h-10 stroke-[2] relative z-10 drop-shadow-xs" />
               )}
             </button>
           </div>
 
-          {/* 5. UŚMIECH = WYGIĘTY PRZYCISK AKCJI ("Zakończ i zapisz" / "Rozpocznij nagrywanie") */}
+          {/* 5. UŚMIECH (USTA) = JEDYNY PRZYCISK KOŃCZĄCY I ZAPISUJĄCY NAGRANIE */}
           <div className="mt-4 flex flex-col items-center">
             <button
               type="button"
               disabled={isUploading}
               onClick={() => {
-                if (isRecording) stopAndSave();
+                if (isSessionActive) stopAndSave();
                 else void startRecording();
               }}
               className="group relative w-[274px] h-[68px] flex items-center justify-center active:scale-[0.97] transition-transform cursor-pointer disabled:opacity-65 focus:outline-none"
-              aria-label={isRecording ? "Zakończ i zapisz" : "Rozpocznij nagrywanie"}
+              aria-label={isSessionActive ? "Zakończ i zapisz" : "Rozpocznij nagrywanie"}
             >
               <svg
                 viewBox="0 0 284 74"
@@ -571,7 +643,7 @@ export const MobileQuickVoiceCapture: React.FC<MobileQuickVoiceCaptureProps> = (
                   >
                     {isUploading
                       ? "Zapisywanie..."
-                      : isRecording
+                      : isSessionActive
                         ? "Zakończ i zapisz"
                         : "Rozpocznij nagrywanie"}
                   </textPath>
@@ -581,7 +653,7 @@ export const MobileQuickVoiceCapture: React.FC<MobileQuickVoiceCaptureProps> = (
 
             {/* Anuluj nagranie pod uśmiechem (albo krótka podpowiedź w stanie gotowości) */}
             <div className="h-7 mt-1 flex items-center justify-center">
-              {isRecording ? (
+              {isSessionActive ? (
                 <button
                   type="button"
                   onClick={cancelRecording}
