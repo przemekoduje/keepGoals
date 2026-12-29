@@ -3,12 +3,30 @@
 @tailwind utilities;
 
 @layer base {
+  html, body {
+    max-width: 100%;
+    overflow-x: clip;
+    touch-action: manipulation;
+    -webkit-text-size-adjust: 100%;
+  }
+
   body, #root {
     background-color: #F4F6FA;
     color: #191C23;
-    min-height: 100vh;
+    min-height: 100dvh;
     font-family: "Commissioner", Inter, ui-sans-serif, system-ui, -apple-system, sans-serif;
     -webkit-font-smoothing: antialiased;
+  }
+
+  /* Zapobiega automatycznemu powiększaniu ekranu przez iOS Safari/PWA przy focusie pól < 16px,
+     nie blokując ręcznego pinch-to-zoom użytkownika */
+  @media (pointer: coarse), (max-width: 767px) {
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+    textarea,
+    select,
+    [contenteditable="true"] {
+      font-size: 16px !important;
+    }
   }
 }
 

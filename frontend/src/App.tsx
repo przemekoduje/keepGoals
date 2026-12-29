@@ -9,6 +9,10 @@ import { CookieNotice } from "./components/CookieNotice";
 import { PwaInstallBanner } from "./components/PwaInstallBanner";
 import { ReminderToastHost } from "./components/ReminderToastHost";
 import { trackPageView } from "./utils/analytics";
+import {
+  installMobileViewportGuard,
+  resetViewportZoomIfAutomatic,
+} from "./utils/mobileViewportGuard";
 
 const Login = lazy(() => import("./pages/Login").then((m) => ({ default: m.Login })));
 const Landing = lazy(() => import("./pages/Landing").then((m) => ({ default: m.Landing })));
@@ -36,7 +40,11 @@ function RouteLoadingFallback() {
 function RouteAnalyticsTracker() {
   const location = useLocation();
   useEffect(() => {
+    return installMobileViewportGuard();
+  }, []);
+  useEffect(() => {
     trackPageView(`/keepgoals${location.pathname}${location.search}`, document.title);
+    resetViewportZoomIfAutomatic();
   }, [location.pathname, location.search]);
   return null;
 }
