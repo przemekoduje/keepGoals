@@ -797,6 +797,8 @@ def _analyze_media(file_bytes: bytes, mime_type: str, prompt: str, user_timezone
     except Exception as e:
         print(f"Błąd analizy mediów Gemini AI: {e}. Fallback do danych zastępczych.")
         return {
+            "error": True,
+            "error_message": str(e),
             "title": "Notatka z nagrania (Offline)",
             "content": f"Nagranie zostało zapisane. Transkrypcja i analiza przez AI są chwilowo niedostępne z powodu błędu: {e}"
         }
@@ -807,19 +809,36 @@ def analyze_audio_note(
     user_timezone: str = "Europe/Warsaw",
     team_members: list = None,
     quick_voice: bool = False,
+    sources_context: str = "",
 ) -> dict:
     context = _build_calendar_reference_context(user_timezone)
     if team_members:
         context += f"Oto lista aktualnych członków zespołu użytkownika (adresy email lub identyfikatory): {', '.join(team_members)}.\n"
         context += "Jeśli w nagraniu padają imiona (np. Ola, Marek) współpracowników, postaraj się dopasować je do tej listy i w 'suggested_assignees' zwróć ich dokładny adres z powyższej listy zamiast samego imienia. Jeśli kogoś nie ma na liście, zwróć jego imię.\n"
+    if sources_context and sources_context.strip():
+        context += (
+            "\n[DODATKOWE ZAŁĄCZONE DOKUMENTY / PLIKI ŹRÓDŁOWE NOTATKI — uwzględnij zawarte w nich fakty, liczby, daty i zadania podczas analizy]:\n"
+            f"{sources_context.strip()[:18000]}\n"
+        )
     base_prompt = QUICK_VOICE_SYSTEM_PROMPT if quick_voice else audio_system_prompt
     return _analyze_media(file_bytes, mime_type, base_prompt + context, user_timezone=user_timezone)
 
-def analyze_video_note(file_bytes: bytes, mime_type: str, user_timezone: str = "Europe/Warsaw", team_members: list = None) -> dict:
+def analyze_video_note(
+    file_bytes: bytes,
+    mime_type: str,
+    user_timezone: str = "Europe/Warsaw",
+    team_members: list = None,
+    sources_context: str = "",
+) -> dict:
     context = _build_calendar_reference_context(user_timezone)
     if team_members:
         context += f"Oto lista aktualnych członków zespołu użytkownika (adresy email lub identyfikatory): {', '.join(team_members)}.\n"
         context += "Jeśli w nagraniu padają imiona (np. Ola, Marek) współpracowników, postaraj się dopasować je do tej listy i w 'suggested_assignees' zwróć ich dokładny adres z powyższej listy zamiast samego imienia. Jeśli kogoś nie ma na liście, zwróć jego imię.\n"
+    if sources_context and sources_context.strip():
+        context += (
+            "\n[DODATKOWE ZAŁĄCZONE DOKUMENTY / PLIKI ŹRÓDŁOWE NOTATKI — uwzględnij zawarte w nich fakty, liczby, daty i zadania podczas analizy]:\n"
+            f"{sources_context.strip()[:18000]}\n"
+        )
     return _analyze_media(file_bytes, mime_type, VIDEO_SYSTEM_PROMPT + context, user_timezone=user_timezone)
 
 

@@ -2162,6 +2162,8 @@ export const NoteModal: React.FC<NoteModalProps> = ({
             onSelectHeading={scrollToHeading}
             checklistStats={checklistStats}
             isInspectionMode={isInspectionNoteMode}
+            onReanalyzeWithSources={onReanalyze ? () => onReanalyze(note.id) : undefined}
+            isReanalyzing={note.processing_status === "pending"}
             footerSlot={
               <section className="p-4 rounded-2xl bg-ws-surface-low dark:bg-neutral-900/60 border border-ws-outline-variant/70 dark:border-neutral-800 space-y-2.5">
                 <div className="flex items-center gap-2">
@@ -2222,7 +2224,9 @@ export const NoteModal: React.FC<NoteModalProps> = ({
             )}
 
             {(note.processing_status === "error_transcription" ||
-              note.processing_status === "error_ai") && (
+              note.processing_status === "error_ai" ||
+              (note.title || "").includes("(Offline)") ||
+              (note.content || "").includes("chwilowo niedostępne z powodu błędu")) && (
               <div className="mb-5 px-4 py-3 rounded-2xl bg-ws-warning-container dark:bg-amber-950/30 border border-ws-warning/25 dark:border-amber-800/60 flex flex-wrap items-center justify-between gap-3 text-sm text-ws-on-warning-container dark:text-amber-200">
                 <div className="flex items-center gap-2">
                   <AlertCircle className="w-4 h-4 text-ws-warning shrink-0" />
@@ -2245,6 +2249,17 @@ export const NoteModal: React.FC<NoteModalProps> = ({
 
             {/* Document Metadata & Pills */}
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2 text-xs text-ws-on-surface-variant dark:text-neutral-400 mb-3">
+              {onReanalyze && note.processing_status !== "pending" && (
+                <button
+                  type="button"
+                  onClick={() => onReanalyze(note.id)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 hover:bg-slate-100 dark:hover:bg-neutral-800 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors cursor-pointer"
+                  title="Ponów analizę AI (uwzględnia nagranie, treść i wszystkie dodane załączniki)"
+                >
+                  <RotateCw className="w-3 h-3" />
+                  <span>Ponów analizę AI</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -2970,6 +2985,8 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                   defaultPropertyTitle={note.title || ""}
                   notePhotos={extractedImages}
                   isInspectionMode={isInspectionNoteMode}
+                  onReanalyzeWithSources={onReanalyze ? () => onReanalyze(note.id) : undefined}
+                  isReanalyzing={note.processing_status === "pending"}
                 />
               </div>
             )}

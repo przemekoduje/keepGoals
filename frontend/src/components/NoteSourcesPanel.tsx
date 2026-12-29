@@ -95,6 +95,9 @@ interface NoteSourcesPanelProps {
   isInspectionMode?: boolean;
   /** Opcjonalna karta przypięta na samym dole lewej kolumny (np. Pośrednictwo Nieruchomości) */
   footerSlot?: React.ReactNode;
+  /** Ponowna analiza całej notatki z uwzględnieniem dołączonych załączników */
+  onReanalyzeWithSources?: () => void;
+  isReanalyzing?: boolean;
 }
 
 interface SavedProtocolProfile {
@@ -187,6 +190,8 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
   checklistStats,
   isInspectionMode = true,
   footerSlot,
+  onReanalyzeWithSources,
+  isReanalyzing = false,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const coverPhotoInputRef = useRef<HTMLInputElement>(null);
@@ -706,13 +711,33 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
           ) : (
             <div className="space-y-3">
               {noteSources.length > 0 && (
-                <div className="space-y-1.5">
+                <div className="space-y-2">
                   <div className="text-[11px] font-medium text-ws-on-surface-variant px-0.5">
                     {isInspectionMode
                       ? `Pliki tego przeglądu (${noteSources.length})`
                       : `Pliki tej notatki (${noteSources.length})`}
                   </div>
                   <div className="space-y-1.5">{noteSources.map(renderSourceRow)}</div>
+                  {onReanalyzeWithSources && (
+                    <button
+                      type="button"
+                      disabled={isReanalyzing}
+                      onClick={onReanalyzeWithSources}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-50"
+                      title="Przeanalizuj ponownie treść notatki z uwzględnieniem dodanych załączników"
+                    >
+                      {isReanalyzing ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {isReanalyzing
+                          ? "Analizowanie z załącznikami..."
+                          : "Przeanalizuj notatkę z załącznikami"}
+                      </span>
+                    </button>
+                  )}
                 </div>
               )}
 

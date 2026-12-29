@@ -419,7 +419,11 @@ export const NoteCard: React.FC<NoteCardProps> = ({
   const assignedProjects = projects.filter((p) => currentProjectIds.includes(p.id));
 
   const isPending = note.processing_status === "pending";
-  const isError = note.processing_status === "error_transcription" || note.processing_status === "error_ai";
+  const isError =
+    note.processing_status === "error_transcription" ||
+    note.processing_status === "error_ai" ||
+    (note.title || "").includes("(Offline)") ||
+    (note.content || "").includes("chwilowo niedostępne z powodu błędu");
 
   useEffect(() => {
     if (!activePopup) return;

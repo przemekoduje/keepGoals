@@ -488,10 +488,25 @@ def process_media_and_cloud_sync_bg(
         except Exception as e:
             print(f"[BG Process] Błąd pobierania członków zespołu: {e}")
 
+    # 0b. Kontekst załączników / plików źródłowych notatki (jeśli użytkownik je dołączył)
+    sources_context = ""
+    if db:
+        try:
+            from src.routers.sources import build_sources_text_context
+            sources_context = build_sources_text_context(db, uid, note_id) or ""
+        except Exception as e:
+            print(f"[BG Process] Ostrzeżenie przy wczytywaniu załączników: {e}")
+
     # 1. Analiza AI w tle
     try:
         if is_video:
-            ai_result = analyze_video_note(file_bytes, content_type, user_timezone=user_timezone, team_members=team_members)
+            ai_result = analyze_video_note(
+                file_bytes,
+                content_type,
+                user_timezone=user_timezone,
+                team_members=team_members,
+                sources_context=sources_context,
+            )
         else:
             ai_result = analyze_audio_note(
                 file_bytes,
@@ -499,7 +514,11 @@ def process_media_and_cloud_sync_bg(
                 user_timezone=user_timezone,
                 team_members=team_members,
                 quick_voice=quick_voice,
+                sources_context=sources_context,
             )
+
+        if ai_result.get("error"):
+            raise RuntimeError(ai_result.get("error_message") or ai_result.get("content") or "Błąd analizy AI")
 
         title = ai_result.get("title") or "Notatka z nagrania"
         content = ai_result.get("content") or "Brak przetworzonej treści."

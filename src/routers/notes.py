@@ -474,6 +474,8 @@ async def reanalyze_note_endpoint(
     user_settings = get_user_settings(db, uid)
     user_tz = user_settings.get("timezone", "Europe/Warsaw")
 
+    is_quick_voice = note.get("note_type") == "quick_voice"
+
     if file_bytes and filepath:
         background_tasks.add_task(
             process_media_and_cloud_sync_bg,
@@ -485,70 +487,103 @@ async def reanalyze_note_endpoint(
             content_type,
             is_video,
             db,
-            user_tz
+            user_tz,
+            media_url if (media_url and media_url.startswith("http")) else None,
+            is_quick_voice,
         )
     else:
-        # Awaryjna ponowna analiza na bazie zapisanej surowej transkrypcji (gdy brak oryginalnego pliku)
-        raw_transcript = note.get("raw_transcript") or note.get("content")
-        if raw_transcript and len(raw_transcript) > 5:
-            def reanalyze_text_bg():
-                from src.services.ai_service import _call_gemini_chat, audio_system_prompt
-                from src.crud import get_user_teams
-                import json
+        # Ponowna analiza na bazie zapisanej transkrypcji / treści notatki + dołączonych załączników
+        raw_transcript = note.get("raw_transcript") or note.get("content") or ""
+        def reanalyze_text_bg():
+            from src.services.ai_service import (
+                _call_gemini_chat,
+                _build_calendar_reference_context,
+                _normalize_extracted_events,
+                audio_system_prompt,
+                QUICK_VOICE_SYSTEM_PROMPT,
+                strip_decorative_emojis,
+            )
+            from src.routers.sources import build_sources_text_context
+            from src.crud import get_user_teams
+            import json
+            try:
+                team_members = []
                 try:
-                    team_members = []
-                    try:
-                        teams = get_user_teams(db, uid)
-                        members_set = set()
-                        for t in teams:
-                            owner = t.get("owner_id")
-                            if owner: members_set.add(owner)
-                            for m in t.get("member_ids", []): members_set.add(m)
-                        team_members = list(members_set)
-                    except Exception as e:
-                        print(f"[Reanalyze] Błąd pobierania członków zespołu: {e}")
-                    
-                    from datetime import datetime
-                    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                    context = f"\nBieżący czas (punkt odniesienia): {now_str} (Strefa czasowa: {user_tz})\n"
-                    if team_members:
-                        context += f"Oto lista aktualnych członków zespołu użytkownika (adresy email lub identyfikatory): {', '.join(team_members)}.\n"
-                        context += "Jeśli w nagraniu padają imiona (np. Ola, Marek) współpracowników, postaraj się dopasować je do tej listy i w 'suggested_assignees' zwróć ich dokładny adres z powyższej listy zamiast samego imienia. Jeśli kogoś nie ma na liście, zwróć jego imię.\n"
+                    teams = get_user_teams(db, uid)
+                    members_set = set()
+                    for t in teams:
+                        owner = t.get("owner_id")
+                        if owner: members_set.add(owner)
+                        for m in t.get("member_ids", []): members_set.add(m)
+                    team_members = list(members_set)
+                except Exception as e:
+                    print(f"[Reanalyze] Błąd pobierania członków zespołu: {e}")
 
-                    res_text = _call_gemini_chat(
-                        messages=[
-                            {"role": "system", "content": audio_system_prompt + context},
-                            {"role": "user", "content": f"Oto transkrypcja do ponownego sformatowania:\n\n{raw_transcript}"}
-                        ],
-                        temperature=0.3,
-                        max_tokens=2048
-                    ).strip()
-                    start_idx = res_text.find("{")
-                    end_idx = res_text.rfind("}")
-                    if start_idx != -1 and end_idx != -1:
-                        parsed = json.loads(res_text[start_idx:end_idx+1])
-                    else:
-                        parsed = {"title": "Re-analiza AI", "content": res_text}
+                sources_ctx = ""
+                try:
+                    sources_ctx = build_sources_text_context(db, uid, note_id) or ""
+                except Exception as e:
+                    print(f"[Reanalyze] Błąd pobierania załączników: {e}")
 
+                if not raw_transcript.strip() and not sources_ctx.strip():
                     doc_ref = db.collection("users").document(uid).collection("notes").document(note_id)
-                    upd = {
-                        "title": parsed.get("title", "Notatka po re-analizie"),
-                        "content": parsed.get("content", res_text),
-                        "processing_status": "completed"
-                    }
-                    if "events" in parsed:
-                        upd["events"] = parsed["events"]
-                    if "suggested_assignees" in parsed and parsed["suggested_assignees"]:
-                        upd["suggested_assignees"] = parsed["suggested_assignees"]
-                    doc_ref.update(upd)
-                except Exception as ex:
-                    print(f"[Reanalyze Error] {ex}")
-                    doc_ref = db.collection("users").document(uid).collection("notes").document(note_id)
-                    doc_ref.update({
-                        "processing_status": "error_ai",
-                        "content": f"Nie udało się wykonać ponownej analizy AI: {ex}"
-                    })
-            background_tasks.add_task(reanalyze_text_bg)
+                    doc_ref.update({"processing_status": "completed"})
+                    return
+
+                context = _build_calendar_reference_context(user_tz)
+                if team_members:
+                    context += f"Oto lista aktualnych członków zespołu użytkownika (adresy email lub identyfikatory): {', '.join(team_members)}.\n"
+                    context += "Jeśli w nagraniu padają imiona (np. Ola, Marek) współpracowników, postaraj się dopasować je do tej listy i w 'suggested_assignees' zwróć ich dokładny adres z powyższej listy zamiast samego imienia. Jeśli kogoś nie ma na liście, zwróć jego imię.\n"
+
+                user_parts = []
+                if raw_transcript.strip():
+                    user_parts.append(f"[TREŚĆ / TRANSKRYPCJA NOTATKI]:\n{raw_transcript.strip()}")
+                if sources_ctx.strip():
+                    user_parts.append(
+                        "[ZAŁĄCZONE DOKUMENTY / PLIKI ŹRÓDŁOWE — uwzględnij ich zawartość, fakty, liczby, terminy i zadania]:\n"
+                        f"{sources_ctx.strip()[:18000]}"
+                    )
+                combined_user_text = "\n\n".join(user_parts)
+                base_prompt = QUICK_VOICE_SYSTEM_PROMPT if is_quick_voice else audio_system_prompt
+
+                res_text = _call_gemini_chat(
+                    messages=[
+                        {"role": "system", "content": base_prompt + context},
+                        {"role": "user", "content": f"Przeanalizuj ponownie poniższą notatkę wraz z ewentualnymi załącznikami:\n\n{combined_user_text}"}
+                    ],
+                    temperature=0.3,
+                    max_tokens=2048
+                ).strip()
+                start_idx = res_text.find("{")
+                end_idx = res_text.rfind("}")
+                if start_idx != -1 and end_idx != -1:
+                    parsed = json.loads(res_text[start_idx:end_idx+1])
+                else:
+                    parsed = {"title": note.get("title") or "Re-analiza AI", "content": res_text}
+
+                doc_ref = db.collection("users").document(uid).collection("notes").document(note_id)
+                upd = {
+                    "title": strip_decorative_emojis(str(parsed.get("title") or note.get("title") or "Notatka po re-analizie")).strip(),
+                    "content": strip_decorative_emojis(str(parsed.get("content") or res_text)),
+                    "processing_status": "completed"
+                }
+                if isinstance(parsed.get("events"), list):
+                    upd["events"] = _normalize_extracted_events(
+                        parsed["events"],
+                        user_timezone=user_tz,
+                        reference_text=combined_user_text,
+                    )
+                if isinstance(parsed.get("suggested_assignees"), list) and parsed["suggested_assignees"]:
+                    upd["suggested_assignees"] = parsed["suggested_assignees"]
+                doc_ref.update(upd)
+            except Exception as ex:
+                print(f"[Reanalyze Error] {ex}")
+                doc_ref = db.collection("users").document(uid).collection("notes").document(note_id)
+                doc_ref.update({
+                    "processing_status": "error_ai",
+                    "content": f"Nie udało się wykonać ponownej analizy AI: {ex}"
+                })
+        background_tasks.add_task(reanalyze_text_bg)
 
     return updated_note or note
 
