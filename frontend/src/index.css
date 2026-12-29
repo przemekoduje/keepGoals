@@ -206,8 +206,8 @@
 }
 
 .kg-wysiwyg ul[data-type="taskList"] li[data-checked="true"] > div {
-  text-decoration: line-through;
-  opacity: 0.58;
+  text-decoration: none;
+  opacity: 1;
 }
 
 .kg-wysiwyg blockquote {

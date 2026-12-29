@@ -845,11 +845,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
               isFlightHighlight
                 ? "bg-ws-primary-container/45 dark:bg-[#005BBF]/20"
                 : "hover:bg-neutral-50 dark:hover:bg-neutral-800/40"
-            } ${
-              item.checked
-                ? "text-neutral-400 dark:text-neutral-500"
-                : "text-neutral-700 dark:text-neutral-200"
-            }`}
+            } text-neutral-800 dark:text-neutral-100`}
           >
             <span
               role="checkbox"
@@ -863,19 +859,22 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
               {item.checked && <Check className="w-3 h-3 stroke-[3]" />}
             </span>
             <div className="flex-1 min-w-0">
-              <span
-                className={`block text-[15px] leading-[1.65] select-text transition-opacity duration-200 ${
-                  item.checked ? "line-through opacity-75" : ""
-                }`}
-              >
-                <ReactMarkdown
-                  remarkPlugins={[remarkGfm]}
-                  urlTransform={urlTransform}
-                  components={inlineComponents}
-                >
-                  {displayText}
-                </ReactMarkdown>
-              </span>
+              <div className="flex flex-wrap items-baseline gap-2">
+                {item.checked && (
+                  <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-[10px] font-bold tracking-wider uppercase shrink-0">
+                    DONE
+                  </span>
+                )}
+                <span className="block flex-1 min-w-0 text-[15px] leading-[1.65] select-text">
+                  <ReactMarkdown
+                    remarkPlugins={[remarkGfm]}
+                    urlTransform={urlTransform}
+                    components={inlineComponents}
+                  >
+                    {displayText}
+                  </ReactMarkdown>
+                </span>
+              </div>
               {item.checked && completedBy && (
                 <span className="mt-1 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200/80 dark:border-emerald-900/60 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 no-underline">
                   <CheckCircle2 className="w-3 h-3 stroke-[2]" />
@@ -894,11 +893,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
           style={indentPx > 0 ? { marginLeft: `${indentPx}px` } : undefined}
           className={`flex items-start space-x-2.5 group rounded-md transition-colors duration-200 will-change-transform ${
             isFlightHighlight ? "bg-ws-primary-container/40 dark:bg-[#005BBF]/20" : ""
-          } ${
-            item.checked
-              ? "text-slate-400 dark:text-slate-500"
-              : "text-slate-700 dark:text-slate-200"
-          }`}
+          } text-slate-700 dark:text-slate-200`}
         >
           <label
             onClick={(e) => e.stopPropagation()}
@@ -912,19 +907,22 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
             />
           </label>
           <div className="flex-1 min-w-0">
-            <span
-              className={`block leading-normal transition-opacity duration-200 ${
-                item.checked ? "line-through opacity-75" : ""
-              }`}
-            >
-              <ReactMarkdown
-                remarkPlugins={[remarkGfm]}
-                urlTransform={urlTransform}
-                components={inlineComponents}
-              >
-                {displayText}
-              </ReactMarkdown>
-            </span>
+            <div className="flex flex-wrap items-baseline gap-1.5">
+              {item.checked && (
+                <span className="inline-flex items-center px-1.5 py-0 rounded bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-[9px] font-bold tracking-wider uppercase shrink-0">
+                  DONE
+                </span>
+              )}
+              <span className="block flex-1 min-w-0 leading-normal">
+                <ReactMarkdown
+                  remarkPlugins={[remarkGfm]}
+                  urlTransform={urlTransform}
+                  components={inlineComponents}
+                >
+                  {displayText}
+                </ReactMarkdown>
+              </span>
+            </div>
             {item.checked && completedBy && (
               <span className="mt-0.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200/80 dark:border-emerald-900/60 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 no-underline">
                 <CheckCircle2 className="w-2.5 h-2.5 stroke-[2]" />
