@@ -3370,21 +3370,49 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                 </button>
               </div>
               <div className="space-y-1.5">
-                {activeEvents.slice(0, 3).map((ev, i) => (
-                  <div
-                    key={i}
-                    className="p-3 rounded-2xl bg-ws-surface-low dark:bg-neutral-900/60 border border-ws-outline-variant/70 dark:border-neutral-800 text-xs"
-                  >
-                    <div className="font-medium text-ws-on-surface dark:text-neutral-100 truncate">
-                      {ev.title}
-                    </div>
-                    {ev.date_start && (
-                      <div className="text-[11px] font-wsmono text-ws-on-surface-variant mt-0.5 tabular-nums">
-                        {ev.date_start}
+                {activeEvents.slice(0, 3).map((ev, i) => {
+                  let formattedTime = ev.date_start || "";
+                  if (ev.date_start) {
+                    try {
+                      const dStart = new Date(ev.date_start);
+                      if (!Number.isNaN(dStart.getTime())) {
+                        formattedTime = dStart.toLocaleString("pl-PL", {
+                          dateStyle: "short",
+                          timeStyle: "short",
+                        });
+                        if (ev.date_end) {
+                          const dEnd = new Date(ev.date_end);
+                          if (!Number.isNaN(dEnd.getTime())) {
+                            formattedTime +=
+                              " – " +
+                              dEnd.toLocaleString("pl-PL", {
+                                timeStyle: "short",
+                              });
+                          }
+                        }
+                      }
+                    } catch {
+                      formattedTime = ev.date_start;
+                    }
+                  }
+                  return (
+                    <button
+                      key={i}
+                      type="button"
+                      onClick={() => setActiveTab("events")}
+                      className="w-full text-left p-3 rounded-2xl bg-ws-surface-low dark:bg-neutral-900/60 border border-ws-outline-variant/70 dark:border-neutral-800 hover:border-slate-400 dark:hover:border-neutral-600 transition-colors text-xs cursor-pointer"
+                    >
+                      <div className="font-medium text-ws-on-surface dark:text-neutral-100 truncate">
+                        {ev.title}
                       </div>
-                    )}
-                  </div>
-                ))}
+                      {formattedTime && (
+                        <div className="text-[11px] text-ws-on-surface-variant dark:text-neutral-400 mt-0.5 tabular-nums">
+                          {formattedTime}
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             </section>
           )}
@@ -3482,29 +3510,40 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                 </div>
               )}
 
-              {note.suggested_assignees && note.suggested_assignees.length > 0 && (
-                <div className="space-y-1.5">
-                  <span className="text-xs font-semibold text-neutral-500 dark:text-neutral-400 uppercase tracking-wider block">
-                    Sugerowani odbiorcy AI
-                  </span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {note.suggested_assignees.map((person) => (
-                      <button
-                        key={person}
-                        type="button"
-                        onClick={() => {
-                          setHandoffPrefillName(person);
-                          setIsHandoffOpen(true);
-                        }}
-                        className="inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-[#1D1E1E] hover:border-[#20808D] text-neutral-700 dark:text-neutral-200 transition-colors cursor-pointer"
-                      >
+              {(() => {
+                const delegatedTokens = new Set<string>();
+                for (const del of note.delegations || []) {
+                  if (del.delegated_to_name) delegatedTokens.add(del.delegated_to_name.trim().toLowerCase());
+                  if (del.delegated_to_email) delegatedTokens.add(del.delegated_to_email.trim().toLowerCase());
+                }
+                const remainingSuggestions = (note.suggested_assignees || []).filter(
+                  (person) => !delegatedTokens.has(person.trim().toLowerCase())
+                );
+                if (remainingSuggestions.length === 0) return null;
+                return (
+                  <div className="space-y-1.5">
+                    <span className="text-xs font-semibold text-neutral-500 dark:text-neutral-400 uppercase tracking-wider block">
+                      Sugerowani odbiorcy AI
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {remainingSuggestions.map((person) => (
+                        <button
+                          key={person}
+                          type="button"
+                          onClick={() => {
+                            setHandoffPrefillName(person);
+                            setIsHandoffOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-[#1D1E1E] hover:border-[#20808D] text-neutral-700 dark:text-neutral-200 transition-colors cursor-pointer"
+                        >
                         <Share2 className="w-3 h-3 text-neutral-400" />
                         <span>{person}</span>
                       </button>
                     ))}
                   </div>
                 </div>
-              )}
+                );
+              })()}
             </section>
           )}
         </aside>

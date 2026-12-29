@@ -239,13 +239,16 @@ def transcribe_audio_with_gemini(audio_path: str, mime_type: str = "audio/mp3") 
 
     transcribe_prompt = (
         "Przetranskrybuj dokładnie wypowiedź z tego nagrania w oryginalnym języku (polskim). "
-        "Zwróć wyłącznie czysty tekst transkrypcji, bez żadnych komentarzy i bez formatowania. "
+        "Zwróć szczególną uwagę na poprawną pisownię polskich nazw własnych, nazw ulic, miast oraz angielskich nazw marek, certyfikatów i skrótów biznesowych (np. OEKO-TEX, EAN, PDF, lookbook). "
+        "Jeśli w nagraniu rozmawia więcej niż jedna osoba, oznaczaj każdą zmianę głosu w nowej linii prefiksem 'Mówca 1:', 'Mówca 2:', 'Mówca 3:' itd. (zachowując spójność przypisania głosów w całym nagraniu). "
+        "Jeśli mówi tylko jedna osoba, zwróć wyłącznie czysty tekst bez prefiksów mówcy. "
+        "Nie dodawaj żadnych komentarzy ani formatowania Markdown. "
         "Jeśli w nagraniu nie ma żadnej mowy (cisza lub szum), zwróć pusty ciąg znaków."
     )
 
     last_err = None
     for key in candidates:
-        for g_model in ["gemini-flash-lite-latest", "gemini-flash-latest"]:
+        for g_model in ["gemini-flash-latest", "gemini-flash-lite-latest"]:
             try:
                 parts = [
                     {"inline_data": {"mime_type": clean_mime, "data": audio_b64}},
@@ -416,15 +419,16 @@ POZIOM 2 — NOTATKA ROZBUDOWANA (w wypowiedzi pojawiają się TERMINY/DATY/SPOT
 - `content`: uporządkowana, ale wciąż konkretna i czytelna notatka dopasowana do złożoności wypowiedzi:
   * Krótki kontekst (1–2 zdania, tylko jeśli wnosi istotną informację).
   * Lista konkretnych zadań/ustaleń w formacie `- [ ] ...` (wyraźnie uwzględniając kto co ma zrobić i na kiedy, jeśli to padło).
+  * ROZRÓŻNIANIE MÓWCÓW: jeśli w transkrypcji są prefiksy `Mówca 1:`, `Mówca 2:` itd., pilnuj kto faktycznie bierze na siebie zadanie! Jeśli `Kasia` w jednej wypowiedzi przyjmuje zadanie A i mówi „przy okazji zrobię też B”, OBA zadania należą do `Kasia:`. NIE używaj etykiety `Autor nagrania:` dla różnych uczestników spotkania wieloosobowego — używaj imienia z kontekstu albo `Uczestnik 1:` / `Uczestnik 2:` (etykiety `Autor nagrania:` używaj wyłącznie przy monologu 1 osoby).
   * Nadal ZAKAZ pustych szablonowych sekcji i lania wody.
 
 KRYTYCZNE EKSTRAKCJE METADANYCH (uruchamiają w aplikacji moduł Kalendarza/Powiadomień i moduł Delegacji!):
-1. TERMINY (`events`): Wykryj KAŻDY termin, spotkanie, rozmowę, deadline, wyjazd, wizytę lub przypomnienie (np. „jutro o 10”, „w piątek”, „do 15-go”, „za tydzień spotkanie z klientem”).
-   - ZASADA DAT PRZYSZŁYCH: przy niepełnej dacie (np. „31-go”, „w piątek”) ZAWSZE wybierz NAJBLIŻSZY PRZYSZŁY termin względem bieżącej daty w strefie czasowej użytkownika (nigdy w przeszłości!).
+1. TERMINY (`events`): Wykryj KAŻDY termin, spotkanie, rozmowę, deadline, termin dostawy / kluczowy kamień milowy (np. „pierwsza partia wyjdzie 15 stycznia”), wyjazd, wizytę lub przypomnienie (np. „jutro o 10”, „w piątek”, „do czwartku do 12:00”, „do 15-go”).
+   - ZASADA DAT PRZYSZŁYCH I DNI TYGODNIA: ZAWSZE korzystaj z załączonej w kontekście tabeli najbliższych dni tygodnia (nie zgaduj dnia tygodnia w pamięci!). Przy niepełnej dacie (np. „31-go”, „w piątek”, „do czwartku”) ZAWSZE wybierz NAJBLIŻSZY PRZYSZŁY termin względem bieżącej daty w strefie czasowej użytkownika (nigdy w przeszłości!).
    - Jeśli nie podano konkretnej godziny, ustaw domyślnie `09:00` – `10:00` lokalnie. Jeśli podano godzinę bez czasu trwania, przyjmij 60 min.
    - Zwróć `title`, `date_start` (ISO-8601 ze strefą), `date_end` (ISO-8601 ze strefą) i zwięzły `description`. Jeśli brak terminów -> `[]`.
-2. DELEGACJE / OSOBY (`suggested_assignees`): Wykryj KAŻDĄ osobę (imię, nazwisko, rolę lub dopasowany e-mail z listy członków zespołu), której użytkownik chce coś zlecić, przekazać, wysłać albo która ma wykonać zadanie (np. „Krzysiek ma wysłać ofertę”, „przekaż Ani”, „Marek niech sprawdzi dach”).
-   - Dopasuj imię do listy członków zespołu jeśli podana w kontekście; w przeciwnym razie zwróć imię/nazwisko z wypowiedzi. Jeśli brak delegacji/osób -> `[]`.
+2. DELEGACJE / OSOBY (`suggested_assignees`): Wykryj KAŻDĄ osobę (imię, nazwisko, rolę lub dopasowany e-mail z listy członków zespołu), której zleca się zadanie, wysyła dokument lub od której oczekuje się dostarczenia kluczowego elementu/weryfikacji (np. „Kasia przygotuje draft”, „Ania z logistyki ma dosłać kody EAN”, „doradca podatkowy ma sprawdzić fakturę”).
+   - Dopasuj imię do listy członków zespołu jeśli podana w kontekście; w przeciwnym razie zwróć imię/rolę z wypowiedzi. Jeśli brak delegacji/osób -> `[]`.
 3. ZAKAZ EMOJI: NIE używaj żadnych emoji ani piktogramów Unicode w żadnym polu.
 
 Zwróć odpowiedź WYŁĄCZNIE jako czysty obiekt JSON (bez ```json):
@@ -451,8 +455,8 @@ Zasady przetwarzania:
    - **Wydarzenia lub terminy**
 2. Sekcja zadań (po streszczeniu): Po streszczeniu dodaj sekcję „### Zadania i Ustalenia" z listą konkretnych zadań do zrobienia wyekstrahowanych z nagrania, sformatowaną za pomocą checkboxów `- [ ]` w standardzie GFM Markdown.
 3. Tytuł: Utwórz trafny, krótki tytuł notatki (max 5-6 słów).
-4. Daty i terminy: Wykryj w treści wszelkie propozycje dat, terminów, spotkań. KRYTYCZNA ZASADA DAT PRZYSZŁYCH: jeśli podano sam dzień miesiąca (np. „31-go”, „15-go”, „do 5-go”) lub dzień tygodnia (np. „w piątek”) bez miesiąca i roku, ZAWSZE wybierz NAJBLIŻSZY PRZYSZŁY termin względem bieżącej daty (nigdy w przeszłości!). Jeśli ten dzień już minął w bieżącym miesiącu albo bieżący miesiąc nie ma tylu dni (np. 31-go w miesiącu 30-dniowym), przesuń datę na najbliższy kolejny miesiąc, który ma taki dzień. Użyj strefy czasowej użytkownika z punktu odniesienia.
-5. Wykrywanie osób do delegacji: Wykryj wszystkie imiona, nazwiska lub adresy e-mail osób wymienionych w nagraniu. Zwróć je w polu `suggested_assignees`. Jeśli w nagraniu sugerowane jest zlecenie komuś zadania (np. "Krzysiek musi to zrobić"), koniecznie dodaj tę osobę do `suggested_assignees`, aby aplikacja mogła zasugerować przekazanie notatki. Jeśli brak – zwróć [].
+4. Daty i terminy: Wykryj w treści wszelkie propozycje dat, terminów, spotkań ORAZ kluczowych dat dostaw/kamieni milowych. KRYTYCZNA ZASADA DAT PRZYSZŁYCH I DNI TYGODNIA: ZAWSZE korzystaj z załączonej w kontekście tabeli najbliższych dni tygodnia (nie zgaduj dnia tygodnia w pamięci!). Jeśli podano sam dzień miesiąca (np. „31-go”, „15-go”, „do 5-go”) lub dzień tygodnia (np. „do czwartku”, „w piątek”) bez miesiąca i roku, ZAWSZE wybierz NAJBLIŻSZY PRZYSZŁY termin względem bieżącej daty (nigdy w przeszłości!). Jeśli ten dzień już minął w bieżącym miesiącu albo bieżący miesiąc nie ma tylu dni (np. 31-go w miesiącu 30-dniowym), przesuń datę na najbliższy kolejny miesiąc, który ma taki dzień. Użyj strefy czasowej użytkownika z punktu odniesienia.
+5. Wykrywanie osób do delegacji i rozróżnianie mówców: Wykryj wszystkie imiona, nazwiska, role lub adresy e-mail osób wymienionych w nagraniu (zarówno wykonujących zadania, jak i tych, od których czekamy na dokumenty/weryfikację, np. Ania z logistyki, doradca podatkowy). Zwróć je w polu `suggested_assignees`. Jeśli w transkrypcji są oznaczenia `Mówca 1:`, `Mówca 2:`, zachowaj właściwe przypisanie zadań do konkretnych osób i nie łącz zadań różnych mówców pod jedną etykietą `Autor nagrania:`. Jeśli brak – zwróć [].
 6. ZAKAZ EMOJI: NIE używaj żadnych emoji, emotikonów ani piktogramów Unicode w tytule, nagłówkach ani treści Markdown — używaj wyłącznie czystego tekstu i typografii Markdown.
 
 Zwróć odpowiedź WYŁĄCZNIE jako czysty obiekt JSON (bez znaczników formatowania bloku kodu, takich jako ```json):
@@ -540,6 +544,43 @@ def _now_in_timezone(user_timezone: str = "Europe/Warsaw"):
         return datetime.now(ZoneInfo(user_timezone or "Europe/Warsaw"))
     except Exception:
         return datetime.now(timezone.utc)
+
+
+_PL_WEEKDAYS = [
+    "poniedziałek",
+    "wtorek",
+    "środa",
+    "czwartek",
+    "piątek",
+    "sobota",
+    "niedziela",
+]
+
+
+def _build_calendar_reference_context(user_timezone: str = "Europe/Warsaw") -> str:
+    """
+    Buduje jednoznaczny kontekst kalendarzowy z polską nazwą bieżącego dnia tygodnia
+    oraz 10-dniową tabelą najbliższych dni, aby LLM nie zgadywał dni tygodnia
+    (zwłaszcza na przełomie miesiąca i roku).
+    """
+    from datetime import timedelta
+
+    now_dt = _now_in_timezone(user_timezone)
+    today_weekday = _PL_WEEKDAYS[now_dt.weekday()]
+    now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S %z")
+    upcoming_pairs = []
+    for delta in range(1, 11):
+        d = now_dt + timedelta(days=delta)
+        wname = _PL_WEEKDAYS[d.weekday()]
+        prefix = "jutro, " if delta == 1 else ("pojutrze, " if delta == 2 else "")
+        upcoming_pairs.append(f"{prefix}{wname} = {d.strftime('%Y-%m-%d')}")
+
+    return (
+        f"\nBieżący czas (punkt odniesienia): {today_weekday}, {now_str} (Strefa czasowa: {user_timezone}).\n"
+        f"Tabela najbliższych dni (UŻYWAJ JEJ do przeliczania określeń typu 'do czwartku', 'w środę', 'we wtorek'): "
+        f"{'; '.join(upcoming_pairs)}.\n"
+        "Wszystkie niepełne daty (np. '31-go', 'do czwartku', '15 stycznia') przeliczaj ZAWSZE na NAJBLIŻSZY PRZYSZŁY termin względem tej daty!\n"
+    )
 
 
 def _normalize_extracted_events(
@@ -750,9 +791,7 @@ def analyze_audio_note(
     team_members: list = None,
     quick_voice: bool = False,
 ) -> dict:
-    now_dt = _now_in_timezone(user_timezone)
-    now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S %z")
-    context = f"\nBieżący czas (punkt odniesienia): {now_str} (Strefa czasowa: {user_timezone}). Wszystkie niepełne daty (np. '31-go') przeliczaj na NAJBLIŻSZY PRZYSZŁY termin względem tej daty!\n"
+    context = _build_calendar_reference_context(user_timezone)
     if team_members:
         context += f"Oto lista aktualnych członków zespołu użytkownika (adresy email lub identyfikatory): {', '.join(team_members)}.\n"
         context += "Jeśli w nagraniu padają imiona (np. Ola, Marek) współpracowników, postaraj się dopasować je do tej listy i w 'suggested_assignees' zwróć ich dokładny adres z powyższej listy zamiast samego imienia. Jeśli kogoś nie ma na liście, zwróć jego imię.\n"
@@ -760,9 +799,7 @@ def analyze_audio_note(
     return _analyze_media(file_bytes, mime_type, base_prompt + context, user_timezone=user_timezone)
 
 def analyze_video_note(file_bytes: bytes, mime_type: str, user_timezone: str = "Europe/Warsaw", team_members: list = None) -> dict:
-    now_dt = _now_in_timezone(user_timezone)
-    now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S %z")
-    context = f"\nBieżący czas (punkt odniesienia): {now_str} (Strefa czasowa: {user_timezone}). Wszystkie niepełne daty (np. '31-go') przeliczaj na NAJBLIŻSZY PRZYSZŁY termin względem tej daty!\n"
+    context = _build_calendar_reference_context(user_timezone)
     if team_members:
         context += f"Oto lista aktualnych członków zespołu użytkownika (adresy email lub identyfikatory): {', '.join(team_members)}.\n"
         context += "Jeśli w nagraniu padają imiona (np. Ola, Marek) współpracowników, postaraj się dopasować je do tej listy i w 'suggested_assignees' zwróć ich dokładny adres z powyższej listy zamiast samego imienia. Jeśli kogoś nie ma na liście, zwróć jego imię.\n"
@@ -1349,12 +1386,9 @@ def analyze_voice_supplement(
             "integrity": verify_original_preserved(existing_content, fallback_merged),
         }
 
-    now_dt = _now_in_timezone(user_timezone)
-    now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S %z")
     system_prompt = (
         VOICE_SUPPLEMENT_SYSTEM_PROMPT
-        + f"\nBieżący czas: {now_str} (Strefa: {user_timezone}). "
-        "KRYTYCZNA ZASADA DAT PRZYSZŁYCH: jeśli w subnotatce podano sam dzień miesiąca (np. '31-go') bez miesiąca/roku, ZAWSZE wybierz NAJBLIŻSZY PRZYSZŁY termin względem bieżącej daty!\n"
+        + _build_calendar_reference_context(user_timezone)
     )
     if team_members:
         system_prompt += (

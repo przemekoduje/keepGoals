@@ -804,51 +804,81 @@ export const NoteCard: React.FC<NoteCardProps> = ({
           <div className={`absolute bottom-0 left-0 right-0 h-10 bg-gradient-to-t ${activeColorOption.fadeFrom} to-transparent pointer-events-none`}></div>
         </div>
 
-        {/* Events */}
-        {note.events && note.events.filter((_, i) => !(dismissedEvents || []).includes(i)).length > 0 && (
-          <div className="mt-3 space-y-2 relative z-10">
-            {note.events.map((event, idx) => {
-              if ((dismissedEvents || []).includes(idx)) return null;
-              
-              let displayTime = "";
-              if (event.date_start) {
-                try {
-                  displayTime = new Date(event.date_start).toLocaleString('pl-PL', { dateStyle: 'short', timeStyle: 'short' });
-                  if (event.date_end) {
-                    displayTime += ' - ' + new Date(event.date_end).toLocaleString('pl-PL', { timeStyle: 'short' });
-                  }
-                } catch (e) {
-                  displayTime = event.date_start;
-                }
-              }
+        {/* Events (maks. 2 na karcie Dashboardu + licznik pozostałych) */}
+        {(() => {
+          const visibleEvents = (note.events || [])
+            .map((event, idx) => ({ event, idx }))
+            .filter(({ idx }) => !(dismissedEvents || []).includes(idx));
+          if (visibleEvents.length === 0) return null;
+          const previewEvents = visibleEvents.slice(0, 2);
+          const remainingCount = visibleEvents.length - previewEvents.length;
 
-              return (
-                <div key={idx} className="group/event relative bg-[#D0D6B3]/40 dark:bg-slate-900/40 border border-[#AAAE7F]/40 rounded-xl p-2.5 flex flex-col space-y-1.5">
-                  <button
-                    type="button"
-                    onClick={(e) => { e.stopPropagation(); setDismissedEvents(prev => [...(prev || []), idx]); }}
-                    className="absolute top-1.5 right-1.5 p-0.5 rounded opacity-0 group-hover/event:opacity-100 transition-opacity bg-[#D0D6B3] text-[#143109] hover:bg-[#AAAE7F]"
-                    title="Usuń propozycję"
+          return (
+            <div className="mt-3 space-y-2 relative z-10">
+              {previewEvents.map(({ event, idx }) => {
+                let displayTime = "";
+                if (event.date_start) {
+                  try {
+                    displayTime = new Date(event.date_start).toLocaleString("pl-PL", {
+                      dateStyle: "short",
+                      timeStyle: "short",
+                    });
+                    if (event.date_end) {
+                      displayTime +=
+                        " - " +
+                        new Date(event.date_end).toLocaleString("pl-PL", {
+                          timeStyle: "short",
+                        });
+                    }
+                  } catch {
+                    displayTime = event.date_start;
+                  }
+                }
+
+                return (
+                  <div
+                    key={idx}
+                    className="group/event relative bg-[#D0D6B3]/40 dark:bg-slate-900/40 border border-[#AAAE7F]/40 rounded-xl p-2.5 flex flex-col space-y-1.5"
                   >
-                    <X className="w-3 h-3" />
-                  </button>
-                  <div className="flex items-start justify-between pr-5">
-                    <div className="flex items-center space-x-1.5 text-[#143109] dark:text-slate-200 font-semibold text-sm min-w-0">
-                      <CalendarDays className="w-4 h-4 flex-shrink-0 text-[#143109] dark:text-[#AAAE7F]" />
-                      <span className="line-clamp-1">{event.title}</span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDismissedEvents((prev) => [...(prev || []), idx]);
+                      }}
+                      className="absolute top-1.5 right-1.5 p-0.5 rounded opacity-0 group-hover/event:opacity-100 transition-opacity bg-[#D0D6B3] text-[#143109] hover:bg-[#AAAE7F]"
+                      title="Usuń propozycję"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                    <div className="flex items-start justify-between pr-5">
+                      <div className="flex items-center space-x-1.5 text-[#143109] dark:text-slate-200 font-semibold text-sm min-w-0">
+                        <CalendarDays className="w-4 h-4 flex-shrink-0 text-[#143109] dark:text-[#AAAE7F]" />
+                        <span className="line-clamp-1">{event.title}</span>
+                      </div>
+                      <EventCalendarReminderButton event={event} compact />
                     </div>
-                    <EventCalendarReminderButton event={event} compact />
+                    {displayTime && (
+                      <div className="text-xs text-[#143109]/80 dark:text-[#AAAE7F] pl-5 font-medium">
+                        {displayTime}
+                      </div>
+                    )}
                   </div>
-                  {displayTime && (
-                    <div className="text-xs text-[#143109]/80 dark:text-[#AAAE7F] pl-5 font-medium">
-                      {displayTime}
-                    </div>
-                  )}
+                );
+              })}
+              {remainingCount > 0 && (
+                <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 bg-slate-100/80 dark:bg-neutral-800/80 border border-slate-200/70 dark:border-neutral-700/70 rounded-lg px-2.5 py-1.5 text-center">
+                  + {remainingCount}{" "}
+                  {remainingCount === 1
+                    ? "kolejne wydarzenie"
+                    : remainingCount < 5
+                      ? "kolejne wydarzenia"
+                      : "kolejnych wydarzeń"}
                 </div>
-              );
-            })}
-          </div>
-        )}
+              )}
+            </div>
+          );
+        })()}
       </div>
 
       {/* Quick Handoff Strip */}
