@@ -246,55 +246,72 @@ def transcribe_audio_with_gemini(audio_path: str, mime_type: str = "audio/mp3") 
         "Jeśli w nagraniu nie ma żadnej mowy (cisza lub szum), zwróć pusty ciąg znaków."
     )
 
-    last_err = None
-    for key in candidates:
-        for g_model in ["gemini-flash-latest", "gemini-flash-lite-latest"]:
-            try:
-                parts = [
-                    {"inline_data": {"mime_type": clean_mime, "data": audio_b64}},
-                    {"text": transcribe_prompt}
-                ]
-                payload = {
-                    "contents": [{"parts": parts}],
-                    "generationConfig": {"temperature": 0.0}
-                }
+    import time
 
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{g_model}:generateContent?key={key}"
-                req = urllib.request.Request(
-                    url,
-                    data=json.dumps(payload).encode("utf-8"),
-                    headers={"Content-Type": "application/json"}
-                )
-                with urllib.request.urlopen(req, timeout=60) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-                text_chunks = []
-                for cand in data.get("candidates", [])[:1]:
-                    for part in (cand.get("content") or {}).get("parts", []):
-                        chunk = part.get("text") or (part.get("audioTranscription") or {}).get("text") or ""
-                        if chunk:
-                            text_chunks.append(chunk)
-                _verified_gemini_key = key
-                um = data.get("usageMetadata") or {}
-                record_gemini_usage(
-                    g_model,
-                    int(um.get("promptTokenCount", 0) or 0),
-                    int(um.get("candidatesTokenCount", 0) or 0),
-                    feature_override="audio_transcription",
-                )
-                return " ".join(text_chunks).strip()
-            except urllib.error.HTTPError as e:
-                err_body = ""
+    transcribe_models = [
+        "gemini-flash-latest",
+        "gemini-2.5-flash",
+        "gemini-flash-lite-latest",
+        "gemini-2.5-flash-lite",
+    ]
+    last_err = None
+    for attempt in range(2):
+        saw_transient = False
+        for key in candidates:
+            for g_model in transcribe_models:
                 try:
-                    err_body = e.read().decode("utf-8", errors="ignore")
-                except Exception:
-                    pass
-                last_err = RuntimeError(f"Gemini HTTP {e.code}: {err_body or e.reason}")
-                if e.code in (401, 403) or any(tok in err_body for tok in ["API key not valid", "API_KEY_INVALID", "ACCESS_TOKEN_TYPE_UNSUPPORTED", "UNAUTHENTICATED"]):
-                    break
-                continue
-            except Exception as e:
-                last_err = e
-                continue
+                    parts = [
+                        {"inline_data": {"mime_type": clean_mime, "data": audio_b64}},
+                        {"text": transcribe_prompt}
+                    ]
+                    payload = {
+                        "contents": [{"parts": parts}],
+                        "generationConfig": {"temperature": 0.0}
+                    }
+
+                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{g_model}:generateContent?key={key}"
+                    req = urllib.request.Request(
+                        url,
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers={"Content-Type": "application/json"}
+                    )
+                    with urllib.request.urlopen(req, timeout=60) as resp:
+                        data = json.loads(resp.read().decode("utf-8"))
+                    text_chunks = []
+                    for cand in data.get("candidates", [])[:1]:
+                        for part in (cand.get("content") or {}).get("parts", []):
+                            chunk = part.get("text") or (part.get("audioTranscription") or {}).get("text") or ""
+                            if chunk:
+                                text_chunks.append(chunk)
+                    _verified_gemini_key = key
+                    um = data.get("usageMetadata") or {}
+                    record_gemini_usage(
+                        g_model,
+                        int(um.get("promptTokenCount", 0) or 0),
+                        int(um.get("candidatesTokenCount", 0) or 0),
+                        feature_override="audio_transcription",
+                    )
+                    return " ".join(text_chunks).strip()
+                except urllib.error.HTTPError as e:
+                    err_body = ""
+                    try:
+                        err_body = e.read().decode("utf-8", errors="ignore")
+                    except Exception:
+                        pass
+                    print(f"[Gemini Transcribe] {g_model} HTTP {e.code} (attempt {attempt + 1})")
+                    last_err = RuntimeError(f"Gemini HTTP {e.code}: {err_body or e.reason}")
+                    if e.code in (429, 500, 502, 503, 504):
+                        saw_transient = True
+                    if e.code in (401, 403) or any(tok in err_body for tok in ["API key not valid", "API_KEY_INVALID", "ACCESS_TOKEN_TYPE_UNSUPPORTED", "UNAUTHENTICATED"]):
+                        break
+                    continue
+                except Exception as e:
+                    print(f"[Gemini Transcribe] {g_model} error: {e}")
+                    last_err = e
+                    continue
+        if not saw_transient or attempt == 1:
+            break
+        time.sleep(2.0)
     if last_err:
         raise last_err
     return ""
