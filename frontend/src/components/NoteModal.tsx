@@ -2133,7 +2133,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
 
       {/* Airy 3-Pane Google Workspace Layout */}
       <div className="flex-1 flex min-h-0 overflow-hidden w-full max-w-[1600px] mx-auto p-2.5 sm:p-4 lg:p-6 gap-4 lg:gap-6">
-        {/* LEFT PANE: Źródła dla AI + Dane protokołu */}
+        {/* LEFT PANE: Załączniki (+ Dane protokołu tylko dla przeglądów) + Pośrednictwo Nieruchomości na dole */}
         <aside className="hidden lg:flex flex-col w-[300px] xl:w-[310px] shrink-0 rounded-[24px] border border-ws-outline-variant/65 dark:border-neutral-800 bg-ws-surface-lowest dark:bg-[#1B1D22] overflow-hidden">
           <NoteSourcesPanel
             noteSources={noteSources}
@@ -2161,6 +2161,49 @@ export const NoteModal: React.FC<NoteModalProps> = ({
             activeHeadingId={activeHeadingId}
             onSelectHeading={scrollToHeading}
             checklistStats={checklistStats}
+            isInspectionMode={isInspectionNoteMode}
+            footerSlot={
+              <section className="p-4 rounded-2xl bg-ws-surface-low dark:bg-neutral-900/60 border border-ws-outline-variant/70 dark:border-neutral-800 space-y-2.5">
+                <div className="flex items-center gap-2">
+                  <Building2 className="w-4 h-4 text-slate-700 dark:text-slate-300 shrink-0" />
+                  <span className="text-xs font-semibold text-ws-on-surface dark:text-neutral-100">
+                    {isSyncedToAgentOS
+                      ? "Połączono z AgentOS"
+                      : isRealEstate
+                        ? "Nieruchomość — gotowa do eksportu"
+                        : "Pośrednictwo Nieruchomości"}
+                  </span>
+                </div>
+                <p className="text-xs text-ws-on-surface-variant dark:text-neutral-400 leading-relaxed">
+                  {isSyncedToAgentOS
+                    ? "Transkrypcja, wideo i zdjęcia znajdują się już w kartotece AgentOS."
+                    : "Wyślij całą notatkę wraz z mediami jako nową nieruchomość w AgentOS."}
+                </p>
+                {isSyncedToAgentOS ? (
+                  <a
+                    href={resolveAgentOSPropertyUrl(
+                      note.agentos_property_id,
+                      note.agentos_property_url
+                    )}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full bg-slate-900 dark:bg-white hover:opacity-90 text-white dark:text-slate-900 text-xs font-medium transition-opacity"
+                  >
+                    <span>Kontynuuj w AgentOS</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setIsAgentOSModalOpen(true)}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full bg-ws-surface-lowest dark:bg-neutral-900 border border-ws-outline-variant dark:border-neutral-700 hover:border-slate-900 dark:hover:border-white text-ws-on-surface dark:text-neutral-200 text-xs font-medium transition-colors cursor-pointer"
+                  >
+                    <Building2 className="w-3.5 h-3.5" />
+                    <span>{isRealEstate ? "Zatwierdź i wyślij" : "Wyślij do AgentOS"}</span>
+                  </button>
+                )}
+              </section>
+            }
           />
         </aside>
 
@@ -2926,6 +2969,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                   onGenerateProtocol={handleGenerateProtocol}
                   defaultPropertyTitle={note.title || ""}
                   notePhotos={extractedImages}
+                  isInspectionMode={isInspectionNoteMode}
                 />
               </div>
             )}
@@ -3309,48 +3353,6 @@ export const NoteModal: React.FC<NoteModalProps> = ({
               Zadaj pytanie o treść tej notatki, poproś o podsumowanie lub wyciągnięcie wniosków...
             </p>
           </button>
-
-          {/* 4. AgentOS Real Estate Integration Card */}
-          <section className="p-4 rounded-2xl bg-ws-surface-low dark:bg-neutral-900/60 border border-ws-outline-variant/70 dark:border-neutral-800 space-y-2.5">
-            <div className="flex items-center gap-2">
-              <Building2 className="w-4 h-4 text-ws-primary shrink-0" />
-              <span className="text-xs font-semibold text-ws-on-surface dark:text-neutral-100">
-                {isSyncedToAgentOS
-                  ? "Połączono z AgentOS"
-                  : isRealEstate
-                    ? "Nieruchomość — gotowa do eksportu"
-                    : "Pośrednictwo Nieruchomości"}
-              </span>
-            </div>
-            <p className="text-xs text-ws-on-surface-variant dark:text-neutral-400 leading-relaxed">
-              {isSyncedToAgentOS
-                ? "Transkrypcja, wideo i zdjęcia znajdują się już w kartotece AgentOS."
-                : "Wyślij całą notatkę wraz z mediami jako nową nieruchomość w AgentOS."}
-            </p>
-            {isSyncedToAgentOS ? (
-              <a
-                href={resolveAgentOSPropertyUrl(
-                  note.agentos_property_id,
-                  note.agentos_property_url
-                )}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full bg-ws-primary hover:bg-[#004A9F] text-white text-xs font-medium transition-colors"
-              >
-                <span>Kontynuuj w AgentOS</span>
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setIsAgentOSModalOpen(true)}
-                className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full bg-ws-surface-lowest dark:bg-neutral-900 border border-ws-outline-variant dark:border-neutral-700 hover:border-ws-primary hover:text-ws-primary text-ws-on-surface dark:text-neutral-200 text-xs font-medium transition-colors cursor-pointer"
-              >
-                <Building2 className="w-3.5 h-3.5" />
-                <span>{isRealEstate ? "Zatwierdź i wyślij" : "Wyślij do AgentOS"}</span>
-              </button>
-            )}
-          </section>
 
           {/* 5. Quick Events Preview */}
           {activeEvents.length > 0 && (

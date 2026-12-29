@@ -91,6 +91,10 @@ interface NoteSourcesPanelProps {
   activeHeadingId?: string | null;
   onSelectHeading?: (id: string) => void;
   checklistStats?: { done: number; total: number };
+  /** False dla zwykłych notatek / notatek głosowych (ukrywa generator protokołów budowlanych) */
+  isInspectionMode?: boolean;
+  /** Opcjonalna karta przypięta na samym dole lewej kolumny (np. Pośrednictwo Nieruchomości) */
+  footerSlot?: React.ReactNode;
 }
 
 interface SavedProtocolProfile {
@@ -181,6 +185,8 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
   activeHeadingId,
   onSelectHeading,
   checklistStats,
+  isInspectionMode = true,
+  footerSlot,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const coverPhotoInputRef = useRef<HTMLInputElement>(null);
@@ -602,18 +608,18 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
 
   return (
     <div className="flex flex-col h-full text-ws-on-surface dark:text-neutral-100 font-body">
-      <div className="flex-1 overflow-y-auto p-5 space-y-6">
-        {/* SECTION 1: SOURCES FOR AI */}
+      <div className="flex-1 overflow-y-auto p-5 flex flex-col gap-6">
+        {/* SECTION 1: SOURCES / ATTACHMENTS */}
         <section className="space-y-3.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <FolderOpen className="w-[18px] h-[18px] text-ws-primary" />
               <h2 className="font-headline text-base font-semibold text-ws-on-surface dark:text-neutral-100">
-                Źródła dla AI
+                {isInspectionMode ? "Źródła dla AI" : "Załączniki"}
               </h2>
             </div>
             <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-ws-surface-container dark:bg-neutral-800 text-ws-on-surface-variant dark:text-neutral-300 text-xs font-medium tabular-nums">
-              {totalSelectedSources} aktyw.
+              {isInspectionMode ? `${totalSelectedSources} aktyw.` : `${noteSources.length}`}
             </span>
           </div>
 
@@ -649,10 +655,12 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
               <div className="flex flex-col items-center gap-1">
                 <Upload className="w-5 h-5 text-ws-primary" />
                 <span className="text-sm font-medium text-ws-on-surface dark:text-neutral-100">
-                  Dodaj pliki źródłowe
+                  {isInspectionMode ? "Dodaj pliki źródłowe" : "Dodaj załączniki"}
                 </span>
                 <p className="text-xs text-ws-on-surface-variant dark:text-neutral-400 leading-tight">
-                  PDF, zdjęcia, DOCX, XLSX (Excel), wzory
+                  {isInspectionMode
+                    ? "PDF, zdjęcia, DOCX, XLSX (Excel), wzory"
+                    : "PDF, zdjęcia, DOCX, XLSX (Excel)"}
                 </p>
               </div>
             )}
@@ -670,16 +678,18 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
             <span>Importuj z Dysku / Docs Google</span>
           </button>
 
-          {/* Toggle: upload as reusable global template */}
-          <label className="flex items-start gap-2 text-xs text-ws-on-surface-variant dark:text-neutral-400 cursor-pointer select-none pt-0.5">
-            <input
-              type="checkbox"
-              checked={uploadAsGlobalTemplate}
-              onChange={(e) => setUploadAsGlobalTemplate(e.target.checked)}
-              className="mt-0.5 rounded border-ws-outline-variant dark:border-neutral-600 accent-ws-primary w-3.5 h-3.5 cursor-pointer"
-            />
-            <span>Zapisz jako wspólny wzór ({protocolMeta.shortLabel})</span>
-          </label>
+          {/* Toggle: upload as reusable global template (only for inspection protocols) */}
+          {isInspectionMode && (
+            <label className="flex items-start gap-2 text-xs text-ws-on-surface-variant dark:text-neutral-400 cursor-pointer select-none pt-0.5">
+              <input
+                type="checkbox"
+                checked={uploadAsGlobalTemplate}
+                onChange={(e) => setUploadAsGlobalTemplate(e.target.checked)}
+                className="mt-0.5 rounded border-ws-outline-variant dark:border-neutral-600 accent-ws-primary w-3.5 h-3.5 cursor-pointer"
+              />
+              <span>Zapisz jako wspólny wzór ({protocolMeta.shortLabel})</span>
+            </label>
+          )}
 
           {uploadError && (
             <div className="p-3 rounded-2xl bg-ws-error-container dark:bg-rose-950/30 border border-ws-error/25 dark:border-rose-800 text-xs text-ws-on-error-container dark:text-rose-300 flex items-start gap-1.5">
@@ -691,20 +701,22 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
           {isLoadingSources ? (
             <div className="flex items-center gap-2 text-xs text-ws-on-surface-variant py-2">
               <Loader2 className="w-3.5 h-3.5 animate-spin text-ws-primary" />
-              <span>Wczytywanie źródeł...</span>
+              <span>{isInspectionMode ? "Wczytywanie źródeł..." : "Wczytywanie załączników..."}</span>
             </div>
           ) : (
             <div className="space-y-3">
               {noteSources.length > 0 && (
                 <div className="space-y-1.5">
                   <div className="text-[11px] font-medium text-ws-on-surface-variant px-0.5">
-                    Pliki tego przeglądu ({noteSources.length})
+                    {isInspectionMode
+                      ? `Pliki tego przeglądu (${noteSources.length})`
+                      : `Pliki tej notatki (${noteSources.length})`}
                   </div>
                   <div className="space-y-1.5">{noteSources.map(renderSourceRow)}</div>
                 </div>
               )}
 
-              {globalTemplates.length > 0 && (
+              {isInspectionMode && globalTemplates.length > 0 && (
                 <div className="space-y-1.5">
                   <div className="text-[11px] font-semibold text-ws-primary dark:text-blue-300 px-0.5 flex items-center gap-1">
                     <Bookmark className="w-3 h-3 fill-current" />
@@ -714,17 +726,19 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
                 </div>
               )}
 
-              {noteSources.length === 0 && globalTemplates.length === 0 && (
+              {noteSources.length === 0 && (!isInspectionMode || globalTemplates.length === 0) && (
                 <p className="text-xs text-ws-on-surface-variant/85 dark:text-neutral-500 leading-relaxed px-0.5">
-                  Wrzuć poprzednie protokoły, projekty PDF, zdjęcia miernika/obiektu albo własny
-                  wzór dokumentu — AI użyje ich w wybranym protokole.
+                  {isInspectionMode
+                    ? "Wrzuć poprzednie protokoły, projekty PDF, zdjęcia miernika/obiektu albo własny wzór dokumentu — AI użyje ich w wybranym protokole."
+                    : "Dodaj pliki PDF, zdjęcia, dokumenty DOCX lub arkusze XLSX powiązane z tą notatką."}
                 </p>
               )}
             </div>
           )}
         </section>
 
-        {/* SECTION 2: FINAL DOCUMENT GENERATOR (5 STATUTORY PROTOCOLS) */}
+        {/* SECTION 2: FINAL DOCUMENT GENERATOR (5 STATUTORY PROTOCOLS — ONLY FOR INSPECTION NOTES) */}
+        {isInspectionMode && (
         <section className="pt-5 border-t border-ws-outline-variant/60 dark:border-neutral-800 space-y-3.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -1060,6 +1074,7 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
             </button>
           </div>
         </section>
+        )}
 
         {/* SECTION 3: COLLAPSIBLE TABLE OF CONTENTS */}
         {headings.length >= 2 && onSelectHeading && (
@@ -1117,6 +1132,13 @@ export const NoteSourcesPanel: React.FC<NoteSourcesPanelProps> = ({
                 }}
               />
             </div>
+          </div>
+        )}
+
+        {/* Optional footer slot pinned to the bottom of the left column */}
+        {footerSlot && (
+          <div className="mt-auto pt-4 border-t border-ws-outline-variant/60 dark:border-neutral-800">
+            {footerSlot}
           </div>
         )}
       </div>
