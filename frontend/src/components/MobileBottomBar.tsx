@@ -1,59 +1,109 @@
 import React from "react";
-import { CheckSquare, Edit3, Mic, Image as ImageIcon } from "lucide-react";
+import {
+  CheckSquare,
+  ClipboardPlus,
+  Edit3,
+  Image as ImageIcon,
+  Mic,
+  PenLine,
+  Video,
+} from "lucide-react";
+
+export type MobileComposeAction =
+  | "text"
+  | "list"
+  | "drawing"
+  | "image"
+  | "inspection"
+  | "live_video";
 
 interface MobileBottomBarProps {
-  onNewNote: () => void;
-  onNewList?: () => void;
-  onNewAudio?: () => void;
-  onNewImage?: () => void;
+  onCompose: (action: MobileComposeAction) => void;
+  onNewAudio: () => void;
 }
 
 export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
-  onNewNote,
-  onNewList,
+  onCompose,
   onNewAudio,
-  onNewImage,
 }) => {
+  const iconBtnCls =
+    "w-10 h-10 inline-flex items-center justify-center text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-neutral-800 active:scale-95 rounded-full transition-all cursor-pointer";
+
   return (
-    <div className="fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-[#1B1D22]/95 backdrop-blur-md border-t border-slate-200 dark:border-neutral-800 min-h-[3.5rem] pb-[env(safe-area-inset-bottom)] flex items-center justify-between px-4 md:hidden shadow-[0_-2px_10px_rgba(0,0,0,0.06)]">
-      {/* Quick Tool Icons */}
-      <div className="flex items-center space-x-3 text-slate-700 dark:text-slate-300">
+    <div className="fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-[#1B1D22]/95 backdrop-blur-md border-t border-slate-200 dark:border-neutral-800 min-h-[3.75rem] pb-[env(safe-area-inset-bottom)] flex items-center justify-between gap-2 px-3 md:hidden shadow-[0_-2px_10px_rgba(0,0,0,0.06)]">
+      {/* Pełny zestaw narzędzi szybkiego tworzenia notatek (przeniesiony z górnego paska) */}
+      <div className="flex-1 flex items-center justify-between max-w-[285px]">
         <button
           type="button"
-          onClick={onNewNote}
-          className="w-11 h-11 inline-flex items-center justify-center hover:bg-slate-100 dark:hover:bg-neutral-800 rounded-full transition-colors cursor-pointer"
+          onClick={() => onCompose("text")}
+          className={iconBtnCls}
+          aria-label="Nowa notatka tekstowa"
           title="Nowa notatka tekstowa"
         >
-          <Edit3 className="w-5 h-5" />
+          <Edit3 className="w-[19px] h-[19px]" strokeWidth={1.75} />
         </button>
+
         <button
           type="button"
-          onClick={onNewList || onNewNote}
-          className="w-11 h-11 inline-flex items-center justify-center hover:bg-slate-100 dark:hover:bg-neutral-800 rounded-full transition-colors cursor-pointer"
+          onClick={() => onCompose("list")}
+          className={iconBtnCls}
+          aria-label="Nowa lista zadań"
           title="Nowa lista zadań"
         >
-          <CheckSquare className="w-5 h-5" />
+          <CheckSquare className="w-[19px] h-[19px]" strokeWidth={1.75} />
         </button>
+
         <button
           type="button"
-          onClick={onNewImage || onNewNote}
-          className="w-11 h-11 inline-flex items-center justify-center hover:bg-slate-100 dark:hover:bg-neutral-800 rounded-full transition-colors cursor-pointer"
-          title="Dodaj zdjęcie"
+          onClick={() => onCompose("drawing")}
+          className={iconBtnCls}
+          aria-label="Nowy szkic odręczny"
+          title="Nowy szkic odręczny"
         >
-          <ImageIcon className="w-5 h-5" />
+          <PenLine className="w-[19px] h-[19px]" strokeWidth={1.75} />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onCompose("image")}
+          className={iconBtnCls}
+          aria-label="Nowa notatka ze zdjęciem"
+          title="Nowa notatka ze zdjęciem"
+        >
+          <ImageIcon className="w-[19px] h-[19px]" strokeWidth={1.75} />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onCompose("inspection")}
+          className={iconBtnCls}
+          aria-label="Własna notatka z przeglądu budowlanego"
+          title="Przegląd budowlany (własna notatka)"
+        >
+          <ClipboardPlus className="w-[19px] h-[19px]" strokeWidth={1.75} />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onCompose("live_video")}
+          className={iconBtnCls}
+          aria-label="Gemini Live — Inspekcja Wideo"
+          title="Gemini Live • Inspekcja Wideo"
+        >
+          <Video className="w-[19px] h-[19px]" strokeWidth={1.75} />
         </button>
       </div>
 
-      {/* Primary Floating Action Button (FAB) - Microphone Voice/Video Note */}
-      <div className="relative">
+      {/* Primary Floating Action Button (FAB) - Szybka notatka głosowa */}
+      <div className="relative shrink-0 w-14 h-10">
         <button
           type="button"
-          onClick={onNewAudio || onNewNote}
-          className="absolute right-0 bottom-[-6px] w-14 h-14 bg-slate-900 dark:bg-white text-white dark:text-slate-900 rounded-full shadow-xl border-2 border-white dark:border-neutral-900 flex items-center justify-center hover:scale-105 active:scale-95 transition-transform cursor-pointer"
-          aria-label="Nagranie głosowe lub wideo"
-          title="Nagranie głosowe lub wideo"
+          onClick={onNewAudio}
+          className="absolute right-0 -top-4 w-14 h-14 bg-slate-900 dark:bg-white text-white dark:text-slate-900 rounded-full shadow-xl border-2 border-white dark:border-neutral-900 flex items-center justify-center hover:scale-105 active:scale-95 transition-transform cursor-pointer"
+          aria-label="Szybka notatka głosowa"
+          title="Szybka notatka głosowa"
         >
-          <Mic className="w-6 h-6" />
+          <Mic className="w-6 h-6" strokeWidth={1.75} />
         </button>
       </div>
     </div>

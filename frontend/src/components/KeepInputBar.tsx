@@ -107,6 +107,64 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
     };
   }, [imagePreviewUrl]);
 
+  // Obsługa kliknięć ikon w dolnej stopce mobilnej (MobileBottomBar)
+  useEffect(() => {
+    const runMobileAction = (action: string) => {
+      if (action === "text") {
+        setInputMode("text");
+        setIsExpanded(true);
+        window.setTimeout(() => {
+          containerRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+          const firstInput = containerRef.current?.querySelector<HTMLElement>("textarea, input[type='text']");
+          firstInput?.focus();
+        }, 50);
+      } else if (action === "list") {
+        setInputMode("list");
+        setIsExpanded(true);
+        window.setTimeout(() => {
+          containerRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+          const firstInput = containerRef.current?.querySelector<HTMLElement>("input[type='text']");
+          firstInput?.focus();
+        }, 50);
+      } else if (action === "drawing") {
+        setInputMode("drawing");
+        setIsExpanded(true);
+        window.setTimeout(() => {
+          containerRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+        }, 50);
+      } else if (action === "image") {
+        fileInputRef.current?.click();
+      } else if (action === "inspection") {
+        setIsManualInspectionOpen(true);
+      } else if (action === "live_video") {
+        setIsLiveInspectorOpen(true);
+      }
+    };
+
+    const handleComposeEvent = (event: Event) => {
+      const custom = event as CustomEvent<{ action?: string }>;
+      const action = custom.detail?.action;
+      if (!action) return;
+      event.preventDefault();
+      runMobileAction(action);
+    };
+
+    window.addEventListener("keepgoals:mobile-compose", handleComposeEvent);
+
+    // Jeśli użytkownik kliknął ikonę ze stopki na innej podstronie i został przekierowany na Dashboard
+    try {
+      const pending = sessionStorage.getItem("keepgoals_pending_mobile_compose");
+      if (pending) {
+        sessionStorage.removeItem("keepgoals_pending_mobile_compose");
+        runMobileAction(pending);
+      }
+    } catch {}
+
+    return () => {
+      window.removeEventListener("keepgoals:mobile-compose", handleComposeEvent);
+    };
+  }, []);
+
   // Handle click outside to auto-save or close
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -618,13 +676,7 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
   };
 
   return (
-    <div
-      id="keep-input-bar"
-      ref={containerRef}
-      className={`w-full max-w-2xl mx-auto bg-ws-surface-lowest dark:bg-[#1B1D22] border border-ws-outline-variant dark:border-neutral-800 transition-all duration-200 overflow-hidden mb-7 focus-within:border-ws-primary focus-within:ring-1 focus-within:ring-ws-primary ${
-        isExpanded ? "rounded-[24px] shadow-md" : "rounded-full shadow-xs"
-      }`}
-    >
+    <>
       <input
         type="file"
         ref={fileInputRef}
@@ -632,6 +684,16 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
         accept="image/*"
         className="hidden"
       />
+
+      <div
+        id="keep-input-bar"
+        ref={containerRef}
+        className={`w-full max-w-2xl mx-auto bg-ws-surface-lowest dark:bg-[#1B1D22] border border-ws-outline-variant dark:border-neutral-800 transition-all duration-200 overflow-hidden focus-within:border-ws-primary focus-within:ring-1 focus-within:ring-ws-primary ${
+          isExpanded
+            ? "block mb-5 md:mb-7 rounded-[24px] shadow-md"
+            : "hidden md:block mb-7 rounded-full shadow-xs"
+        }`}
+      >
 
       {/* COLLAPSED STATE */}
       {!isExpanded && (
@@ -1125,6 +1187,8 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
         </div>
       )}
 
+      </div>
+
       {/* Dedykowany tryb inspekcji na żywo Gemini Live */}
       {isLiveInspectorOpen && (
         <Suspense fallback={null}>
@@ -1159,6 +1223,6 @@ export const KeepInputBar: React.FC<KeepInputBarProps> = ({ onSuccess, projectId
           }}
         />
       )}
-    </div>
+    </>
   );
 };

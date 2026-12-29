@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { Sidebar } from '../components/Sidebar';
 import { MobileTopBar } from '../components/MobileTopBar';
-import { MobileBottomBar } from '../components/MobileBottomBar';
+import { MobileBottomBar, type MobileComposeAction } from '../components/MobileBottomBar';
 import { MediaRecorderBase } from '../components/MediaRecorderBase';
 import { MobileQuickVoiceCapture } from '../components/MobileQuickVoiceCapture';
 import { TimezoneModal } from '../components/TimezoneModal';
@@ -157,11 +157,19 @@ export const MainLayout: React.FC = () => {
 
         {/* Mobile Bottom Navigation Bar */}
         <MobileBottomBar
-          onNewNote={() => {
-            const inputEl = document.getElementById("keep-input-bar");
-            if (inputEl) {
-              inputEl.scrollIntoView({ behavior: "smooth" });
-              inputEl.focus();
+          onCompose={(action: MobileComposeAction) => {
+            // Synchroniczne zdarzenie pozwala otworzyć natywny wybór zdjęcia na iOS w ramach tego samego kliknięcia
+            const ev = new CustomEvent<{ action: MobileComposeAction }>(
+              "keepgoals:mobile-compose",
+              { detail: { action }, cancelable: true }
+            );
+            window.dispatchEvent(ev);
+            if (!ev.defaultPrevented) {
+              // Użytkownik był na innej podstronie (np. Projekty/Cele) — przejdź na Dashboard i otwórz akcję
+              try {
+                sessionStorage.setItem("keepgoals_pending_mobile_compose", action);
+              } catch {}
+              navigate("/");
             }
           }}
           onNewAudio={() => setIsQuickVoiceOpen(true)}
