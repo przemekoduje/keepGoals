@@ -3424,49 +3424,61 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                 </button>
               </div>
               <div className="space-y-1.5">
-                {activeEvents.slice(0, 3).map((ev, i) => {
-                  let formattedTime = ev.date_start || "";
-                  if (ev.date_start) {
-                    try {
-                      const dStart = new Date(ev.date_start);
-                      if (!Number.isNaN(dStart.getTime())) {
-                        formattedTime = dStart.toLocaleString("pl-PL", {
-                          dateStyle: "short",
-                          timeStyle: "short",
-                        });
-                        if (ev.date_end) {
-                          const dEnd = new Date(ev.date_end);
-                          if (!Number.isNaN(dEnd.getTime())) {
-                            formattedTime +=
-                              " – " +
-                              dEnd.toLocaleString("pl-PL", {
-                                timeStyle: "short",
-                              });
+                {(note.events || [])
+                  .map((ev, origIdx) => ({ ev, origIdx }))
+                  .filter(({ origIdx }) => !dismissedEvents.includes(origIdx))
+                  .slice(0, 3)
+                  .map(({ ev, origIdx }) => {
+                    let formattedTime = ev.date_start || "";
+                    if (ev.date_start) {
+                      try {
+                        const dStart = new Date(ev.date_start);
+                        if (!Number.isNaN(dStart.getTime())) {
+                          formattedTime = dStart.toLocaleString("pl-PL", {
+                            dateStyle: "short",
+                            timeStyle: "short",
+                          });
+                          if (ev.date_end) {
+                            const dEnd = new Date(ev.date_end);
+                            if (!Number.isNaN(dEnd.getTime())) {
+                              formattedTime +=
+                                " – " +
+                                dEnd.toLocaleString("pl-PL", {
+                                  timeStyle: "short",
+                                });
+                            }
                           }
                         }
+                      } catch {
+                        formattedTime = ev.date_start;
                       }
-                    } catch {
-                      formattedTime = ev.date_start;
                     }
-                  }
-                  return (
-                    <button
-                      key={i}
-                      type="button"
-                      onClick={() => setActiveTab("events")}
-                      className="w-full text-left p-3 rounded-2xl bg-ws-surface-low dark:bg-neutral-900/60 border border-ws-outline-variant/70 dark:border-neutral-800 hover:border-slate-400 dark:hover:border-neutral-600 transition-colors text-xs cursor-pointer"
-                    >
-                      <div className="font-medium text-ws-on-surface dark:text-neutral-100 truncate">
-                        {ev.title}
-                      </div>
-                      {formattedTime && (
-                        <div className="text-[11px] text-ws-on-surface-variant dark:text-neutral-400 mt-0.5 tabular-nums">
-                          {formattedTime}
-                        </div>
-                      )}
-                    </button>
-                  );
-                })}
+                    return (
+                      <EventCalendarReminderButton
+                        key={origIdx}
+                        event={ev}
+                        onSaveEvent={(updated) => handleSaveNoteEvent(origIdx, updated)}
+                        triggerClassName="w-full text-left p-3 rounded-2xl bg-ws-surface-low dark:bg-neutral-900/60 border border-ws-outline-variant/70 dark:border-neutral-800 hover:border-slate-500 dark:hover:border-neutral-500 transition-colors text-xs cursor-pointer block"
+                        customTrigger={
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-medium text-ws-on-surface dark:text-neutral-100 truncate">
+                                {ev.title}
+                              </div>
+                              {formattedTime && (
+                                <div className="text-[11px] text-ws-on-surface-variant dark:text-neutral-400 mt-0.5 tabular-nums">
+                                  {formattedTime}
+                                </div>
+                              )}
+                            </div>
+                            <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 shrink-0 pt-0.5">
+                              Edytuj
+                            </span>
+                          </div>
+                        }
+                      />
+                    );
+                  })}
               </div>
             </section>
           )}

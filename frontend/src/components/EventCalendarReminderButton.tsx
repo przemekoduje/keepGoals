@@ -8,6 +8,7 @@ import {
   Check,
   Clock,
   ExternalLink,
+  PenTool,
   Trash2,
   X,
 } from "lucide-react";
@@ -30,6 +31,9 @@ interface EventCalendarReminderButtonProps {
   compact?: boolean;
   /** Opcjonalny zapis ręcznie poprawionego terminu z powrotem do notatki w Firestore */
   onSaveEvent?: (updated: CalendarEventLike) => Promise<void> | void;
+  /** Opcjonalny własny wygląd przycisku otwierającego edycję (np. cały kafelek z datą w prawej kolumnie) */
+  customTrigger?: React.ReactNode;
+  triggerClassName?: string;
 }
 
 function toDatetimeLocalValue(iso?: string): string {
@@ -54,6 +58,8 @@ export const EventCalendarReminderButton: React.FC<EventCalendarReminderButtonPr
   event,
   compact = false,
   onSaveEvent,
+  customTrigger,
+  triggerClassName,
 }) => {
   const originalEventKey = useMemo(() => buildEventKey(event), [event.title, event.date_start]);
   const [isOpen, setIsOpen] = useState(false);
@@ -63,6 +69,7 @@ export const EventCalendarReminderButton: React.FC<EventCalendarReminderButtonPr
     getReminderForEvent(event)
   );
   const [editedTitle, setEditedTitle] = useState<string>(event.title || "");
+  const [editedDescription, setEditedDescription] = useState<string>(event.description || "");
   const [editedStartLocal, setEditedStartLocal] = useState<string>(() =>
     toDatetimeLocalValue(getReminderForEvent(event)?.eventStartIso || event.date_start)
   );
@@ -78,10 +85,11 @@ export const EventCalendarReminderButton: React.FC<EventCalendarReminderButtonPr
     const origDur = computeInitialDurationMinutes(event);
     return (
       (editedTitle.trim() || "") !== (event.title || "").trim() ||
+      (editedDescription.trim() || "") !== (event.description || "").trim() ||
       editedStartLocal !== origStart ||
       durationMinutes !== origDur
     );
-  }, [editedTitle, editedStartLocal, durationMinutes, event]);
+  }, [editedTitle, editedDescription, editedStartLocal, durationMinutes, event]);
 
   const handleSaveEventToNote = async () => {
     if (!onSaveEvent || !editedStartLocal) return;
@@ -109,12 +117,13 @@ export const EventCalendarReminderButton: React.FC<EventCalendarReminderButtonPr
         setEditedTitle(event.title || "");
         setEditedStartLocal(toDatetimeLocalValue(event.date_start));
       }
+      setEditedDescription(event.description || "");
       setDurationMinutes(computeInitialDurationMinutes(event));
     };
     sync();
     window.addEventListener(REMINDERS_UPDATED_EVENT, sync);
     return () => window.removeEventListener(REMINDERS_UPDATED_EVENT, sync);
-  }, [event.title, event.date_start, event.date_end]);
+  }, [event.title, event.date_start, event.date_end, event.description]);
 
   const effectiveMinutes =
     customMinutes.trim() !== "" && !Number.isNaN(Number(customMinutes))
@@ -128,6 +137,7 @@ export const EventCalendarReminderButton: React.FC<EventCalendarReminderButtonPr
       return {
         ...event,
         title: editedTitle.trim() || event.title || "Wydarzenie KeepGoals",
+        description: editedDescription.trim(),
         date_start: parsedStart.toISOString(),
         date_end: endDate.toISOString(),
       };
@@ -135,8 +145,9 @@ export const EventCalendarReminderButton: React.FC<EventCalendarReminderButtonPr
     return {
       ...event,
       title: editedTitle.trim() || event.title || "Wydarzenie KeepGoals",
+      description: editedDescription.trim(),
     };
-  }, [event, editedTitle, editedStartLocal, durationMinutes]);
+  }, [event, editedTitle, editedDescription, editedStartLocal, durationMinutes]);
 
   const isSelectedDateInPast = useMemo(() => {
     if (!effectiveEvent.date_start) return false;
@@ -202,26 +213,34 @@ export const EventCalendarReminderButton: React.FC<EventCalendarReminderButtonPr
           setIsOpen(true);
         }}
         className={
-          compact
+          triggerClassName
+            ? triggerClassName
+            : compact
             ? "inline-flex items-center gap-1 text-xs font-semibold bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 px-2.5 py-1 rounded-lg transition-colors whitespace-nowrap ml-2 cursor-pointer"
             : "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-white hover:opacity-90 text-white dark:text-slate-900 text-xs font-semibold transition-opacity cursor-pointer whitespace-nowrap"
         }
-        title="Dodaj do kalendarza lub ustaw komunikat na telefonie"
+        title="Edytuj termin, dodaj do kalendarza lub ustaw komunikat na telefonie"
       >
-        {activeReminder ? (
-          <BellRing className="w-3.5 h-3.5 shrink-0" />
+        {customTrigger ? (
+          customTrigger
         ) : (
-          <CalendarDays className="w-3.5 h-3.5 shrink-0" />
+          <>
+            {activeReminder ? (
+              <BellRing className="w-3.5 h-3.5 shrink-0" />
+            ) : (
+              <PenTool className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span>
+              {compact
+                ? activeReminder
+                  ? `Alert ${formatLeadTime(activeReminder.leadMinutes)}`
+                  : "Edytuj / Dodaj"
+                : activeReminder
+                ? `Edytuj • Alert (${formatLeadTime(activeReminder.leadMinutes)})`
+                : "Edytuj / Komunikat"}
+            </span>
+          </>
         )}
-        <span>
-          {compact
-            ? activeReminder
-              ? `Alert ${formatLeadTime(activeReminder.leadMinutes)}`
-              : "Dodaj"
-            : activeReminder
-            ? `Kalendarz • Alert (${formatLeadTime(activeReminder.leadMinutes)})`
-            : "Kalendarz / Komunikat"}
-        </span>
       </button>
 
       {isOpen &&
@@ -305,6 +324,19 @@ export const EventCalendarReminderButton: React.FC<EventCalendarReminderButtonPr
                   </div>
                 </div>
 
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                    Opis / notatka do terminu (opcjonalnie)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={editedDescription}
+                    onChange={(e) => setEditedDescription(e.target.value)}
+                    placeholder="Dodatkowe szczegóły spotkania lub lokalizacja..."
+                    className="w-full bg-white dark:bg-[#1B1D22] border border-slate-200 dark:border-neutral-700 rounded-xl px-3 py-2 text-xs font-medium text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-slate-900 dark:focus:ring-white resize-none"
+                  />
+                </div>
+
                 {isSelectedDateInPast && (
                   <div className="flex items-start gap-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 px-2.5 py-2 text-[11px] text-amber-800 dark:text-amber-200">
                     <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
@@ -312,15 +344,21 @@ export const EventCalendarReminderButton: React.FC<EventCalendarReminderButtonPr
                   </div>
                 )}
 
-                {onSaveEvent && isEventModified && (
+                {onSaveEvent && (
                   <button
                     type="button"
                     onClick={handleSaveEventToNote}
-                    disabled={savingEventOnly || !editedStartLocal}
-                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-50"
+                    disabled={savingEventOnly || !editedStartLocal || !isEventModified}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-40"
                   >
                     <Check className="w-3.5 h-3.5" />
-                    <span>{savingEventOnly ? "Zapisywanie..." : "Zapisz zmieniony termin w notatce"}</span>
+                    <span>
+                      {savingEventOnly
+                        ? "Zapisywanie..."
+                        : isEventModified
+                        ? "Zapisz zmieniony termin w notatce"
+                        : "Zmień datę lub tytuł powyżej, aby zapisać"}
+                    </span>
                   </button>
                 )}
               </div>
