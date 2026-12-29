@@ -160,7 +160,7 @@ export async function createNote(noteData: { title?: string; content: string; no
   return response.json();
 }
 
-export async function updateNote(noteId: string, noteData: { title?: string; content?: string; note_type?: string; is_pinned?: boolean; project_id?: string | null; project_ids?: string[]; assigned_user_ids?: string[]; is_real_estate?: boolean; color?: string | null; is_archived?: boolean; reminder_at?: string | null }): Promise<Note> {
+export async function updateNote(noteId: string, noteData: { title?: string; content?: string; note_type?: string; is_pinned?: boolean; project_id?: string | null; project_ids?: string[]; assigned_user_ids?: string[]; is_real_estate?: boolean; color?: string | null; is_archived?: boolean; reminder_at?: string | null; events?: NoteEvent[] }): Promise<Note> {
   const headers = await getAuthHeaders();
   const response = await fetch(`${API_URL}/api/v1/notes/${noteId}`, {
     method: "PUT",
@@ -2243,6 +2243,7 @@ export interface VoiceSupplementAnalysisResponse {
   merged_markdown: string;
   sketch_url?: string | null;
   suggested_assignees: string[];
+  replace_events?: boolean;
   events: NoteEvent[];
   integrity: VoiceSupplementIntegrityReport;
 }
@@ -2258,6 +2259,7 @@ export interface VoiceSupplementApplyPayload {
   sketch_url?: string | null;
   sketch_scene?: EditableDiagramScene | null;
   events?: NoteEvent[];
+  replace_events?: boolean;
   suggested_assignees?: string[];
   explicit_consent: boolean;
   allow_modifications_consent?: boolean;

@@ -143,6 +143,7 @@ class NoteUpdate(BaseModel):
     color: Optional[str] = Field(default=None, description="Opcjonalna zmiana koloru kafelki notatki")
     is_archived: Optional[bool] = Field(default=None, description="Opcjonalna zmiana stanu archiwizacji notatki")
     reminder_at: Optional[str] = Field(default=None, description="Opcjonalna zmiana daty przypomnienia (ISO lub pusty string aby usunąć)")
+    events: Optional[List[NoteEvent]] = Field(default=None, description="Opcjonalna ręczna aktualizacja listy wykrytych wydarzeń/terminów")
 
 class NoteOrderUpdate(BaseModel):
     id: str

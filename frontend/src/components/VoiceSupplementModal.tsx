@@ -392,6 +392,7 @@ export const VoiceSupplementModal: React.FC<VoiceSupplementModalProps> = ({
             ? (aiDiagramRef.current?.getScene() ?? aiDiagramScene)
             : null,
         events: analysis.events,
+        replace_events: Boolean(analysis.replace_events),
         suggested_assignees: analysis.suggested_assignees,
         explicit_consent: mode === "merge" ? mergeConsent : true,
         allow_modifications_consent:

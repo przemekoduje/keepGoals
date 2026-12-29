@@ -1333,23 +1333,32 @@ ABSOLUTNIE NAJWAŻNIEJSZA ZASADA (ZERO UTRATY DANYCH):
 - Istniejąca notatka jest NIENARUSZALNA. NIE WOLNO Ci usuwać, skracać, przeformułowywać ani zmieniać stanu checkboxów (`- [ ]` / `- [x]`) w żadnym istniejącym zdaniu ani punkcie!
 - ZAKAZ EMOJI: NIE używaj żadnych emoji ani piktogramów Unicode w żadnym polu odpowiedzi.
 
-Twoim zadaniem jest zwrócić DWA warianty uzupełnienia w jednym czystym obiekcie JSON:
-1. `append_markdown`: Zwięzła, czysta sekcja Markdown zawierająca WYŁĄCZNIE nowe informacje, ustalenia i nowe zadania (`- [ ] ...`) z subnotatki głosowej (bez powtarzania treści, która już istnieje w oryginalnej notatce).
+Twoim zadaniem jest zwrócić DWA warianty uzupełnienia oraz ZAKTUALIZOWANĄ listę terminów w jednym czystym obiekcie JSON:
+1. `append_markdown`: Zwięzła, czysta sekcja Markdown zawierająca WYŁĄCZNIE nowe informacje, ustalenia, aktualizacje terminów i nowe zadania (`- [ ] ...`) z subnotatki głosowej (bez powtarzania treści, która już istnieje w oryginalnej notatce).
 2. `merged_markdown`: Pełna treść notatki, w której KAŻDA istniejąca linia z oryginału pozostaje skopiowana SŁOWO W SŁOWO (100% bez modyfikacji, z identycznym formatowaniem i identycznym stanem `[ ]`/`[x]`), a nowe punkty z subnotatki zostały wyłącznie DOPISANE w najbardziej pasujących sekcjach (lub w nowej podsekcji na końcu, jeśli temat jest nowy).
+3. AKTUALIZACJA TERMINÓW (`replace_events` + `events`) — KRYTYCZNE:
+   - Otrzymujesz również `[OBECNIE ZAPISANE TERMINY / WYDARZENIA W NOTATCE]`.
+   - Rozpoznaj NOWE nagranie ŁĄCZNIE z aktualnym stanem notatki i dotychczasowymi terminami!
+   - Jeśli subnotatka ZMIENIA datę, godzinę lub szczegóły istniejącego wydarzenia (np. wcześniej „Wizyta w serwisie Toyota” była na 9:00, a teraz dograno, że jest przełożona na 11:30 lub na inny dzień), ustaw `"replace_events": true` i w `"events"` zwróć PEŁNĄ, ZAKTUALIZOWANĄ listę wszystkich terminów notatki: z ZAKTUALIZOWANYM wpisem Toyota (nowa godzina/data, BEZ starego dubla 9:00!) oraz wszystkimi pozostałymi niezmienionymi dotychczasowymi terminami.
+   - Jeśli subnotatka ODWOŁUJE jakieś istniejące wydarzenie, ustaw `"replace_events": true` i pomiń odwołane wydarzenie na liście `"events"`.
+   - Jeśli subnotatka tylko DODAJE nowy termin (bez zmiany istniejących), ustaw `"replace_events": false` i zwróć w `"events"` wyłącznie nowe wydarzenie(a).
+   - Jeśli subnotatka nie wspomina o żadnych terminach ani zmianach w terminach, ustaw `"replace_events": false` i `"events": []`.
+   - Zawsze korzystaj z tabeli najbliższych dni tygodnia z kontekstu (nie zgaduj dnia tygodnia!).
 
 Zwróć odpowiedź WYŁĄCZNIE jako czysty obiekt JSON (bez ```json):
 {
   "subnote_title": "Krótki, konkretny tytuł uzupełnienia (max 6 słów)",
-  "summary": "1-2 zdania podsumowujące, co dokładnie dodano do notatki",
+  "summary": "1-2 zdania podsumowujące, co dokładnie dodano lub zaktualizowano w notatce",
   "append_markdown": "[Czysta treść uzupełnienia w Markdown, w tym nowe zadania jako - [ ] ...]",
   "merged_markdown": "[Pełna oryginalna notatka 1:1 bez jakichkolwiek zmian + dopisane nowe wpisy w pasujących miejscach]",
   "suggested_assignees": ["Imię lub email jeśli padło w subnotatce"],
+  "replace_events": false,
   "events": [
     {
-      "title": "Tytuł nowego wydarzenia (jeśli wspomniano datę/termin)",
-      "date_start": "ISO-8601",
-      "date_end": "ISO-8601",
-      "description": "Krótki opis"
+      "title": "Tytuł wydarzenia (zaktualizowanego lub nowego)",
+      "date_start": "ISO-8601 ze strefą czasową",
+      "date_end": "ISO-8601 ze strefą czasową",
+      "description": "Krótki opis (np. zaktualizowano godzinę z 9:00 na 11:30)"
     }
   ]
 }
@@ -1366,6 +1375,7 @@ def analyze_voice_supplement(
     sketch_mime: str = "image/png",
     user_timezone: str = "Europe/Warsaw",
     team_members: list = None,
+    existing_events: list = None,
 ) -> dict:
     """
     Transkrybuje nagranie głosowe (i/lub dodatkowy tekst oraz szkic odręczny) i analizuje je przez Gemini
@@ -1418,6 +1428,7 @@ def analyze_voice_supplement(
             "append_markdown": fallback_append,
             "merged_markdown": fallback_merged,
             "suggested_assignees": [],
+            "replace_events": False,
             "events": [],
             "integrity": verify_original_preserved(existing_content, fallback_merged),
         }
@@ -1432,8 +1443,23 @@ def analyze_voice_supplement(
             "Jeśli padają ich imiona, zwróć ich dokładny adres w suggested_assignees.\n"
         )
 
+    existing_events_block = "(brak zapisanych terminów)"
+    if isinstance(existing_events, list) and existing_events:
+        ev_lines = []
+        for idx_ev, ev in enumerate(existing_events):
+            if isinstance(ev, dict):
+                ev_lines.append(
+                    f"[{idx_ev}] title=\"{ev.get('title') or ''}\" | "
+                    f"date_start=\"{ev.get('date_start') or ''}\" | "
+                    f"date_end=\"{ev.get('date_end') or ''}\" | "
+                    f"description=\"{ev.get('description') or ''}\""
+                )
+        if ev_lines:
+            existing_events_block = "\n".join(ev_lines)
+
     user_text_message = (
         f"[TYTUŁ ISTNIEJĄCEJ NOTATKI]: {existing_title or '(brak tytułu)'}\n\n"
+        f"[OBECNIE ZAPISANE TERMINY / WYDARZENIA W NOTATCE]:\n{existing_events_block}\n\n"
         f"[ISTNIEJĄCA TREŚĆ NOTATKI — NIENARUSZALNA, SKOPIUJ 1:1 W merged_markdown]:\n"
         f"<<<ORIGINAL_START>>>\n{existing_content or ''}\n<<<ORIGINAL_END>>>\n\n"
         f"{combined_input}"
@@ -1480,6 +1506,7 @@ def analyze_voice_supplement(
         "append_markdown": append_md,
         "merged_markdown": merged_md,
         "suggested_assignees": parsed.get("suggested_assignees") if isinstance(parsed.get("suggested_assignees"), list) else [],
+        "replace_events": bool(parsed.get("replace_events")),
         "events": _normalize_extracted_events(
             parsed.get("events") if isinstance(parsed.get("events"), list) else [],
             user_timezone=user_timezone,

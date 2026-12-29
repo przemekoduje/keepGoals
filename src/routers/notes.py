@@ -1535,6 +1535,7 @@ class VoiceSupplementApplyRequest(BaseModel):
     sketch_url: Optional[str] = Field(default=None, description="Opcjonalny URL zapisanego szkicu odręcznego")
     sketch_scene: Optional[dict] = Field(default=None, description="Opcjonalna scena wektorowa szkicu do późniejszej ręcznej edycji")
     events: List[dict] = Field(default=[])
+    replace_events: bool = Field(default=False, description="Jeśli True, `events` zawiera pełną zaktualizowaną listę terminów notatki (po zmianie godzin/dat lub odwołaniu)")
     suggested_assignees: List[str] = Field(default=[])
     explicit_consent: bool = Field(default=False, description="Wymagana jawna zgoda użytkownika przy trybie 'merge'")
     allow_modifications_consent: bool = Field(default=False, description="Dodatkowa zgoda, jeśli walidator wykrył modyfikację starych linii")
@@ -1905,6 +1906,7 @@ async def analyze_note_voice_supplement(
             sketch_mime=sketch_mime,
             user_timezone=user_tz,
             team_members=team_members,
+            existing_events=note.get("events") or [],
         )
         result["sketch_url"] = sketch_url
         return result
@@ -2032,15 +2034,21 @@ def apply_note_voice_supplement(
     else:
         merged_transcript = existing_transcript or None
 
-    # 3. Dopisz nowe wydarzenia i sugerowane osoby bez usuwania istniejących
-    existing_events = list(note.get("events") or [])
-    existing_event_keys = {(e.get("title"), e.get("date_start")) for e in existing_events if isinstance(e, dict)}
-    for ev in req.events or []:
-        if isinstance(ev, dict) and ev.get("title") and ev.get("date_start"):
-            key = (ev.get("title"), ev.get("date_start"))
-            if key not in existing_event_keys:
-                existing_events.append(ev)
-                existing_event_keys.add(key)
+    # 3. Zaktualizuj listę wydarzeń (pełna aktualizacja gdy subnotatka zmieniła/odwołała terminy, albo dopisanie nowych)
+    if req.replace_events:
+        existing_events = [
+            ev for ev in (req.events or [])
+            if isinstance(ev, dict) and ev.get("title") and ev.get("date_start")
+        ]
+    else:
+        existing_events = list(note.get("events") or [])
+        existing_event_keys = {(e.get("title"), e.get("date_start")) for e in existing_events if isinstance(e, dict)}
+        for ev in req.events or []:
+            if isinstance(ev, dict) and ev.get("title") and ev.get("date_start"):
+                key = (ev.get("title"), ev.get("date_start"))
+                if key not in existing_event_keys:
+                    existing_events.append(ev)
+                    existing_event_keys.add(key)
 
     existing_assignees = list(note.get("suggested_assignees") or [])
     for person in req.suggested_assignees or []:

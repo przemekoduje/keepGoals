@@ -28,6 +28,8 @@ import {
 interface EventCalendarReminderButtonProps {
   event: CalendarEventLike;
   compact?: boolean;
+  /** Opcjonalny zapis ręcznie poprawionego terminu z powrotem do notatki w Firestore */
+  onSaveEvent?: (updated: CalendarEventLike) => Promise<void> | void;
 }
 
 function toDatetimeLocalValue(iso?: string): string {
@@ -51,6 +53,7 @@ function computeInitialDurationMinutes(event: CalendarEventLike): number {
 export const EventCalendarReminderButton: React.FC<EventCalendarReminderButtonProps> = ({
   event,
   compact = false,
+  onSaveEvent,
 }) => {
   const originalEventKey = useMemo(() => buildEventKey(event), [event.title, event.date_start]);
   const [isOpen, setIsOpen] = useState(false);
@@ -68,6 +71,31 @@ export const EventCalendarReminderButton: React.FC<EventCalendarReminderButtonPr
   );
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [savingEventOnly, setSavingEventOnly] = useState(false);
+
+  const isEventModified = useMemo(() => {
+    const origStart = toDatetimeLocalValue(event.date_start);
+    const origDur = computeInitialDurationMinutes(event);
+    return (
+      (editedTitle.trim() || "") !== (event.title || "").trim() ||
+      editedStartLocal !== origStart ||
+      durationMinutes !== origDur
+    );
+  }, [editedTitle, editedStartLocal, durationMinutes, event]);
+
+  const handleSaveEventToNote = async () => {
+    if (!onSaveEvent || !editedStartLocal) return;
+    setSavingEventOnly(true);
+    setStatusMessage(null);
+    try {
+      await onSaveEvent(effectiveEvent);
+      setStatusMessage("Zapisano poprawiony termin w notatce.");
+    } catch (err: any) {
+      setStatusMessage(err?.message || "Nie udało się zapisać zmiany terminu.");
+    } finally {
+      setSavingEventOnly(false);
+    }
+  };
 
   useEffect(() => {
     const sync = () => {
@@ -120,6 +148,9 @@ export const EventCalendarReminderButton: React.FC<EventCalendarReminderButtonPr
     setSaving(true);
     setStatusMessage(null);
     try {
+      if (onSaveEvent && isEventModified && editedStartLocal) {
+        await onSaveEvent(effectiveEvent);
+      }
       const { reminder, permission } = await schedulePwaReminder(
         effectiveEvent,
         effectiveMinutes,
@@ -279,6 +310,18 @@ export const EventCalendarReminderButton: React.FC<EventCalendarReminderButtonPr
                     <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                     <span>Wybrany termin jest w przeszłości — popraw datę powyżej przed zapisaniem komunikatu.</span>
                   </div>
+                )}
+
+                {onSaveEvent && isEventModified && (
+                  <button
+                    type="button"
+                    onClick={handleSaveEventToNote}
+                    disabled={savingEventOnly || !editedStartLocal}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-50"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>{savingEventOnly ? "Zapisywanie..." : "Zapisz zmieniony termin w notatce"}</span>
+                  </button>
                 )}
               </div>
 

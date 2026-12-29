@@ -85,6 +85,7 @@ import {
   sendNoteEmail,
   fetchNoteSources,
   uploadNoteSourceFile,
+  updateNote,
   updateNoteSourceFile,
   compileNoteSourceBlueprint,
   deleteNoteSourceFile,
@@ -916,6 +917,36 @@ export const NoteModal: React.FC<NoteModalProps> = ({
 
   const activeEvents = (note.events || []).filter((_, i) => !dismissedEvents.includes(i));
 
+  const handleSaveNoteEvent = async (
+    eventIndex: number,
+    updatedEvent: { title: string; date_start?: string; date_end?: string; description?: string }
+  ) => {
+    const currentList = [...(note.events || [])];
+    if (eventIndex < 0 || eventIndex >= currentList.length) return;
+    currentList[eventIndex] = {
+      ...currentList[eventIndex],
+      title: updatedEvent.title || currentList[eventIndex].title,
+      date_start: updatedEvent.date_start || currentList[eventIndex].date_start,
+      date_end: updatedEvent.date_end || currentList[eventIndex].date_end,
+      description: updatedEvent.description ?? currentList[eventIndex].description,
+    };
+    const saved = await updateNote(note.id, { events: currentList });
+    onNoteUpdated?.(saved);
+  };
+
+  const handleDeleteNoteEvent = async (eventIndex: number) => {
+    const currentList = [...(note.events || [])];
+    if (eventIndex < 0 || eventIndex >= currentList.length) return;
+    const nextList = currentList.filter((_, i) => i !== eventIndex);
+    try {
+      const saved = await updateNote(note.id, { events: nextList });
+      setDismissedEvents([]);
+      onNoteUpdated?.(saved);
+    } catch {
+      setDismissedEvents((prev) => [...prev, eventIndex]);
+    }
+  };
+
   const menuRef = useRef<HTMLDivElement>(null);
   const projectMenuRef = useRef<HTMLDivElement>(null);
   const centerScrollRef = useRef<HTMLDivElement>(null);
@@ -1671,17 +1702,20 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                           </div>
                           <button
                             type="button"
-                            onClick={() => setDismissedEvents((prev) => [...prev, idx])}
+                            onClick={() => void handleDeleteNoteEvent(idx)}
                             className="p-1.5 rounded-full text-ws-on-surface-variant/70 hover:text-ws-on-surface cursor-pointer shrink-0"
-                            aria-label="Ukryj termin"
-                            title="Ukryj termin"
+                            aria-label="Usuń termin"
+                            title="Usuń termin"
                           >
                             <X className="w-3.5 h-3.5 stroke-[1.75]" />
                           </button>
                         </div>
 
                         <div className="flex items-center">
-                          <EventCalendarReminderButton event={event} />
+                          <EventCalendarReminderButton
+                            event={event}
+                            onSaveEvent={(updated) => handleSaveNoteEvent(idx, updated)}
+                          />
                         </div>
                       </div>
                     );
@@ -3037,12 +3071,15 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                         )}
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
-                        <EventCalendarReminderButton event={event} />
+                        <EventCalendarReminderButton
+                          event={event}
+                          onSaveEvent={(updated) => handleSaveNoteEvent(idx, updated)}
+                        />
                         <button
                           type="button"
-                          onClick={() => setDismissedEvents((prev) => [...prev, idx])}
+                          onClick={() => void handleDeleteNoteEvent(idx)}
                           className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
-                          title="Ukryj"
+                          title="Usuń termin"
                         >
                           <X className="w-4 h-4" />
                         </button>

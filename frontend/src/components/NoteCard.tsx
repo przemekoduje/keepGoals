@@ -860,7 +860,23 @@ export const NoteCard: React.FC<NoteCardProps> = ({
                         <CalendarDays className="w-4 h-4 flex-shrink-0 text-[#143109] dark:text-[#AAAE7F]" />
                         <span className="line-clamp-1">{event.title}</span>
                       </div>
-                      <EventCalendarReminderButton event={event} compact />
+                      <EventCalendarReminderButton
+                        event={event}
+                        compact
+                        onSaveEvent={async (updated) => {
+                          const currentList = [...(note.events || [])];
+                          if (idx < 0 || idx >= currentList.length) return;
+                          currentList[idx] = {
+                            ...currentList[idx],
+                            title: updated.title || currentList[idx].title,
+                            date_start: updated.date_start || currentList[idx].date_start,
+                            date_end: updated.date_end || currentList[idx].date_end,
+                            description: updated.description ?? currentList[idx].description,
+                          };
+                          const saved = await updateNote(note.id, { events: currentList });
+                          onNoteUpdated?.(saved);
+                        }}
+                      />
                     </div>
                     {displayTime && (
                       <div className="text-xs text-[#143109]/80 dark:text-[#AAAE7F] pl-5 font-medium">
