@@ -76,6 +76,8 @@ class NoteSubnote(BaseModel):
     content: str = Field(default="", description="Treść Markdown subnotatki")
     summary: Optional[str] = Field(default="", description="Krótkie podsumowanie AI")
     raw_transcript: Optional[str] = Field(default=None, description="Surowa transkrypcja nagrania")
+    audio_url: Optional[str] = Field(default=None, description="URL zapisanego nagrania audio subnotatki")
+    audio_type: Optional[str] = Field(default=None, description="Typ MIME nagrania audio subnotatki")
     sketch_url: Optional[str] = Field(default=None, description="URL zapisanego szkicu")
     sketch_scene: Optional[dict] = Field(default=None, description="Zapisana edytowalna scena wektorowa szkicu (800x440)")
     created_at: str = Field(default="", description="Data utworzenia (ISO lub czytelny format)")

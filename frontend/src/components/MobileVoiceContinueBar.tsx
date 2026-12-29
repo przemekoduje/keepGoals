@@ -95,6 +95,8 @@ export const MobileVoiceContinueBar: React.FC<MobileVoiceContinueBarProps> = ({
         summary: analysis.summary,
         append_markdown: analysis.append_markdown,
         raw_transcript: analysis.raw_transcript,
+        audio_url: analysis.audio_url ?? null,
+        audio_type: analysis.audio_type ?? null,
         sketch_url: null,
         events: analysis.events,
         replace_events: Boolean(analysis.replace_events),

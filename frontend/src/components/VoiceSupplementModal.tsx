@@ -386,6 +386,8 @@ export const VoiceSupplementModal: React.FC<VoiceSupplementModalProps> = ({
         append_markdown: editedAppendMd.trim() || analysis.append_markdown,
         merged_markdown: mode === "merge" ? analysis.merged_markdown : undefined,
         raw_transcript: analysis.raw_transcript,
+        audio_url: analysis.audio_url ?? null,
+        audio_type: analysis.audio_type ?? null,
         sketch_url: analysis.sketch_url ?? null,
         sketch_scene:
           sketchSubView === "ai" && aiDiagramScene

@@ -498,6 +498,13 @@ def collect_note_allowed_urls(db, uid: str, note: Dict[str, Any], note_id: str) 
         if u:
             allowed.add(u)
 
+    for sub in note.get("subnotes") or []:
+        if isinstance(sub, dict):
+            for field in ("audio_url", "sketch_url"):
+                u = (sub.get(field) or "").strip()
+                if u:
+                    allowed.add(u)
+
     if db:
         try:
             note_ref = db.collection("users").document(uid).collection("notes").document(note_id)

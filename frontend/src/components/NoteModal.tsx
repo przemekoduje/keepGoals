@@ -3390,6 +3390,87 @@ export const NoteModal: React.FC<NoteModalProps> = ({
             </div>
           )}
 
+          {/* 1b. Dograne subnotatki głosowe (odtwarzacz + skrót w prawej kolumnie) */}
+          {(() => {
+            const voiceSubnotes = (note.subnotes || []).filter(
+              (s) =>
+                s.kind === "voice" ||
+                s.kind === "voice_sketch" ||
+                Boolean(s.audio_url) ||
+                Boolean(s.raw_transcript)
+            );
+            if (voiceSubnotes.length === 0) return null;
+            return (
+              <section className="space-y-2.5 pt-2 border-t border-ws-outline-variant/50 dark:border-neutral-800">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-ws-on-surface-variant dark:text-neutral-400 uppercase tracking-wider">
+                    <Mic className="w-3.5 h-3.5 text-slate-700 dark:text-slate-300" />
+                    <span>Dograne subnotatki ({voiceSubnotes.length})</span>
+                  </span>
+                </div>
+                <div className="space-y-2">
+                  {voiceSubnotes.map((sub, idx) => (
+                    <div
+                      key={sub.id || idx}
+                      className="p-3 rounded-2xl bg-ws-surface-low dark:bg-neutral-900/60 border border-ws-outline-variant/70 dark:border-neutral-800 space-y-2"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-ws-on-surface dark:text-neutral-100 truncate">
+                            {stripDecorativeEmojis(sub.title || `Subnotatka ${idx + 1}`)}
+                          </div>
+                          {sub.created_at && (
+                            <div className="text-[11px] text-ws-on-surface-variant dark:text-neutral-400 mt-0.5">
+                              {sub.created_at}
+                            </div>
+                          )}
+                        </div>
+                        {sub.audio_url && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void downloadNoteMediaFile(
+                                note.id,
+                                sub.audio_url!,
+                                `${sub.title || `subnotatka_${idx + 1}`}.webm`
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-white dark:bg-neutral-800 border border-slate-200 dark:border-neutral-700 hover:bg-slate-100 dark:hover:bg-neutral-700 text-[11px] font-medium text-slate-700 dark:text-slate-200 transition-colors cursor-pointer shrink-0"
+                            title="Pobierz nagranie subnotatki"
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>Pobierz</span>
+                          </button>
+                        )}
+                      </div>
+                      {sub.summary && (
+                        <p className="text-[11px] text-ws-on-surface-variant dark:text-neutral-400 leading-relaxed line-clamp-2">
+                          {stripDecorativeEmojis(sub.summary)}
+                        </p>
+                      )}
+                      {sub.audio_url ? (
+                        <audio
+                          controls
+                          preload="metadata"
+                          src={sub.audio_url}
+                          className="w-full h-9"
+                        />
+                      ) : sub.raw_transcript ? (
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab("transcript")}
+                          className="text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:underline cursor-pointer"
+                        >
+                          Zobacz transkrypcję →
+                        </button>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              </section>
+            );
+          })()}
+
           {/* 3. Ask AI Trigger Card */}
           <button
             type="button"

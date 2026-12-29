@@ -16,6 +16,8 @@ export interface NoteSubnote {
   content: string;
   summary?: string;
   raw_transcript?: string | null;
+  audio_url?: string | null;
+  audio_type?: string | null;
   sketch_url?: string | null;
   sketch_scene?: EditableDiagramScene | null;
   created_at: string;
@@ -2241,6 +2243,8 @@ export interface VoiceSupplementAnalysisResponse {
   summary: string;
   append_markdown: string;
   merged_markdown: string;
+  audio_url?: string | null;
+  audio_type?: string | null;
   sketch_url?: string | null;
   suggested_assignees: string[];
   replace_events?: boolean;
@@ -2256,6 +2260,8 @@ export interface VoiceSupplementApplyPayload {
   append_markdown: string;
   merged_markdown?: string;
   raw_transcript?: string;
+  audio_url?: string | null;
+  audio_type?: string | null;
   sketch_url?: string | null;
   sketch_scene?: EditableDiagramScene | null;
   events?: NoteEvent[];

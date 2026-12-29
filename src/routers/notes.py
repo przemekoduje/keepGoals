@@ -1532,6 +1532,8 @@ class VoiceSupplementApplyRequest(BaseModel):
     append_markdown: str = Field(default="")
     merged_markdown: Optional[str] = Field(default=None)
     raw_transcript: Optional[str] = Field(default="")
+    audio_url: Optional[str] = Field(default=None, description="Opcjonalny URL zapisanego nagrania audio subnotatki")
+    audio_type: Optional[str] = Field(default=None, description="Opcjonalny typ MIME nagrania audio subnotatki")
     sketch_url: Optional[str] = Field(default=None, description="Opcjonalny URL zapisanego szkicu odręcznego")
     sketch_scene: Optional[dict] = Field(default=None, description="Opcjonalna scena wektorowa szkicu do późniejszej ręcznej edycji")
     events: List[dict] = Field(default=[])
@@ -1846,11 +1848,34 @@ async def analyze_note_voice_supplement(
 
     file_bytes = None
     mime_type = None
+    audio_url = None
+    audio_type = None
     if file is not None:
         file_bytes = await file.read()
         if file_bytes:
             enforce_media_limits(db, user, file_bytes, "audio")
             mime_type = file.content_type or "audio/webm"
+            clean_audio_mime = mime_type.split(";")[0].strip() or "audio/webm"
+            ext = (
+                "mp4" if "mp4" in clean_audio_mime or "m4a" in clean_audio_mime
+                else "mp3" if "mpeg" in clean_audio_mime or "mp3" in clean_audio_mime
+                else "ogg" if "ogg" in clean_audio_mime
+                else "webm"
+            )
+            audio_filename = f"subnote_{note_id}_{uuid.uuid4().hex[:8]}.{ext}"
+            local_audio_path, local_audio_url = save_media_file_local(file_bytes, audio_filename)
+            cloud_audio_url, resolved_audio_mime = await run_in_threadpool(
+                upload_media_to_cloud_sync, local_audio_path, audio_filename, clean_audio_mime
+            )
+            audio_type = resolved_audio_mime or clean_audio_mime
+            audio_url = (
+                cloud_audio_url
+                or (
+                    f"data:{audio_type};base64,{base64.b64encode(file_bytes).decode('utf-8')}"
+                    if len(file_bytes) <= 720 * 1024
+                    else local_audio_url
+                )
+            )
 
     sketch_bytes = None
     sketch_mime = "image/png"
@@ -1909,6 +1934,8 @@ async def analyze_note_voice_supplement(
             existing_events=note.get("events") or [],
         )
         result["sketch_url"] = sketch_url
+        result["audio_url"] = audio_url
+        result["audio_type"] = audio_type
         return result
     except ValueError as ve:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail={"message": str(ve)})
@@ -1959,6 +1986,8 @@ def apply_note_voice_supplement(
     now_utc = datetime.now(timezone.utc)
     now_local_str = datetime.now().strftime("%d.%m.%Y %H:%M")
     clean_sketch_url = (req.sketch_url or "").strip() or None
+    clean_audio_url = (req.audio_url or "").strip() or None
+    clean_audio_type = (req.audio_type or "").strip() or None
     clean_title = strip_decorative_emojis(req.subnote_title or "").strip() or "Uzupełnienie głosowe"
     sketch_alt = clean_title or f"Szkic ({now_local_str})"
     existing_subnotes = list(note.get("subnotes") or [])
@@ -1976,6 +2005,8 @@ def apply_note_voice_supplement(
             "content": clean_append,
             "summary": strip_decorative_emojis(req.summary or "").strip(),
             "raw_transcript": (req.raw_transcript or "").strip() or None,
+            "audio_url": clean_audio_url,
+            "audio_type": clean_audio_type,
             "sketch_url": clean_sketch_url,
             "sketch_scene": req.sketch_scene if isinstance(req.sketch_scene, dict) else None,
             "created_at": now_local_str,
@@ -2004,14 +2035,16 @@ def apply_note_voice_supplement(
                 },
             )
         final_content = proposed_merged
-        if clean_sketch_url:
+        if clean_sketch_url or clean_audio_url:
             existing_subnotes.append({
                 "id": f"sub_{uuid.uuid4().hex[:10]}",
-                "kind": "sketch",
+                "kind": "voice_sketch" if (clean_sketch_url and clean_audio_url) else ("voice" if clean_audio_url else "sketch"),
                 "title": clean_title,
                 "content": "",
                 "summary": strip_decorative_emojis(req.summary or "").strip(),
-                "raw_transcript": None,
+                "raw_transcript": (req.raw_transcript or "").strip() or None,
+                "audio_url": clean_audio_url,
+                "audio_type": clean_audio_type,
                 "sketch_url": clean_sketch_url,
                 "sketch_scene": req.sketch_scene if isinstance(req.sketch_scene, dict) else None,
                 "created_at": now_local_str,
