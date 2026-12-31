@@ -11,6 +11,7 @@ import { resolveAgentOSPropertyUrl, updateNote, uploadNotePhotos } from "../serv
 import type { Note, Project } from "../services/api";
 import { useAuth } from "../context/AuthContext";
 import { useUserProfiles } from "../contexts/UserProfilesContext";
+import { getNoteBadge } from "../utils/noteBadge";
 
 interface NoteCardColorOption {
   id: string;
@@ -191,87 +192,7 @@ export const NoteCard: React.FC<NoteCardProps> = ({
     return isVideo ? 1 : 0;
   })();
 
-  const cardBadge = (() => {
-    const titleLower = (note.title || "").toLowerCase();
-    const insp = (note.inspection_type || "").toLowerCase();
-    if (
-      insp.includes("apartment_handover") ||
-      titleLower.includes("odbiór mieszkania") ||
-      titleLower.includes("przegląd techniczny mieszkania")
-    ) {
-      return {
-        label: "Odbiór mieszkania",
-        cls: "bg-ws-primary-container dark:bg-[#005BBF]/30 text-ws-on-primary-container dark:text-blue-200",
-        isAi: false,
-      };
-    }
-    if (insp.includes("five_year") || titleLower.includes("5-letni")) {
-      return {
-        label: "5-letni przegląd",
-        cls: "bg-ws-secondary-container dark:bg-indigo-950/60 text-ws-on-secondary-container dark:text-indigo-200",
-        isAi: false,
-      };
-    }
-    if (insp.includes("annual") || titleLower.includes("roczny przegląd")) {
-      return {
-        label: "Roczny przegląd",
-        cls: "bg-ws-primary-container dark:bg-[#005BBF]/25 text-ws-on-primary-container dark:text-blue-200",
-        isAi: false,
-      };
-    }
-    if (insp.includes("gas") || titleLower.includes("gazow")) {
-      return {
-        label: "Przegląd gazowy",
-        cls: "bg-ws-warning-container dark:bg-amber-950/50 text-ws-on-warning-container dark:text-amber-200",
-        isAi: false,
-      };
-    }
-    if (insp.includes("chimney") || titleLower.includes("kominiar")) {
-      return {
-        label: "Kominiarski",
-        cls: "bg-ws-surface-container dark:bg-neutral-800 text-ws-on-surface-variant dark:text-neutral-200",
-        isAi: false,
-      };
-    }
-    if (insp.includes("electrical") || titleLower.includes("elektryczn")) {
-      return {
-        label: "Elektryczny",
-        cls: "bg-ws-warning-container dark:bg-amber-950/50 text-ws-on-warning-container dark:text-amber-200",
-        isAi: false,
-      };
-    }
-    if (note.note_type === "technical_inspection" || titleLower.includes("protokół")) {
-      return {
-        label: "Protokół AI",
-        cls: "bg-ws-success-container dark:bg-emerald-950/50 text-ws-on-success-container dark:text-emerald-200",
-        isAi: true,
-      };
-    }
-    if (isVideo) {
-      return {
-        label: "Notatka wideo",
-        cls: "bg-ws-surface-container dark:bg-neutral-800 text-ws-on-surface-variant dark:text-neutral-300",
-        isAi: false,
-      };
-    }
-    if (isAudio) {
-      return {
-        label: "Notatka audio",
-        cls: "bg-ws-surface-container dark:bg-neutral-800 text-ws-on-surface-variant dark:text-neutral-300",
-        isAi: false,
-      };
-    }
-    const customLabel =
-      note.note_type &&
-      !["generic", "daily_morning", "daily_evening", "quick_voice"].includes(note.note_type)
-        ? note.note_type
-        : "Notatka";
-    return {
-      label: customLabel,
-      cls: "bg-ws-surface-container dark:bg-neutral-800 text-ws-on-surface-variant dark:text-neutral-300",
-      isAi: false,
-    };
-  })();
+  const cardBadge = getNoteBadge(note);
 
   const formattedShortDate = (() => {
     if (!note.created_at) return "";
@@ -1201,12 +1122,7 @@ export const NoteCard: React.FC<NoteCardProps> = ({
                   type="button"
                   onClick={() => {
                     setActivePopup(null);
-                    const currentLabel =
-                      note.note_type === "daily_morning" ||
-                      note.note_type === "generic" ||
-                      note.note_type === "quick_voice"
-                        ? "Szybka Notatka"
-                        : note.note_type;
+                    const currentLabel = cardBadge.label;
                     const newLabel = window.prompt("Podaj nową etykietę:", currentLabel);
                     if (newLabel !== null && newLabel.trim() !== "") {
                       onUpdateLabel?.(note.id, newLabel.trim());
