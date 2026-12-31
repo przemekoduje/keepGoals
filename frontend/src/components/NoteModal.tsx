@@ -82,6 +82,7 @@ import { getNoteBadge } from "../utils/noteBadge";
 import { MobileVoiceContinueBar } from "./MobileVoiceContinueBar";
 import {
   fetchNoteById,
+  fetchPublicNote,
   resolveAgentOSPropertyUrl,
   sendNoteEmail,
   fetchNoteSources,
@@ -136,6 +137,8 @@ interface NoteModalProps {
   onHandoffSuccess?: () => void;
   onReanalyze?: (noteId: string) => void;
   onNoteUpdated?: (updatedNote: Note) => void;
+  onCompleteDelegation?: (shareToken: string) => Promise<void>;
+  onDelegationViewed?: (shareToken: string) => void;
   projects?: Project[];
 }
 
@@ -199,11 +202,18 @@ export const NoteModal: React.FC<NoteModalProps> = ({
   onHandoffSuccess,
   onReanalyze,
   onNoteUpdated,
+  onCompleteDelegation,
+  onDelegationViewed,
   projects = [],
 }) => {
   const { user } = useAuth();
   const isMobileOrPwa = useIsMobileOrPwa();
   const [forceFullMobileView, setForceFullMobileView] = useState(false);
+  const receivedDelegation = note.received_delegation;
+  const isReceivedDelegation = Boolean(receivedDelegation?.share_token);
+  const isReceivedDelegationDone = receivedDelegation?.delegation_status === "done";
+  const [isCompletingDelegation, setIsCompletingDelegation] = useState(false);
+  const [showCompleteDelegationConfirm, setShowCompleteDelegationConfirm] = useState(false);
   const noteBadge = getNoteBadge(note);
   const isAudio = Boolean(
     note.note_type === "quick_voice" ||
@@ -238,6 +248,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
   );
 
   useEffect(() => {
+    if (isReceivedDelegation) return;
     if (note.processing_status !== "pending" && !hasLiveDelegations) return;
     let cancelled = false;
     const pollOnce = async () => {
@@ -530,6 +541,35 @@ export const NoteModal: React.FC<NoteModalProps> = ({
   }, [note.id, note.inspection_type]);
 
   useEffect(() => {
+    if (!receivedDelegation?.share_token || receivedDelegation.delegation_status !== "sent") {
+      return;
+    }
+    fetchPublicNote(receivedDelegation.share_token)
+      .then(() => {
+        onDelegationViewed?.(receivedDelegation.share_token);
+      })
+      .catch(() => {});
+  }, [receivedDelegation?.share_token, receivedDelegation?.delegation_status, onDelegationViewed]);
+
+  const handleConfirmCompleteDelegation = async () => {
+    if (!receivedDelegation?.share_token || !onCompleteDelegation) return;
+    setIsCompletingDelegation(true);
+    try {
+      await onCompleteDelegation(receivedDelegation.share_token);
+    } finally {
+      setIsCompletingDelegation(false);
+    }
+  };
+
+  useEffect(() => {
+    if (isReceivedDelegation) {
+      setNoteSources([]);
+      setGlobalTemplates([]);
+      setGeneratedDocs([]);
+      setSelectedDocId(null);
+      setIsLoadingSources(false);
+      return;
+    }
     let cancelled = false;
     setIsLoadingSources(true);
     setUploadError(null);
@@ -550,7 +590,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [note.id]);
+  }, [note.id, isReceivedDelegation]);
 
   const handleUploadSourceFiles = async (
     files: FileList | File[],
@@ -999,7 +1039,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
   }, [generatedDocs]);
 
   const checkNoteDetailsSync = useCallback(async () => {
-    if (isUploadingSource || isGeneratingDoc) return false;
+    if (isReceivedDelegation || isUploadingSource || isGeneratingDoc) return false;
     const [sourcesRes, docsRes] = await Promise.all([
       fetchNoteSources(note.id).catch(() => null),
       fetchGeneratedDocuments(note.id).catch(() => null),
@@ -1295,6 +1335,53 @@ export const NoteModal: React.FC<NoteModalProps> = ({
   // Tytuł + zwięzły tekst / lista wypunktowana + dogrywanie dalszego ciągu.
   // Desktop oraz przeglądy/wideo pozostają w 100% bez zmian!
   // ═══════════════════════════════════════════════════════════════════════════
+  const renderCompleteDelegationConfirmModal = () => {
+    if (!showCompleteDelegationConfirm || !isReceivedDelegation) return null;
+    return (
+      <div
+        className="fixed inset-0 z-[120] bg-slate-950/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 sm:p-4 animate-in fade-in duration-150"
+        onClick={() => setShowCompleteDelegationConfirm(false)}
+      >
+        <div
+          className="w-full max-w-sm rounded-3xl bg-white dark:bg-[#1B1D22] border border-ws-outline-variant/80 dark:border-neutral-800 p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-5 shadow-2xl space-y-4"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="space-y-1.5">
+            <h3 className="font-headline text-base font-semibold text-ws-on-surface dark:text-neutral-100">
+              Potwierdzić wykonanie delegacji?
+            </h3>
+            <p className="text-xs text-ws-on-surface-variant dark:text-neutral-400 leading-relaxed">
+              Status delegacji zmieni się na <strong>Wykonano</strong>, a{" "}
+              <strong>{receivedDelegation?.sender_name || "twórca notatki"}</strong> zobaczy
+              informację, że zadania zostały zrealizowane przez Ciebie.
+            </p>
+          </div>
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setShowCompleteDelegationConfirm(false)}
+              className="px-4 py-2.5 rounded-full text-xs sm:text-sm font-medium text-ws-on-surface-variant hover:bg-ws-surface-container dark:hover:bg-neutral-800 cursor-pointer"
+            >
+              Anuluj
+            </button>
+            <button
+              type="button"
+              disabled={isCompletingDelegation}
+              onClick={() => {
+                setShowCompleteDelegationConfirm(false);
+                void handleConfirmCompleteDelegation();
+              }}
+              className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full bg-ws-on-surface dark:bg-white text-white dark:text-neutral-900 text-xs sm:text-sm font-semibold active:scale-95 transition-transform cursor-pointer disabled:opacity-60"
+            >
+              <Check className="w-4 h-4 stroke-[2]" />
+              <span>Tak, wykonano</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   if (isMobileMinimalVoiceView) {
     const voiceSubnotes = (note.subnotes || []).filter(
       (s) => (s.content && s.content.trim().length > 0) || Boolean(s.sketch_url)
@@ -1347,14 +1434,26 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                 </>
               ) : (
                 <>
-                  <button
-                    type="button"
-                    onClick={() => setIsEditing(true)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-ws-surface-lowest dark:bg-neutral-900 border border-ws-outline-variant/80 dark:border-neutral-700 text-xs font-medium text-ws-on-surface dark:text-neutral-100 cursor-pointer"
-                  >
-                    <Pencil className="w-3.5 h-3.5 stroke-[1.75]" />
-                    <span>Edytuj</span>
-                  </button>
+                  {!isReceivedDelegation ? (
+                    <button
+                      type="button"
+                      onClick={() => setIsEditing(true)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-ws-surface-lowest dark:bg-neutral-900 border border-ws-outline-variant/80 dark:border-neutral-700 text-xs font-medium text-ws-on-surface dark:text-neutral-100 cursor-pointer"
+                    >
+                      <Pencil className="w-3.5 h-3.5 stroke-[1.75]" />
+                      <span>Edytuj</span>
+                    </button>
+                  ) : isReceivedDelegationDone ? (
+                    <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-semibold bg-emerald-50 dark:bg-emerald-950/35 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900/60">
+                      <CheckCircle2 className="w-3.5 h-3.5 stroke-[2]" />
+                      <span>Wykonano</span>
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-semibold bg-amber-50 dark:bg-amber-950/35 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-900/60">
+                      <Clock className="w-3.5 h-3.5 stroke-[1.75]" />
+                      <span>Do zrobienia</span>
+                    </span>
+                  )}
 
                   <div className="relative" ref={menuRef}>
                     <button
@@ -1368,7 +1467,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
 
                     {isMenuOpen && (
                       <div className="absolute right-0 top-full mt-2 w-56 bg-ws-surface-lowest dark:bg-[#22252C] rounded-2xl shadow-lg border border-ws-outline-variant dark:border-neutral-700 overflow-hidden z-40 py-1.5">
-                        {onUpdateTitle && (
+                        {!isReceivedDelegation && onUpdateTitle && (
                           <button
                             type="button"
                             onClick={() => {
@@ -1382,19 +1481,21 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                             <span>Zmień tytuł</span>
                           </button>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setIsMenuOpen(false);
-                            setActiveHandoffDelegation(null);
-                            setHandoffPrefillName("");
-                            setIsHandoffOpen(true);
-                          }}
-                          className="w-full text-left px-4 py-2.5 text-sm text-ws-on-surface dark:text-neutral-200 hover:bg-ws-surface-low dark:hover:bg-neutral-800 flex items-center gap-2.5 cursor-pointer"
-                        >
-                          <Share2 className="w-4 h-4 text-ws-on-surface-variant stroke-[1.75]" />
-                          <span>Przekaż (Delegacja)</span>
-                        </button>
+                        {!isReceivedDelegation && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsMenuOpen(false);
+                              setActiveHandoffDelegation(null);
+                              setHandoffPrefillName("");
+                              setIsHandoffOpen(true);
+                            }}
+                            className="w-full text-left px-4 py-2.5 text-sm text-ws-on-surface dark:text-neutral-200 hover:bg-ws-surface-low dark:hover:bg-neutral-800 flex items-center gap-2.5 cursor-pointer"
+                          >
+                            <Share2 className="w-4 h-4 text-ws-on-surface-variant stroke-[1.75]" />
+                            <span>Przekaż (Delegacja)</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
@@ -1425,19 +1526,23 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                           <Eye className="w-4 h-4 text-ws-on-surface-variant stroke-[1.75]" />
                           <span>Pokaż pełny widok</span>
                         </button>
-                        <div className="my-1 border-t border-ws-outline-variant/60 dark:border-neutral-800" />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setIsMenuOpen(false);
-                            onClose();
-                            onDelete?.(note.id);
-                          }}
-                          className="w-full text-left px-4 py-2.5 text-sm text-ws-error dark:text-rose-400 hover:bg-ws-error-container/60 dark:hover:bg-rose-950/30 flex items-center gap-2.5 cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4 stroke-[1.75]" />
-                          <span>Usuń notatkę</span>
-                        </button>
+                        {!isReceivedDelegation && (
+                          <>
+                            <div className="my-1 border-t border-ws-outline-variant/60 dark:border-neutral-800" />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsMenuOpen(false);
+                                onClose();
+                                onDelete?.(note.id);
+                              }}
+                              className="w-full text-left px-4 py-2.5 text-sm text-ws-error dark:text-rose-400 hover:bg-ws-error-container/60 dark:hover:bg-rose-950/30 flex items-center gap-2.5 cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4 stroke-[1.75]" />
+                              <span>Usuń notatkę</span>
+                            </button>
+                          </>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1479,17 +1584,31 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                   </button>
                 </div>
               ) : (
-                <h1
-                  onClick={() => {
-                    if (onUpdateTitle) {
-                      setTitleDraft(note.title || "");
-                      setIsEditingTitle(true);
-                    }
-                  }}
-                  className="font-headline text-2xl leading-snug font-semibold tracking-[-0.2px] text-ws-on-surface dark:text-neutral-50"
-                >
-                  {stripDecorativeEmojis(note.title || "") || "Notatka głosowa"}
-                </h1>
+                <div className="space-y-2">
+                  {isReceivedDelegation && (receivedDelegation?.sender_name || receivedDelegation?.sender_email) && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium ${noteBadge.cls}`}>
+                        {noteBadge.isAi && <Sparkles className="w-3 h-3" />}
+                        <span>{noteBadge.label}</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-0.5 rounded-full border border-ws-outline-variant/80 dark:border-neutral-700 bg-ws-surface-low dark:bg-neutral-900 text-ws-on-surface-variant dark:text-neutral-300">
+                        <Share2 className="w-3 h-3 stroke-[1.75]" />
+                        <span>Od: {receivedDelegation.sender_name || receivedDelegation.sender_email}</span>
+                      </span>
+                    </div>
+                  )}
+                  <h1
+                    onClick={() => {
+                      if (!isReceivedDelegation && onUpdateTitle) {
+                        setTitleDraft(note.title || "");
+                        setIsEditingTitle(true);
+                      }
+                    }}
+                    className="font-headline text-2xl leading-snug font-semibold tracking-[-0.2px] text-ws-on-surface dark:text-neutral-50"
+                  >
+                    {stripDecorativeEmojis(note.title || "") || noteBadge.label}
+                  </h1>
+                </div>
               )}
 
               {/* Status przetwarzania AI tuż po nagraniu */}
@@ -1601,30 +1720,36 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                             <span className="text-xs font-semibold text-ws-on-surface-variant dark:text-neutral-400">
                               {stripDecorativeEmojis(sub.title || "Ciąg dalszy")}
                             </span>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                const res = await deleteNoteSubnote(note.id, sub.id);
-                                onNoteUpdated?.(res.note);
-                              }}
-                              className="p-1.5 rounded-full text-ws-on-surface-variant/70 hover:text-rose-600 cursor-pointer"
-                              aria-label="Usuń dopisek"
-                              title="Usuń dopisek"
-                            >
-                              <Trash2 className="w-3.5 h-3.5 stroke-[1.75]" />
-                            </button>
+                            {!isReceivedDelegation && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const res = await deleteNoteSubnote(note.id, sub.id);
+                                  onNoteUpdated?.(res.note);
+                                }}
+                                className="p-1.5 rounded-full text-ws-on-surface-variant/70 hover:text-rose-600 cursor-pointer"
+                                aria-label="Usuń dopisek"
+                                title="Usuń dopisek"
+                              >
+                                <Trash2 className="w-3.5 h-3.5 stroke-[1.75]" />
+                              </button>
+                            )}
                           </div>
                           {sub.content && (
                             <MarkdownRenderer
                               variant="document"
                               content={sub.content}
                               delegations={note.delegations}
-                              onChange={async (newMd) => {
-                                const updated = await updateNoteSubnote(note.id, sub.id, {
-                                  content: newMd,
-                                });
-                                onNoteUpdated?.(updated);
-                              }}
+                              onChange={
+                                isReceivedDelegation
+                                  ? () => Promise.resolve()
+                                  : async (newMd) => {
+                                      const updated = await updateNoteSubnote(note.id, sub.id, {
+                                        content: newMd,
+                                      });
+                                      onNoteUpdated?.(updated);
+                                    }
+                              }
                               onImageClick={openLightboxBySrc}
                             />
                           )}
@@ -1692,21 +1817,27 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                               </p>
                             )}
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteNoteEvent(idx)}
-                            className="p-1.5 rounded-full text-ws-on-surface-variant/70 hover:text-ws-on-surface cursor-pointer shrink-0"
-                            aria-label="Usuń termin"
-                            title="Usuń termin"
-                          >
-                            <X className="w-3.5 h-3.5 stroke-[1.75]" />
-                          </button>
+                          {!isReceivedDelegation && (
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteNoteEvent(idx)}
+                              className="p-1.5 rounded-full text-ws-on-surface-variant/70 hover:text-ws-on-surface cursor-pointer shrink-0"
+                              aria-label="Usuń termin"
+                              title="Usuń termin"
+                            >
+                              <X className="w-3.5 h-3.5 stroke-[1.75]" />
+                            </button>
+                          )}
                         </div>
 
                         <div className="flex items-center">
                           <EventCalendarReminderButton
                             event={event}
-                            onSaveEvent={(updated) => handleSaveNoteEvent(idx, updated)}
+                            onSaveEvent={
+                              isReceivedDelegation
+                                ? undefined
+                                : (updated) => handleSaveNoteEvent(idx, updated)
+                            }
                           />
                         </div>
                       </div>
@@ -1717,7 +1848,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
             )}
 
             {/* ROZBUDOWA ADAPTACYJNA #2: Wykryte lub wysłane delegacje dla innych osób */}
-            {!isEditing && note.processing_status !== "pending" && hasMobileDelegations && (
+            {!isReceivedDelegation && !isEditing && note.processing_status !== "pending" && hasMobileDelegations && (
               <section className="rounded-3xl bg-ws-surface-lowest dark:bg-[#1B1D22] border border-ws-outline-variant/65 dark:border-neutral-800 px-5 py-4 space-y-3.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-ws-on-surface-variant dark:text-neutral-400">
@@ -1837,8 +1968,33 @@ export const NoteModal: React.FC<NoteModalProps> = ({
           </div>
         </main>
 
-        {/* Przycisk na dole: Dograj ciąg dalszy do tej notatki */}
-        {!isEditing && (
+        {/* Przycisk na dole: Dograj ciąg dalszy (dla właściciela) LUB Oznacz delegację jako wykonaną (dla odbiorcy) */}
+        {!isEditing && isReceivedDelegation ? (
+          <div className="shrink-0 px-4 py-3 pb-[max(0.9rem,env(safe-area-inset-bottom))] bg-ws-surface-lowest/95 dark:bg-[#1B1D22]/95 border-t border-ws-outline-variant/65 dark:border-neutral-800 backdrop-blur-md">
+            <div className="max-w-xl mx-auto">
+              {isReceivedDelegationDone ? (
+                <div className="w-full py-3 px-4 rounded-full bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-900/60 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center justify-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 stroke-[2]" />
+                  <span>Zrealizowano · Twórca notatki widzi zaktualizowany status</span>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isCompletingDelegation}
+                  onClick={() => setShowCompleteDelegationConfirm(true)}
+                  className="w-full py-3.5 px-5 rounded-full bg-ws-on-surface dark:bg-white text-white dark:text-neutral-900 text-sm font-semibold active:scale-[0.98] transition-transform disabled:opacity-60 flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  {isCompletingDelegation ? (
+                    <Loader2 className="w-4 h-4 animate-spin stroke-[1.75]" />
+                  ) : (
+                    <CheckCircle2 className="w-4 h-4 stroke-[1.75]" />
+                  )}
+                  <span>Oznacz delegację jako wykonaną</span>
+                </button>
+              )}
+            </div>
+          </div>
+        ) : !isEditing ? (
           <MobileVoiceContinueBar
             noteId={note.id}
             disabled={note.processing_status === "pending"}
@@ -1855,7 +2011,9 @@ export const NoteModal: React.FC<NoteModalProps> = ({
               }
             }}
           />
-        )}
+        ) : null}
+
+        {renderCompleteDelegationConfirmModal()}
 
         {/* Modal przekazywania delegacji (Handoff) dostępny bezpośrednio w mobilnym widoku */}
         <HandoffModal
@@ -1909,6 +2067,51 @@ export const NoteModal: React.FC<NoteModalProps> = ({
 
           {/* Right: Pill actions & circular icon buttons */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {isReceivedDelegation ? (
+              <>
+                {isReceivedDelegationDone ? (
+                  <span className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-900/60 text-emerald-700 dark:text-emerald-300 text-xs sm:text-sm font-semibold">
+                    <CheckCircle2 className="w-4 h-4 stroke-[2]" />
+                    <span>Zrealizowano</span>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isCompletingDelegation}
+                    onClick={() => setShowCompleteDelegationConfirm(true)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-ws-on-surface dark:bg-white text-white dark:text-neutral-900 text-xs sm:text-sm font-semibold hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-60"
+                  >
+                    {isCompletingDelegation ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin stroke-[1.75]" />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4 stroke-[1.75]" />
+                    )}
+                    <span>Oznacz jako zrealizowane</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(
+                      `${note.title ? `# ${note.title}\n\n` : ""}${note.content}`
+                    );
+                    setCopiedNote(true);
+                    setTimeout(() => setCopiedNote(false), 2000);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-ws-surface-lowest dark:bg-neutral-900 border border-ws-outline-variant dark:border-neutral-700 text-xs sm:text-sm font-medium text-ws-on-surface dark:text-neutral-100 hover:bg-ws-surface-low dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+                  title="Kopiuj treść notatki"
+                >
+                  {copiedNote ? (
+                    <Check className="w-3.5 h-3.5 text-ws-primary" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span className="hidden sm:inline">{copiedNote ? "Skopiowano!" : "Kopiuj"}</span>
+                </button>
+              </>
+            ) : (
+              <>
             {isEditing ? (
               <>
                 <button
@@ -2153,6 +2356,8 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                 </div>
               )}
             </div>
+              </>
+            )}
           </div>
         </div>
       </header>
@@ -2160,6 +2365,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
       {/* Airy 3-Pane Google Workspace Layout */}
       <div className="flex-1 flex min-h-0 overflow-hidden w-full max-w-[1600px] mx-auto p-2.5 sm:p-4 lg:p-6 gap-4 lg:gap-6">
         {/* LEFT PANE: Załączniki (+ Dane protokołu tylko dla przeglądów) + Pośrednictwo Nieruchomości na dole */}
+        {!isReceivedDelegation && (
         <aside className="hidden lg:flex flex-col w-[300px] xl:w-[310px] shrink-0 rounded-[24px] border border-ws-outline-variant/65 dark:border-neutral-800 bg-ws-surface-lowest dark:bg-[#1B1D22] overflow-hidden">
           <NoteSourcesPanel
             noteSources={noteSources}
@@ -2234,6 +2440,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
             }
           />
         </aside>
+        )}
 
         {/* CENTER PANE: Modular White Reading & Editing Sheet */}
         <main
@@ -2275,7 +2482,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
 
             {/* Document Metadata & Pills */}
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2 text-xs text-ws-on-surface-variant dark:text-neutral-400 mb-3">
-              {onReanalyze && note.processing_status !== "pending" && (
+              {!isReceivedDelegation && onReanalyze && note.processing_status !== "pending" && (
                 <button
                   type="button"
                   onClick={() => onReanalyze(note.id)}
@@ -2286,21 +2493,37 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                   <span>Ponów analizę AI</span>
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => {
-                  const currentLabel = noteBadge.label;
-                  const newLabel = window.prompt("Podaj nową etykietę:", currentLabel);
-                  if (newLabel !== null && newLabel.trim() !== "") {
-                    onUpdateLabel?.(note.id, newLabel.trim());
-                  }
-                }}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium hover:opacity-90 transition-opacity cursor-pointer ${noteBadge.cls}`}
-                title="Kliknij, aby zmienić etykietę"
-              >
-                {noteBadge.isAi && <Sparkles className="w-3 h-3" />}
-                <span>{noteBadge.label}</span>
-              </button>
+              {isReceivedDelegation ? (
+                <span
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium ${noteBadge.cls}`}
+                >
+                  {noteBadge.isAi && <Sparkles className="w-3 h-3" />}
+                  <span>{noteBadge.label}</span>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const currentLabel = noteBadge.label;
+                    const newLabel = window.prompt("Podaj nową etykietę:", currentLabel);
+                    if (newLabel !== null && newLabel.trim() !== "") {
+                      onUpdateLabel?.(note.id, newLabel.trim());
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium hover:opacity-90 transition-opacity cursor-pointer ${noteBadge.cls}`}
+                  title="Kliknij, aby zmienić etykietę"
+                >
+                  {noteBadge.isAi && <Sparkles className="w-3 h-3" />}
+                  <span>{noteBadge.label}</span>
+                </button>
+              )}
+
+              {isReceivedDelegation && (receivedDelegation?.sender_name || receivedDelegation?.sender_email) && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-ws-outline-variant/80 dark:border-neutral-700 bg-ws-surface-low dark:bg-neutral-900 text-ws-on-surface-variant dark:text-neutral-300 font-medium">
+                  <Share2 className="w-3 h-3 stroke-[1.75]" />
+                  <span>Od: {receivedDelegation.sender_name || receivedDelegation.sender_email}</span>
+                </span>
+              )}
 
               <span className="tabular-nums">{formatNoteDate(note.created_at)}</span>
 
@@ -2321,7 +2544,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
               )}
 
               {/* Inline Project Selector Pill */}
-              {projects.length > 0 && (
+              {!isReceivedDelegation && projects.length > 0 && (
                 <div className="relative inline-block" ref={projectMenuRef}>
                   <button
                     type="button"
@@ -2444,18 +2667,18 @@ export const NoteModal: React.FC<NoteModalProps> = ({
               <div className="group/title flex items-start gap-2.5">
                 <h1
                   onClick={() => {
-                    if (onUpdateTitle) {
+                    if (!isReceivedDelegation && onUpdateTitle) {
                       setTitleDraft(note.title || "");
                       setIsEditingTitle(true);
                     }
                   }}
                   className={`font-headline text-2xl sm:text-[28px] sm:leading-[36px] font-semibold tracking-[-0.25px] text-ws-on-surface dark:text-neutral-50 text-balance ${
-                    onUpdateTitle ? "cursor-text" : ""
+                    !isReceivedDelegation && onUpdateTitle ? "cursor-text" : ""
                   }`}
                 >
                   {stripDecorativeEmojis(note.title || "") || "Bez tytułu"}
                 </h1>
-                {onUpdateTitle && (
+                {!isReceivedDelegation && onUpdateTitle && (
                   <button
                     type="button"
                     onClick={() => {
@@ -2487,51 +2710,55 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                   <span>Notatka</span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsEditing(false);
-                    setActiveTab("generated");
-                  }}
-                  className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                    activeTab === "generated"
-                      ? "bg-ws-primary-container dark:bg-[#005BBF]/30 text-ws-on-primary-container dark:text-blue-200"
-                      : "text-ws-on-surface-variant dark:text-neutral-400 hover:bg-ws-surface-container dark:hover:bg-neutral-800"
-                  }`}
-                >
-                  {isGeneratingDoc ? (
-                    <Loader2 className="w-4 h-4 animate-spin text-ws-primary" />
-                  ) : (
-                    <FileCheck2 className="w-4 h-4" />
-                  )}
-                  <span>Dokumenty AI</span>
-                  {generatedDocs.length > 0 && (
-                    <span className="text-xs px-2 py-0.5 rounded-full bg-ws-surface-lowest/90 dark:bg-neutral-800 text-ws-primary dark:text-blue-300 font-semibold tabular-nums">
-                      {generatedDocs.length}
-                    </span>
-                  )}
-                </button>
+                {!isReceivedDelegation && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsEditing(false);
+                      setActiveTab("generated");
+                    }}
+                    className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                      activeTab === "generated"
+                        ? "bg-ws-primary-container dark:bg-[#005BBF]/30 text-ws-on-primary-container dark:text-blue-200"
+                        : "text-ws-on-surface-variant dark:text-neutral-400 hover:bg-ws-surface-container dark:hover:bg-neutral-800"
+                    }`}
+                  >
+                    {isGeneratingDoc ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-ws-primary" />
+                    ) : (
+                      <FileCheck2 className="w-4 h-4" />
+                    )}
+                    <span>Dokumenty AI</span>
+                    {generatedDocs.length > 0 && (
+                      <span className="text-xs px-2 py-0.5 rounded-full bg-ws-surface-lowest/90 dark:bg-neutral-800 text-ws-primary dark:text-blue-300 font-semibold tabular-nums">
+                        {generatedDocs.length}
+                      </span>
+                    )}
+                  </button>
+                )}
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsEditing(false);
-                    setActiveTab("sources");
-                  }}
-                  className={`lg:hidden inline-flex items-center gap-2 px-4 py-2 rounded-full text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                    activeTab === "sources"
-                      ? "bg-ws-primary-container dark:bg-[#005BBF]/30 text-ws-on-primary-container dark:text-blue-200"
-                      : "text-ws-on-surface-variant dark:text-neutral-400 hover:bg-ws-surface-container dark:hover:bg-neutral-800"
-                  }`}
-                >
-                  <FolderOpen className="w-4 h-4" />
-                  <span>Źródła</span>
-                  {totalSourcesCount > 0 && (
-                    <span className="text-xs px-2 py-0.5 rounded-full bg-ws-surface-container dark:bg-neutral-800 text-ws-on-surface-variant dark:text-neutral-300 tabular-nums">
-                      {totalSourcesCount}
-                    </span>
-                  )}
-                </button>
+                {!isReceivedDelegation && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsEditing(false);
+                      setActiveTab("sources");
+                    }}
+                    className={`lg:hidden inline-flex items-center gap-2 px-4 py-2 rounded-full text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                      activeTab === "sources"
+                        ? "bg-ws-primary-container dark:bg-[#005BBF]/30 text-ws-on-primary-container dark:text-blue-200"
+                        : "text-ws-on-surface-variant dark:text-neutral-400 hover:bg-ws-surface-container dark:hover:bg-neutral-800"
+                    }`}
+                  >
+                    <FolderOpen className="w-4 h-4" />
+                    <span>Źródła</span>
+                    {totalSourcesCount > 0 && (
+                      <span className="text-xs px-2 py-0.5 rounded-full bg-ws-surface-container dark:bg-neutral-800 text-ws-on-surface-variant dark:text-neutral-300 tabular-nums">
+                        {totalSourcesCount}
+                      </span>
+                    )}
+                  </button>
+                )}
 
                 {hasTranscript && (
                   <button
@@ -2642,6 +2869,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                   </div>
                 )}
 
+                {!isReceivedDelegation && (
                 <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 rounded-2xl border border-ws-outline-variant/70 dark:border-neutral-800 bg-ws-surface-low dark:bg-neutral-900/50">
                   <div className="flex items-center gap-2 min-w-0">
                     <Building2 className="w-4 h-4 text-ws-primary shrink-0" />
@@ -2676,6 +2904,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                     </button>
                   )}
                 </div>
+                )}
               </div>
             )}
 
@@ -2768,43 +2997,71 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                       activeMediaUrl={activeViewerMedia?.url || null}
                     />
 
-                    <SubnotesSection
-                      subnotes={note.subnotes || []}
-                      onAddVoice={() => setShowVoiceSupplement(true)}
-                      onAddSketch={() => setShowSketchModal(true)}
-                      onUpdateContent={async (subnoteId, newContent) => {
-                        const updated = await updateNoteSubnote(note.id, subnoteId, {
-                          content: newContent,
-                        });
-                        if (onNoteUpdated) {
-                          onNoteUpdated(updated);
-                        }
-                      }}
-                      onDeleteSubnote={async (subnoteId) => {
-                        const res = await deleteNoteSubnote(note.id, subnoteId);
-                        if (onNoteUpdated) {
-                          onNoteUpdated(res.note);
-                        }
-                        if (res.revision_id) {
-                          setLastSupplementRevision({
-                            revisionId: res.revision_id,
-                            message:
-                              "Wybrana subnotatka została usunięta (główna notatka pozostała nienaruszona).",
+                    {!isReceivedDelegation ? (
+                      <SubnotesSection
+                        subnotes={note.subnotes || []}
+                        onAddVoice={() => setShowVoiceSupplement(true)}
+                        onAddSketch={() => setShowSketchModal(true)}
+                        onUpdateContent={async (subnoteId, newContent) => {
+                          const updated = await updateNoteSubnote(note.id, subnoteId, {
+                            content: newContent,
                           });
-                        }
-                      }}
-                      onEditSketchManually={(sub) => {
-                        if (!sub.sketch_url) return;
-                        setSketchEditTarget({
-                          subnoteId: sub.id,
-                          url: sub.sketch_url,
-                          caption: sub.title || "Szkic",
-                          scene: sub.sketch_scene ?? null,
-                        });
-                        setShowSketchModal(true);
-                      }}
-                      onImageClick={openLightboxBySrc}
-                    />
+                          if (onNoteUpdated) {
+                            onNoteUpdated(updated);
+                          }
+                        }}
+                        onDeleteSubnote={async (subnoteId) => {
+                          const res = await deleteNoteSubnote(note.id, subnoteId);
+                          if (onNoteUpdated) {
+                            onNoteUpdated(res.note);
+                          }
+                          if (res.revision_id) {
+                            setLastSupplementRevision({
+                              revisionId: res.revision_id,
+                              message:
+                                "Wybrana subnotatka została usunięta (główna notatka pozostała nienaruszona).",
+                            });
+                          }
+                        }}
+                        onEditSketchManually={(sub) => {
+                          if (!sub.sketch_url) return;
+                          setSketchEditTarget({
+                            subnoteId: sub.id,
+                            url: sub.sketch_url,
+                            caption: sub.title || "Szkic",
+                            scene: sub.sketch_scene ?? null,
+                          });
+                          setShowSketchModal(true);
+                        }}
+                        onImageClick={openLightboxBySrc}
+                      />
+                    ) : (note.subnotes || []).length > 0 ? (
+                      <div className="mt-6 pt-5 border-t border-ws-outline-variant/60 dark:border-neutral-800 space-y-4">
+                        {(note.subnotes || []).map((sub) => (
+                          <div key={sub.id} className="space-y-2">
+                            <div className="text-xs font-semibold text-ws-on-surface-variant dark:text-neutral-400">
+                              {stripDecorativeEmojis(sub.title || "Subnotatka")}
+                            </div>
+                            {sub.content && (
+                              <MarkdownRenderer
+                                variant="document"
+                                content={sub.content}
+                                onChange={() => Promise.resolve()}
+                                onImageClick={openLightboxBySrc}
+                              />
+                            )}
+                            {sub.sketch_url && (
+                              <img
+                                src={sub.sketch_url}
+                                alt={sub.title || "Szkic"}
+                                onClick={() => openLightboxBySrc(sub.sketch_url!, sub.title || "Szkic")}
+                                className="max-w-full max-h-[320px] rounded-2xl border border-ws-outline-variant/70 bg-white object-contain cursor-zoom-in"
+                              />
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
                   </>
                 ) : (
                   <button
@@ -3012,16 +3269,22 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                       <div className="flex items-center gap-2 shrink-0">
                         <EventCalendarReminderButton
                           event={event}
-                          onSaveEvent={(updated) => handleSaveNoteEvent(idx, updated)}
+                          onSaveEvent={
+                            isReceivedDelegation
+                              ? undefined
+                              : (updated) => handleSaveNoteEvent(idx, updated)
+                          }
                         />
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteNoteEvent(idx)}
-                          className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
-                          title="Usuń termin"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
+                        {!isReceivedDelegation && (
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteNoteEvent(idx)}
+                            className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
+                            title="Usuń termin"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -3310,7 +3573,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
           )}
 
           {/* 2b. Video Frame Picker Tool (Propozycje tematów z protokołu -> klatki ze wszystkich mediów -> przesuwanie + zatwierdzenie) */}
-          {(noteVideos.length > 0 || extractedImages.length > 0) && (
+          {!isReceivedDelegation && (noteVideos.length > 0 || extractedImages.length > 0) && (
             <div className="pt-3 border-t border-ws-outline-variant/50 dark:border-neutral-800">
               <VideoFramePickerPanel
                 noteId={note.id}
@@ -3411,6 +3674,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
           })()}
 
           {/* 3. Ask AI Trigger Card */}
+          {!isReceivedDelegation && (
           <button
             type="button"
             onClick={() => setShowAiChat(true)}
@@ -3427,6 +3691,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
               Zadaj pytanie o treść tej notatki, poproś o podsumowanie lub wyciągnięcie wniosków...
             </p>
           </button>
+          )}
 
           {/* 5. Quick Events Preview */}
           {activeEvents.length > 0 && (
@@ -3477,7 +3742,11 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                       <EventCalendarReminderButton
                         key={origIdx}
                         event={ev}
-                        onSaveEvent={(updated) => handleSaveNoteEvent(origIdx, updated)}
+                        onSaveEvent={
+                          isReceivedDelegation
+                            ? undefined
+                            : (updated) => handleSaveNoteEvent(origIdx, updated)
+                        }
                         triggerClassName="w-full text-left p-3 rounded-2xl bg-ws-surface-low dark:bg-neutral-900/60 border border-ws-outline-variant/70 dark:border-neutral-800 hover:border-slate-500 dark:hover:border-neutral-500 transition-colors text-xs cursor-pointer block"
                         customTrigger={
                           <div className="flex items-start justify-between gap-2">
@@ -3492,7 +3761,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
                               )}
                             </div>
                             <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 shrink-0 pt-0.5">
-                              Edytuj
+                              {isReceivedDelegation ? "Kalendarz" : "Edytuj"}
                             </span>
                           </div>
                         }
@@ -3504,7 +3773,7 @@ export const NoteModal: React.FC<NoteModalProps> = ({
           )}
 
           {/* 6. Delegations & AI Assignee Suggestions */}
-          {((note.delegations && note.delegations.length > 0) ||
+          {!isReceivedDelegation && ((note.delegations && note.delegations.length > 0) ||
             (note.suggested_assignees && note.suggested_assignees.length > 0)) && (
             <section className="space-y-3 pt-2 border-t border-neutral-200/70 dark:border-neutral-800">
               {note.delegations && note.delegations.length > 0 && (
@@ -4012,6 +4281,8 @@ export const NoteModal: React.FC<NoteModalProps> = ({
           if (onHandoffSuccess) onHandoffSuccess();
         }}
       />
+
+      {renderCompleteDelegationConfirmModal()}
     </div>
   );
 };

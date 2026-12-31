@@ -73,6 +73,21 @@ export interface Note {
   is_archived?: boolean;
   reminder_at?: string | null;
   subnotes?: NoteSubnote[];
+  received_delegation?: ReceivedDelegationMeta;
+}
+
+export interface ReceivedDelegationMeta {
+  id: string;
+  note_id: string;
+  share_token: string;
+  delegated_to_name: string;
+  delegated_to_email?: string | null;
+  delegation_status: "sent" | "viewed" | "done" | string;
+  sender_name?: string;
+  sender_email?: string;
+  created_at: string;
+  completed_at?: string | null;
+  owner_content?: string;
 }
 
 export interface Project {
@@ -770,6 +785,18 @@ export interface ReceivedDelegation {
   sender_name?: string;
   sender_email?: string;
   created_at: string;
+  completed_at?: string | null;
+  note_type?: string;
+  media_url?: string | null;
+  media_type?: string | null;
+  raw_transcript?: string | null;
+  inspection_type?: InspectionProtocolType | string | null;
+  is_real_estate?: boolean;
+  color?: string | null;
+  subnotes?: NoteSubnote[];
+  note_content?: string;
+  note_created_at?: string;
+  updated_at?: string;
 }
 
 export async function fetchReceivedDelegations(): Promise<ReceivedDelegation[]> {
@@ -816,7 +843,7 @@ export async function completePublicNote(shareToken: string): Promise<void> {
 export async function updatePublicDelegationSummary(
   shareToken: string,
   aiSummaryForDelegate: string
-): Promise<void> {
+): Promise<{ status: string; delegation_status: string; completed_at?: string | null }> {
   const response = await fetch(
     `${API_URL}/api/v1/public/notes/${encodeURIComponent(shareToken)}/summary`,
     {
@@ -828,6 +855,7 @@ export async function updatePublicDelegationSummary(
   if (!response.ok) {
     throw new Error(`Nie udało się zapisać postępu delegacji (${response.status})`);
   }
+  return response.json();
 }
 
 export type GoalHorizon = 'long_term' | 'quarterly' | 'monthly';

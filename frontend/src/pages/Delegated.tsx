@@ -1,9 +1,23 @@
-import React, { useEffect, useState } from "react";
-import { fetchNotes, fetchReceivedDelegations } from "../services/api";
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
+import {
+  completePublicNote,
+  fetchNotes,
+  fetchReceivedDelegations,
+  updateNote,
+  updatePublicDelegationSummary,
+} from "../services/api";
 import type { Note, Delegation, ReceivedDelegation } from "../services/api";
 import { MarkdownRenderer } from "../components/MarkdownRenderer";
-import { ReceivedDelegationsBanner } from "../components/ReceivedDelegationsBanner";
+import { NoteCard } from "../components/NoteCard";
+import {
+  DELEGATED_NOTE_ID_PREFIX,
+  receivedDelegationToNote,
+} from "../utils/delegationNote";
 import { Share2, Copy, Check, Clock, Eye, CheckCircle2, Inbox, Send } from "lucide-react";
+
+const NoteModal = lazy(() =>
+  import("../components/NoteModal").then((m) => ({ default: m.NoteModal }))
+);
 
 interface FlatDelegation {
   note: Note;
@@ -14,11 +28,12 @@ export const Delegated: React.FC = () => {
   const [tab, setTab] = useState<"received" | "sent">("received");
   const [receivedDelegations, setReceivedDelegations] = useState<ReceivedDelegation[]>([]);
   const [delegations, setDelegations] = useState<FlatDelegation[]>([]);
+  const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  const loadData = () => {
+  const loadData = useCallback(() => {
     setLoading(true);
     Promise.all([fetchReceivedDelegations(), fetchNotes()])
       .then(([received, data]) => {
@@ -44,10 +59,104 @@ export const Delegated: React.FC = () => {
         setError("Nie udało się pobrać delegacji.");
         setLoading(false);
       });
-  };
+  }, []);
 
   useEffect(() => {
     loadData();
+  }, [loadData]);
+
+  const receivedNotes = useMemo(
+    () => receivedDelegations.map(receivedDelegationToNote),
+    [receivedDelegations]
+  );
+
+  const selectedNote = useMemo(() => {
+    if (!selectedNoteId) return null;
+    const fromReceived = receivedNotes.find((n) => n.id === selectedNoteId);
+    if (fromReceived) return fromReceived;
+    const fromSent = delegations.find((d) => d.note.id === selectedNoteId)?.note;
+    return fromSent || null;
+  }, [selectedNoteId, receivedNotes, delegations]);
+
+  const formatNoteDate = (dateStr: string): string => {
+    try {
+      const date = new Date(dateStr);
+      return date.toLocaleDateString("pl-PL", {
+        day: "numeric",
+        month: "long",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+    } catch {
+      return dateStr;
+    }
+  };
+
+  const handleNoteContentChange = async (noteId: string, newContent: string) => {
+    if (noteId.startsWith(DELEGATED_NOTE_ID_PREFIX)) {
+      const shareToken = noteId.slice(DELEGATED_NOTE_ID_PREFIX.length);
+      setReceivedDelegations((prev) =>
+        prev.map((d) =>
+          d.share_token === shareToken ? { ...d, ai_summary_for_delegate: newContent } : d
+        )
+      );
+      try {
+        const res = await updatePublicDelegationSummary(shareToken, newContent);
+        if (res?.delegation_status) {
+          setReceivedDelegations((prev) =>
+            prev.map((d) =>
+              d.share_token === shareToken
+                ? { ...d, delegation_status: res.delegation_status, completed_at: res.completed_at ?? d.completed_at }
+                : d
+            )
+          );
+        }
+      } catch {
+        loadData();
+      }
+      return;
+    }
+
+    setDelegations((prev) =>
+      prev.map((item) =>
+        item.note.id === noteId
+          ? { ...item, note: { ...item.note, content: newContent } }
+          : item
+      )
+    );
+    try {
+      await updateNote(noteId, { content: newContent });
+    } catch {
+      loadData();
+    }
+  };
+
+  const handleCompleteDelegation = async (shareToken: string) => {
+    await completePublicNote(shareToken);
+    setReceivedDelegations((prev) =>
+      prev.map((d) =>
+        d.share_token === shareToken
+          ? {
+              ...d,
+              delegation_status: "done",
+              ai_summary_for_delegate: (d.ai_summary_for_delegate || "").replace(
+                /^(\s*[-*]\s+)\[ \](\s+)/gm,
+                "$1[x]$2"
+              ),
+            }
+          : d
+      )
+    );
+  };
+
+  const handleDelegationViewed = useCallback((shareToken: string) => {
+    setReceivedDelegations((prev) =>
+      prev.map((d) =>
+        d.share_token === shareToken && d.delegation_status === "sent"
+          ? { ...d, delegation_status: "viewed" }
+          : d
+      )
+    );
   }, []);
 
   const handleCopyLink = (shareToken: string, delegationId: string) => {
@@ -140,11 +249,11 @@ export const Delegated: React.FC = () => {
       </div>
 
       {loading ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 mt-6">
-          {[...Array(3)].map((_, i) => (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 mt-6">
+          {[...Array(4)].map((_, i) => (
             <div
               key={i}
-              className="animate-pulse bg-white dark:bg-[#202124] h-48 rounded-3xl border border-slate-100 dark:border-slate-800"
+              className="animate-pulse bg-white dark:bg-[#202124] h-48 rounded-[24px] border border-slate-100 dark:border-slate-800"
             />
           ))}
         </div>
@@ -153,7 +262,7 @@ export const Delegated: React.FC = () => {
           <p className="text-rose-700 dark:text-rose-300 font-semibold mb-2">{error}</p>
         </div>
       ) : tab === "received" ? (
-        receivedDelegations.length === 0 ? (
+        receivedNotes.length === 0 ? (
           <div className="bg-ws-surface-lowest dark:bg-[#1B1D22] rounded-3xl p-12 border border-ws-outline-variant/70 dark:border-neutral-800 text-center max-w-lg mx-auto mt-8">
             <Inbox className="w-10 h-10 mx-auto mb-3 text-ws-on-surface-variant/60 stroke-[1.5]" />
             <p className="text-base font-semibold text-ws-on-surface dark:text-slate-200">
@@ -164,10 +273,17 @@ export const Delegated: React.FC = () => {
             </p>
           </div>
         ) : (
-          <ReceivedDelegationsBanner
-            delegations={receivedDelegations}
-            onUpdated={setReceivedDelegations}
-          />
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-5 pt-2 items-start w-full">
+            {receivedNotes.map((note) => (
+              <NoteCard
+                key={note.id}
+                note={note}
+                formatNoteDate={formatNoteDate}
+                handleNoteContentChange={handleNoteContentChange}
+                onClick={(id) => setSelectedNoteId(id)}
+              />
+            ))}
+          </div>
         )
       ) : delegations.length === 0 ? (
         <div className="bg-ws-surface-lowest dark:bg-[#1B1D22] rounded-3xl p-12 border border-ws-outline-variant/70 dark:border-neutral-800 text-center max-w-lg mx-auto mt-8">
@@ -184,7 +300,8 @@ export const Delegated: React.FC = () => {
           {delegations.map(({ note, delegation }) => (
             <div
               key={delegation.id}
-              className="bg-ws-surface-lowest dark:bg-[#1B1D22] rounded-3xl border border-ws-outline-variant/70 dark:border-neutral-800 p-5 flex flex-col justify-between shadow-xs hover:shadow-md transition-shadow h-fit"
+              onClick={() => setSelectedNoteId(note.id)}
+              className="bg-ws-surface-lowest dark:bg-[#1B1D22] rounded-[24px] border border-ws-outline-variant/70 dark:border-neutral-800 p-5 flex flex-col justify-between shadow-xs hover:border-slate-400 dark:hover:border-neutral-600 transition-colors h-fit cursor-pointer"
             >
               <div>
                 <div className="flex justify-between items-start mb-4 gap-2">
@@ -229,7 +346,17 @@ export const Delegated: React.FC = () => {
               </div>
 
               {delegation.share_token && (
-                <div className="mt-4 pt-3 border-t border-ws-outline-variant/50 dark:border-neutral-800 flex justify-end">
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="mt-4 pt-3 border-t border-ws-outline-variant/50 dark:border-neutral-800 flex items-center justify-between gap-2"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setSelectedNoteId(note.id)}
+                    className="text-xs font-medium text-ws-primary hover:underline cursor-pointer"
+                  >
+                    Otwórz notatkę →
+                  </button>
                   <button
                     type="button"
                     onClick={() => handleCopyLink(delegation.share_token, delegation.id)}
@@ -253,6 +380,35 @@ export const Delegated: React.FC = () => {
             </div>
           ))}
         </div>
+      )}
+
+      {selectedNote && (
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-50 bg-ws-surface-lowest dark:bg-[#121316] flex flex-col items-center justify-center gap-3">
+              <div className="animate-spin rounded-full h-8 w-8 border-2 border-ws-outline-variant border-t-ws-primary dark:border-neutral-700 dark:border-t-blue-400" />
+              <p className="text-sm font-medium text-ws-on-surface-variant dark:text-neutral-400">
+                Otwieranie notatki...
+              </p>
+            </div>
+          }
+        >
+          <NoteModal
+            note={selectedNote}
+            onClose={() => setSelectedNoteId(null)}
+            formatNoteDate={formatNoteDate}
+            handleNoteContentChange={handleNoteContentChange}
+            onNoteUpdated={(updated) => {
+              setDelegations((prev) =>
+                prev.map((item) =>
+                  item.note.id === updated.id ? { ...item, note: updated } : item
+                )
+              );
+            }}
+            onCompleteDelegation={handleCompleteDelegation}
+            onDelegationViewed={handleDelegationViewed}
+          />
+        </Suspense>
       )}
     </main>
   );

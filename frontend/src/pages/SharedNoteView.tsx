@@ -1,13 +1,16 @@
 import React, { useEffect, useState } from "react";
-import { useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { fetchPublicNote, completePublicNote, updatePublicDelegationSummary } from "../services/api";
 import type { PublicNote } from "../services/api";
 import { MarkdownRenderer, stripDecorativeEmojis } from "../components/MarkdownRenderer";
 import { EventCalendarReminderButton } from "../components/EventCalendarReminderButton";
+import { useAuth } from "../context/AuthContext";
+import { makeDelegatedNoteId } from "../utils/delegationNote";
 import { CalendarDays, Check, CheckCircle2, Clock, Loader2, Share2, Zap } from "lucide-react";
 
 export const SharedNoteView: React.FC = () => {
   const { shareToken } = useParams<{ shareToken: string }>();
+  const { user } = useAuth();
   const [note, setNote] = useState<PublicNote | null>(null);
   const [localSummary, setLocalSummary] = useState<string>("");
   const [loading, setLoading] = useState(true);
@@ -88,11 +91,21 @@ export const SharedNoteView: React.FC = () => {
             Handoff
           </span>
         </div>
-        <div className="text-xs text-ws-on-surface-variant">
-          Dla:{" "}
-          <span className="font-semibold text-ws-on-surface dark:text-neutral-100">
-            {note.delegated_to_name}
+        <div className="flex items-center gap-3 text-xs text-ws-on-surface-variant">
+          <span>
+            Dla:{" "}
+            <span className="font-semibold text-ws-on-surface dark:text-neutral-100">
+              {note.delegated_to_name}
+            </span>
           </span>
+          {user && shareToken && (
+            <Link
+              to={`/?note=${encodeURIComponent(makeDelegatedNoteId(shareToken))}`}
+              className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-ws-primary-container dark:bg-[#005BBF]/25 text-ws-on-primary-container dark:text-blue-200 font-semibold hover:opacity-90 transition-opacity"
+            >
+              <span>Otwórz w KeepGoals</span>
+            </Link>
+          )}
         </div>
       </header>
 
@@ -133,7 +146,12 @@ export const SharedNoteView: React.FC = () => {
                   setLocalSummary(nextMd);
                   if (shareToken) {
                     try {
-                      await updatePublicDelegationSummary(shareToken, nextMd);
+                      const res = await updatePublicDelegationSummary(shareToken, nextMd);
+                      if (res?.delegation_status) {
+                        setNote((prev) =>
+                          prev ? { ...prev, delegation_status: res.delegation_status } : null
+                        );
+                      }
                     } catch {
                       // ignore
                     }

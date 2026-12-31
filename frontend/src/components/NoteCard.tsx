@@ -151,7 +151,13 @@ export const NoteCard: React.FC<NoteCardProps> = ({
   projects = [],
   onClick,
 }) => {
-  const isAudio = Boolean(note.media_type?.startsWith("audio") || note.media_url?.startsWith("data:audio"));
+  const receivedDelegation = note.received_delegation;
+  const isReceivedDelegation = Boolean(receivedDelegation?.share_token);
+  const isAudio = Boolean(
+    note.note_type === "quick_voice" ||
+      note.media_type?.startsWith("audio") ||
+      note.media_url?.startsWith("data:audio")
+  );
   const isVideo = Boolean(note.media_type?.startsWith("video") || note.media_url?.startsWith("data:video"));
   const { user } = useAuth();
   const { profiles, getProfileName } = useUserProfiles();
@@ -461,13 +467,15 @@ export const NoteCard: React.FC<NoteCardProps> = ({
         <div className="absolute top-0 left-3 right-3 h-1 rounded-b-full bg-ws-primary pointer-events-none" />
       )}
       {/* Drag Handle */}
-      <div 
-        {...attributes}
-        {...listeners}
-        className="absolute top-0 left-0 right-0 h-5 flex justify-center items-center opacity-0 group-hover:opacity-100 cursor-grab active:cursor-grabbing transition-opacity"
-      >
-        <GripHorizontal className="w-4 h-4 text-ws-outline" />
-      </div>
+      {!isReceivedDelegation && (
+        <div 
+          {...attributes}
+          {...listeners}
+          className="absolute top-0 left-0 right-0 h-5 flex justify-center items-center opacity-0 group-hover:opacity-100 cursor-grab active:cursor-grabbing transition-opacity"
+        >
+          <GripHorizontal className="w-4 h-4 text-ws-outline" />
+        </div>
+      )}
 
       {/* Top Right Delegation Avatars */}
       {note.delegations && note.delegations.length > 0 && (
@@ -517,28 +525,42 @@ export const NoteCard: React.FC<NoteCardProps> = ({
       )}
 
       <div className="w-full space-y-2.5">
-        {/* Top Row: Tonal Type Pill + Pin Button */}
+        {/* Top Row: Tonal Type Pill + Pin Button (or Received Delegation Status Pill) */}
         <div className="flex items-center justify-between gap-2">
           <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium ${cardBadge.cls}`}>
             {cardBadge.isAi && <Sparkles className="w-3 h-3" />}
             <span className="truncate max-w-[160px]">{cardBadge.label}</span>
           </span>
 
-          <button 
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onTogglePin?.(note.id, !!note.is_pinned);
-            }}
-            className={`inline-flex items-center justify-center w-8 h-8 rounded-full transition-colors cursor-pointer shrink-0 ${
-              note.is_pinned
-                ? "text-ws-primary bg-ws-primary-container/70 hover:bg-ws-primary-container dark:bg-[#005BBF]/30 dark:text-blue-200"
-                : "text-ws-on-surface-variant opacity-60 group-hover:opacity-100 hover:bg-ws-surface-container dark:hover:bg-neutral-800"
-            }`}
-            title={note.is_pinned ? "Odpnij notatkę" : "Przypnij notatkę"}
-          >
-            <Pin className={`w-4 h-4 ${note.is_pinned ? "fill-current" : ""}`} />
-          </button>
+          {isReceivedDelegation && receivedDelegation ? (
+            receivedDelegation.delegation_status === "done" ? (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-50 dark:bg-emerald-950/35 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900/60 shrink-0">
+                <CheckCircle2 className="w-3 h-3 stroke-[2]" />
+                <span>Wykonano</span>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-50 dark:bg-amber-950/35 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-900/60 shrink-0">
+                <Clock className="w-3 h-3 stroke-[1.75]" />
+                <span>Do zrobienia</span>
+              </span>
+            )
+          ) : (
+            <button 
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onTogglePin?.(note.id, !!note.is_pinned);
+              }}
+              className={`inline-flex items-center justify-center w-8 h-8 rounded-full transition-colors cursor-pointer shrink-0 ${
+                note.is_pinned
+                  ? "text-ws-primary bg-ws-primary-container/70 hover:bg-ws-primary-container dark:bg-[#005BBF]/30 dark:text-blue-200"
+                  : "text-ws-on-surface-variant opacity-60 group-hover:opacity-100 hover:bg-ws-surface-container dark:hover:bg-neutral-800"
+              }`}
+              title={note.is_pinned ? "Odpnij notatkę" : "Przypnij notatkę"}
+            >
+              <Pin className={`w-4 h-4 ${note.is_pinned ? "fill-current" : ""}`} />
+            </button>
+          )}
         </div>
 
         {/* Wyróżniająca odznaka Pośrednictwa Nieruchomości / AgentOS */}
@@ -617,6 +639,18 @@ export const NoteCard: React.FC<NoteCardProps> = ({
           <h3 className="font-headline text-[16px] leading-[23px] font-semibold text-ws-on-surface dark:text-slate-100 text-balance">
             {stripDecorativeEmojis(note.title)}
           </h3>
+        )}
+
+        {/* Etykieta nadawcy dla notatki otrzymanej w delegacji */}
+        {isReceivedDelegation && (receivedDelegation?.sender_name || receivedDelegation?.sender_email) && (
+          <div className="flex flex-wrap gap-1.5">
+            <span className="inline-flex items-center gap-1 text-[10px] font-medium px-2.5 py-0.5 rounded-full border border-ws-outline-variant/80 dark:border-neutral-700 bg-ws-surface-low dark:bg-neutral-900 text-ws-on-surface-variant dark:text-neutral-300">
+              <Share2 className="w-3 h-3 shrink-0 stroke-[1.75]" />
+              <span className="truncate max-w-[190px]">
+                Od: {receivedDelegation.sender_name || receivedDelegation.sender_email}
+              </span>
+            </span>
+          </div>
         )}
 
         {/* Project Badges */}
@@ -784,19 +818,23 @@ export const NoteCard: React.FC<NoteCardProps> = ({
                       <EventCalendarReminderButton
                         event={event}
                         compact
-                        onSaveEvent={async (updated) => {
-                          const currentList = [...(note.events || [])];
-                          if (idx < 0 || idx >= currentList.length) return;
-                          currentList[idx] = {
-                            ...currentList[idx],
-                            title: updated.title || currentList[idx].title,
-                            date_start: updated.date_start || currentList[idx].date_start,
-                            date_end: updated.date_end || currentList[idx].date_end,
-                            description: updated.description ?? currentList[idx].description,
-                          };
-                          const saved = await updateNote(note.id, { events: currentList });
-                          onNoteUpdated?.(saved);
-                        }}
+                        onSaveEvent={
+                          isReceivedDelegation
+                            ? undefined
+                            : async (updated) => {
+                                const currentList = [...(note.events || [])];
+                                if (idx < 0 || idx >= currentList.length) return;
+                                currentList[idx] = {
+                                  ...currentList[idx],
+                                  title: updated.title || currentList[idx].title,
+                                  date_start: updated.date_start || currentList[idx].date_start,
+                                  date_end: updated.date_end || currentList[idx].date_end,
+                                  description: updated.description ?? currentList[idx].description,
+                                };
+                                const saved = await updateNote(note.id, { events: currentList });
+                                onNoteUpdated?.(saved);
+                              }
+                        }
                       />
                     </div>
                     {displayTime && (
@@ -929,7 +967,10 @@ export const NoteCard: React.FC<NoteCardProps> = ({
         )}
 
         <div className="flex items-center justify-between gap-2">
-          {/* Quick Hover Actions */}
+          {/* Quick Hover Actions (ukryte dla notatek otrzymanych w delegacji) */}
+          {isReceivedDelegation ? (
+            <div />
+          ) : (
           <div
             ref={actionsBarRef}
             onClick={(e) => e.stopPropagation()}
@@ -1064,6 +1105,7 @@ export const NoteCard: React.FC<NoteCardProps> = ({
               <MoreVertical className="w-3.5 h-3.5" />
             </button>
           </div>
+          )}
 
           <span className="inline-flex items-center gap-1 text-xs font-medium text-ws-primary dark:text-blue-300 shrink-0 group-hover:translate-x-0.5 transition-transform">
             <span>Otwórz</span>

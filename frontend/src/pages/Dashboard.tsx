@@ -1,9 +1,9 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useOutletContext, useSearchParams } from "react-router-dom";
 import { ArrowUpDown, BookOpen, Building2, Video, Mic, Image as ImageIcon, RefreshCw, Sparkles, X, Archive, ClipboardCheck, KeyRound, SlidersHorizontal, Check, ChevronDown } from "lucide-react";
-import { fetchNotes, fetchProjects, fetchReceivedDelegations, updateNote, deleteNote, restoreNote, reorderNotes, reanalyzeNote } from "../services/api";
+import { fetchNotes, fetchProjects, fetchReceivedDelegations, updateNote, deleteNote, restoreNote, reorderNotes, reanalyzeNote, completePublicNote, updatePublicDelegationSummary } from "../services/api";
 import type { Note, Project, ReceivedDelegation } from "../services/api";
-import { ReceivedDelegationsBanner } from "../components/ReceivedDelegationsBanner";
+import { DELEGATED_NOTE_ID_PREFIX, makeDelegatedNoteId, receivedDelegationToNote } from "../utils/delegationNote";
 import { DndContext, closestCenter, PointerSensor, KeyboardSensor, useSensor, useSensors, DragOverlay } from "@dnd-kit/core";
 import type { DragEndEvent, DragStartEvent } from "@dnd-kit/core";
 import { SortableContext, rectSortingStrategy, sortableKeyboardCoordinates } from "@dnd-kit/sortable";
@@ -100,6 +100,8 @@ export const Dashboard: React.FC = () => {
   const [notes, setNotes] = useState<Note[]>(() => initialCachedNotes ?? []);
   const [projects, setProjects] = useState<Project[]>(() => initialCachedProjects ?? []);
   const [receivedDelegations, setReceivedDelegations] = useState<ReceivedDelegation[]>([]);
+  const [hasFetchedReceived, setHasFetchedReceived] = useState<boolean>(false);
+  const receivedDelegationsRef = useRef<ReceivedDelegation[]>([]);
   const [loading, setLoading] = useState<boolean>(() => initialCachedNotes === null);
   const [hasFetchedFresh, setHasFetchedFresh] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -226,7 +228,21 @@ export const Dashboard: React.FC = () => {
     } catch {}
   };
 
-  const selectedNote = notes.find((n) => n.id === selectedNoteId) || null;
+  useEffect(() => {
+    receivedDelegationsRef.current = receivedDelegations;
+  }, [receivedDelegations]);
+
+  const receivedDelegationNotes = useMemo(
+    () => receivedDelegations.map(receivedDelegationToNote),
+    [receivedDelegations]
+  );
+
+  const allNotes = useMemo(
+    () => [...notes, ...receivedDelegationNotes],
+    [notes, receivedDelegationNotes]
+  );
+
+  const selectedNote = allNotes.find((n) => n.id === selectedNoteId) || null;
 
   // Natychmiast dopisz nowo nagraną szybką notatkę głosową z MobileQuickVoiceCapture,
   // zanim zakończy się asynchroniczny fetchNotes (brak migotania i wyścigu z ?note=)
@@ -243,14 +259,15 @@ export const Dashboard: React.FC = () => {
     clearLastQuickVoiceNote?.();
   }, [lastQuickVoiceNote, clearLastQuickVoiceNote]);
 
-  // Clean up stale ?note= param only after fresh network fetch completes
+  // Clean up stale ?note= param only after fresh network fetch completes (both own notes & received delegations)
   useEffect(() => {
     if (
       hasFetchedFresh &&
+      hasFetchedReceived &&
       !loading &&
       selectedNoteId &&
       !lastQuickVoiceNote &&
-      !notes.some((n) => n.id === selectedNoteId)
+      !allNotes.some((n) => n.id === selectedNoteId)
     ) {
       setSearchParams(
         (prev) => {
@@ -262,7 +279,7 @@ export const Dashboard: React.FC = () => {
         { replace: true }
       );
     }
-  }, [hasFetchedFresh, loading, selectedNoteId, lastQuickVoiceNote, notes, setSearchParams]);
+  }, [hasFetchedFresh, hasFetchedReceived, loading, selectedNoteId, lastQuickVoiceNote, allNotes, setSearchParams]);
 
   const loadNotes = () => {
     if (notesRef.current.length === 0 && initialCachedNotes === null) {
@@ -275,8 +292,14 @@ export const Dashboard: React.FC = () => {
       })
       .catch(console.error);
     fetchReceivedDelegations()
-      .then((dels) => setReceivedDelegations(dels))
-      .catch(() => {});
+      .then((dels) => {
+        setReceivedDelegations(dels);
+        receivedDelegationsRef.current = dels;
+        setHasFetchedReceived(true);
+      })
+      .catch(() => {
+        setHasFetchedReceived(true);
+      });
     fetchNotes()
       .then((data) => {
         const cleaned = filterOutDeletedNotes(data);
@@ -323,8 +346,16 @@ export const Dashboard: React.FC = () => {
       fetchReceivedDelegations().catch(() => null),
     ]);
 
+    let newReceivedDelegation: ReceivedDelegation | null = null;
     if (latestReceived !== null) {
+      const prevTokens = new Set(receivedDelegationsRef.current.map((d) => d.share_token));
+      const addedDels = latestReceived.filter((d) => !prevTokens.has(d.share_token));
+      if (addedDels.length > 0 && hasFetchedReceived) {
+        newReceivedDelegation = addedDels[0];
+      }
       setReceivedDelegations(latestReceived);
+      receivedDelegationsRef.current = latestReceived;
+      setHasFetchedReceived(true);
     }
 
     // Odrzuć nieaktualną odpowiedź z tła, jeśli w trakcie jej pobierania wykonano lokalną mutację (np. usunięcie)
@@ -337,6 +368,16 @@ export const Dashboard: React.FC = () => {
     const prevFp = buildNotesFingerprint(prevNotes);
     const nextFp = buildNotesFingerprint(latestNotes);
     if (prevFp === nextFp) {
+      if (newReceivedDelegation) {
+        const sender = newReceivedDelegation.sender_name || newReceivedDelegation.sender_email || "współpracownika";
+        showSyncToast(
+          `Nowa delegacja od ${sender}: „${newReceivedDelegation.title || "Zadanie"}”`,
+          makeDelegatedNoteId(newReceivedDelegation.share_token),
+          undefined,
+          9000
+        );
+        return true;
+      }
       return false;
     }
 
@@ -417,9 +458,72 @@ export const Dashboard: React.FC = () => {
     fetchProfiles(Array.from(uids));
   }, [notes, fetchProfiles]);
 
+  const handleCompleteDelegation = useCallback(
+    async (shareToken: string) => {
+      mutationVersionRef.current += 1;
+      pauseAutoSync(4000);
+      await completePublicNote(shareToken);
+      setReceivedDelegations((prev) =>
+        prev.map((d) =>
+          d.share_token === shareToken
+            ? {
+                ...d,
+                delegation_status: "done",
+                ai_summary_for_delegate: (d.ai_summary_for_delegate || "").replace(
+                  /^(\s*[-*]\s+)\[ \](\s+)/gm,
+                  "$1[x]$2"
+                ),
+              }
+            : d
+        )
+      );
+      showSyncToast("Oznaczono delegację jako wykonaną — twórca notatki widzi status", undefined, undefined, 5000);
+    },
+    [pauseAutoSync, showSyncToast]
+  );
+
+  const handleDelegationViewed = useCallback((shareToken: string) => {
+    setReceivedDelegations((prev) =>
+      prev.map((d) =>
+        d.share_token === shareToken && d.delegation_status === "sent"
+          ? { ...d, delegation_status: "viewed" }
+          : d
+      )
+    );
+  }, []);
+
   const handleNoteContentChange = async (noteId: string, newContent: string) => {
     mutationVersionRef.current += 1;
     pauseAutoSync(3000);
+
+    if (noteId.startsWith(DELEGATED_NOTE_ID_PREFIX)) {
+      const shareToken = noteId.slice(DELEGATED_NOTE_ID_PREFIX.length);
+      setReceivedDelegations((prev) =>
+        prev.map((d) =>
+          d.share_token === shareToken ? { ...d, ai_summary_for_delegate: newContent } : d
+        )
+      );
+      try {
+        const res = await updatePublicDelegationSummary(shareToken, newContent);
+        if (res?.delegation_status) {
+          setReceivedDelegations((prev) =>
+            prev.map((d) =>
+              d.share_token === shareToken
+                ? { ...d, delegation_status: res.delegation_status, completed_at: res.completed_at ?? d.completed_at }
+                : d
+            )
+          );
+          if (res.delegation_status === "done") {
+            showSyncToast("Wszystkie zadania odhaczone — twórca notatki widzi status Wykonano", undefined, undefined, 5000);
+          }
+        }
+      } catch (e) {
+        console.error("Failed to update delegated note progress:", e);
+        loadNotes();
+      }
+      return;
+    }
+
     // Optimistic UI update
     setNotes((prevNotes) =>
       prevNotes.map((n) => (n.id === noteId ? { ...n, content: newContent } : n))
@@ -627,13 +731,13 @@ export const Dashboard: React.FC = () => {
 
   // Quick notes: exclude strategic goals and AI-generated morning/evening plans/reflections
   const quickNotes = useMemo(() => {
-    return notes.filter((n) => {
+    return allNotes.filter((n) => {
       const isStrategic = n.note_type === "strategic";
       const isAiPlan = n.note_type === "daily_morning" && n.title === "Plan Poranny";
       const isAiReflection = n.note_type === "daily_evening" && n.title === "Refleksja Wieczorna";
       return !isStrategic && !isAiPlan && !isAiReflection;
     });
-  }, [notes]);
+  }, [allNotes]);
 
   const filterCounts = useMemo(() => {
     let activeAll = 0;
@@ -780,15 +884,6 @@ export const Dashboard: React.FC = () => {
     <main className="w-full max-w-[1400px] mx-auto p-4 sm:p-6 lg:p-8 font-body">
       {/* Keep input bar mounted at the top center */}
       <KeepInputBar onSuccess={loadNotes} />
-
-      {/* Delegacje przekazane do zalogowanego użytkownika (dopasowane po e-mailu) */}
-      {!loading && receivedDelegations.length > 0 && (
-        <ReceivedDelegationsBanner
-          delegations={receivedDelegations}
-          onUpdated={setReceivedDelegations}
-          compact
-        />
-      )}
 
       {/* Pasek filtrowania i sortowania nad notatkami */}
       {!loading && !error && quickNotes.length > 0 && (
@@ -1109,7 +1204,7 @@ export const Dashboard: React.FC = () => {
             <DragOverlay adjustScale={true}>
               {activeId ? (
                 (() => {
-                  const activeNote = notes.find((n) => n.id === activeId);
+                  const activeNote = allNotes.find((n) => n.id === activeId);
                   if (!activeNote) return null;
                   return (
                     <div className="w-[320px] md:w-[360px] opacity-90 rotate-1 scale-105 pointer-events-none shadow-2xl">
@@ -1203,6 +1298,8 @@ export const Dashboard: React.FC = () => {
             onUpdateProjects={handleUpdateProjects}
             onReanalyze={handleReanalyzeNote}
             onNoteUpdated={handleNoteUpdated}
+            onCompleteDelegation={handleCompleteDelegation}
+            onDelegationViewed={handleDelegationViewed}
           />
         </Suspense>
       )}
